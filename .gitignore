@@ -1,8 +1,8 @@
-# 规范原文受版权保护，不入库（只在本地 spec/pdf/ 放一份）
+# The spec is copyrighted: keep it out of git (local copy in spec/pdf/ only)
 spec/pdf/
 *.pdf
 
-# 仿真/综合产物
+# Simulation / synthesis outputs
 build/
 sim_build/
 obj_dir/
@@ -18,10 +18,10 @@ __pycache__/
 .venv/
 .pytest_cache/
 
-# 仓库内的工具链 (scripts/setup_oss_tools.sh 安装), 不入库
+# In-repo toolchain (installed by scripts/setup_oss_tools.sh), not committed
 /tools/
 
-# Synopsys 产物
+# Synopsys outputs
 csrc/
 simv
 simv.daidir/
@@ -33,7 +33,7 @@ DVEfiles/
 work/
 alib-52/
 
-# 编辑器
+# Editors
 .vscode/
 .idea/
 *.swp

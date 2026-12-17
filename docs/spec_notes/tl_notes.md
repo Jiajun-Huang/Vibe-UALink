@@ -1,21 +1,23 @@
-# Spec 阅读笔记：疑点与本项目的解读
+# Spec reading notes: issues and this project's interpretation
 
-整理 `spec/yaml/` 时，在 UALink Common Spec Rev 2.0 里发现的不一致或没写清楚的地方，以及本项目采用的解读。
-拿到新版本规范或勘误后，要逐条复查。
+Inconsistencies or unclear points found in UALink Common Spec Rev 2.0, and the interpretation this project uses.
+Re-check every item when a new spec revision or errata comes out.
 
-| # | 位置 | 问题 | 本项目的解读 |
+## Field extraction (M1)
+
+| # | Where | Issue | Interpretation |
 |---|---|---|---|
-| 1 | Table 5-27 vs 5-35 / 5-38 | Table 5-27 只列出 FTYPE 0x0~0x5；Table 5-35 表头写 FTYPE=0x6，但描述里写的是 0x4；Table 5-38 表头写 0x7，描述里却是 0x5 的文字 | 以**表头**为准：0x6 = BlockRead 单拍压缩响应，0x7 = BlockWriteFull / BlockRead 多拍压缩响应（否则这两种无法和 0x4/0x5 区分） |
-| 2 | 5.9.2 正文 | "An Uncompressed Requests consists of 2 sectors" | 笔误，应为 Uncompressed **Response**，2 sector |
-| 3 | Table 5-40 vs UPLI *Pool | TL 流控字段里 `t`：0=pool，1=VC；UPLI 的 ReqPool 等信号和 TL 请求/响应字段里的 POOL：1=pool，0=VC，两者**极性相反** | 按规范原样实现，两处分开处理，在 `tl_fc` 里注释说明 |
-| 4 | 5.1.1 / Table 5-2 | 没有明说多 sector 字段的位怎么映射到 sector | 字段 bit[32·i +: 32] 放在 (起始 sector + i)。FTYPE 在字段最高 4 位，也就是字段最高那个 sector 的 [31:28]。Rx 解析时从 sector 7 往下扫，配合 Table 5-2 的对齐约束，解析结果唯一 |
-| 5 | Table 2-15 / 2-18 | RdRspTypeInfo / WrRspTypeInfo 的 b'01' 是保留值 | 枚举里不定义 b'01'，收到时按协议错误处理（M7 RAS） |
-| 6 | Table 5-29 CLOAD | 写的是 "ReqAddr[56:20] (ADDR[54:18])" | 地址缓存每项 37 位，按 1MB 区域缓存；压缩请求 ADDR 只带 ReqAddr[19:6] |
+| 1 | Table 5-27 vs 5-35 / 5-38 | Table 5-27 lists only FTYPE 0x0..0x5. Table 5-35's header says FTYPE=0x6 but its description says 0x4; Table 5-38's header says 0x7 but its description is the 0x5 text. | The **table headers** win: 0x6 = compressed single-beat BlockRead response, 0x7 = compressed BlockWriteFull / multi-beat BlockRead response. Otherwise these could not be told apart from 0x4/0x5. |
+| 2 | 5.9.2 text | "An Uncompressed Requests consists of 2 sectors" | Typo: it means Uncompressed **Response**, 2 sectors. |
+| 3 | Table 5-40 vs UPLI *Pool | In TL flow-control fields `t` = 0 means pool, 1 means VC. UPLI ReqPool etc. and the POOL bit of TL request/response fields use 1 = pool, 0 = VC: **opposite polarity**. | Implemented exactly as specified; the two are handled separately and commented in `tl_fc`. |
+| 4 | 5.1.1 / Table 5-2 | How a multi-sector field's bits map to sectors is not stated. | Field bits [32i +: 32] go in sector (start + i). FTYPE is the top nibble of the field, i.e. [31:28] of its highest sector. Scanning from sector 7 downward with the Table 5-2 alignment rules gives a unique parse. |
+| 5 | Table 2-15 / 2-18 | RdRspTypeInfo / WrRspTypeInfo value b'01 is reserved. | Not defined in the enum; treated as a protocol error on receipt (M7 RAS). |
+| 6 | Table 5-29 CLOAD | Says "ReqAddr[56:20] (ADDR[54:18])". | Each address-cache entry is 37 bits and caches a 1 MB region; a compressed request's ADDR carries only ReqAddr[19:6]. |
 
-## 命名
+## Naming
 
-- UPLI 的 `RdRspTypeInfo` / `WrRspTypeInfo` 在生成代码里叫 `rsp_type`，因为 `type_info` 是 C++ 关键字，Verilator 会报 SYMRSVDWORD。
-- 其余 UPLI 信号按 CamelCase 转 snake_case，比如 `SrcPhysAccID` 转成 `src_phys_acc_id`。
+- UPLI `RdRspTypeInfo` / `WrRspTypeInfo` are called `rsp_type` in generated code, because `type_info` is a C++ keyword and Verilator reports SYMRSVDWORD.
+- Other UPLI signals are converted from CamelCase to snake_case, e.g. `SrcPhysAccID` becomes `src_phys_acc_id`.
 
 ## TL reference model (M2)
 

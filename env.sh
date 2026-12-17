@@ -1,5 +1,5 @@
-# 启用 vibe_ualink 工具链:  source env.sh
-# 所有依赖都在仓库内: tools/ (EDA 工具) 和 .venv/ (Python), 不往 home 里放东西。
+# Enable the vibe_ualink toolchain:  source env.sh
+# All dependencies live inside the repo: tools/ (EDA tools) and .venv/ (Python); nothing goes in $HOME.
 VIBE_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 export VIBE_ROOT
 export PATH="$VIBE_ROOT/tools/verible/bin:$VIBE_ROOT/tools/oss-cad-suite/bin:$PATH"

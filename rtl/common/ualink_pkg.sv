@@ -1,19 +1,19 @@
-// 自动生成, 请勿手改. 源: spec/yaml/*.yaml, 生成器: scripts/gen_fields.py
+// Generated file, do not edit. Source: spec/yaml/*.yaml, generator: scripts/gen_fields.py
 // UALink Common Spec Rev 2.0
 
-// 定义类 package: 常量未必都被引用, 校验函数只读 struct 的一部分
+// definitions-only package: not every constant is referenced, parity functions read part of a struct
 /* verilator lint_off UNUSEDPARAM */
 /* verilator lint_off UNUSEDSIGNAL */
 package ualink_pkg;
 
-  // ---------------------------------------------------------------- 常量
+  // ---------------------------------------------------------------- constants
   localparam int unsigned SECTOR_BITS    = 32;
   localparam int unsigned HALF_FLIT_BITS = 256;
   localparam int unsigned FLIT_BITS      = 512;
   localparam int unsigned UPLI_PORTS     = 4;
   localparam int unsigned BEAT_BYTES     = 64;
 
-  // ---------------------------------------------------------------- 枚举
+  // ---------------------------------------------------------------- enums
   // Table 2-12
   typedef enum logic [5:0] {
     REQ_CMD_READ = 6'h3,
@@ -99,7 +99,7 @@ package ualink_pkg;
     ATOMIC_OPSIZE_B8 = 2'h3
   } atomic_opsize_e;
 
-  // TL 控制字段类型 (FTYPE, Table 5-27)
+  // TL control field type (FTYPE, Table 5-27)
   typedef enum logic [3:0] {
     FTYPE_FC_NOP = 4'h0,
     FTYPE_UNC_REQ = 4'h1,
@@ -111,14 +111,14 @@ package ualink_pkg;
     FTYPE_CMP_RSP_MB_BLK = 4'h7
   } ftype_e;
 
-  // TL Message Half-Flit 类型 (Table 5-28)
+  // TL message half-flit type (Table 5-28)
   typedef enum logic [7:0] {
     MSG_NOP = 8'h00,
     MSG_INIT_CREDIT_DONE = 8'h01,
     MSG_DATA_POISONED = 8'h20
   } tl_msg_e;
 
-  // 各 FTYPE 占用的 sector 数
+  // sectors occupied by each FTYPE
   function automatic int unsigned ftype_sectors(logic [3:0] ft);
     case (ft)
       4'h0: return 1;
@@ -129,12 +129,12 @@ package ualink_pkg;
       4'h5: return 1;
       4'h6: return 1;
       4'h7: return 1;
-      default: return 0;  // 非法 FTYPE
+      default: return 0;  // illegal FTYPE
     endcase
   endfunction
 
-  // ---------------------------------------------------------------- TL 控制字段 struct
-  // Table 5-40: Flow Control / NOP 字段; 全 0 即 NOP  (1 sector)
+  // ---------------------------------------------------------------- TL control field structs
+  // Table 5-40: Flow Control / NOP field; all zeros = NOP  (1 sector)
   typedef struct packed {
     logic [3:0]      ftype;  // [31:28]
     logic [5:0]      req_cmd;  // [27:22]
@@ -219,7 +219,7 @@ package ualink_pkg;
     logic            inc;  // [0:0]
   } tl_cmp_rsp_mb_t;
 
-  // Table 5-35: Compressed single-beat BlockRead response (见 notes: FTYPE 取表头 0x6)  (1 sector)
+  // Table 5-35: Compressed single-beat BlockRead response (see notes: FTYPE 0x6 from the table header)  (1 sector)
   typedef struct packed {
     logic [3:0]      ftype;  // [31:28]
     logic [1:0]      vchan;  // [27:26]
@@ -255,8 +255,8 @@ package ualink_pkg;
     logic [4:0]      count;
   } fc_data_t;
 
-  // ---------------------------------------------------------------- UPLI 通道 payload struct
-  // 不含 *Vld 和校验位; 第一个信号在最高位
+  // ---------------------------------------------------------------- UPLI channel payload structs
+  // excluding *Vld and parity; the first signal is in the highest bits
   // Table 2-2  Req*  driver=originator  (189 bits)
   typedef struct packed {
     logic [1:0]      port_id;
@@ -318,7 +318,7 @@ package ualink_pkg;
     logic            pool;
   } upli_origdata_t;
 
-  // 信用返还 (所有通道同形, 方向与通道相反)
+  // credit return (same shape for all channels, opposite direction)
   typedef struct packed {
     logic [3:0] init_done;
     logic [3:0] vld;
@@ -327,7 +327,7 @@ package ualink_pkg;
     logic [UPLI_PORTS-1:0][1:0] num;  // CreditPort[n]Num
   } upli_credit_t;
 
-  // ---------------------------------------------------------------- 偶校验函数
+  // ---------------------------------------------------------------- even-parity functions
   function automatic logic req_auth_tag_parity(upli_req_t p);
     return ^{p.auth_tag};
   endfunction

@@ -1,5 +1,5 @@
-# UPLI / TL 编码枚举
-# 来源: UALink Common Spec Rev 2.0
+# UPLI / TL encoding enums
+# Source: UALink Common Spec Rev 2.0
 
 enums:
   - name: req_cmd
@@ -22,7 +22,7 @@ enums:
       - {name: ATOMIC_R,                value: 0x30, data: atomic, rsp: read}
       - {name: ATOMIC_NR,               value: 0x32, data: atomic, rsp: write}
       - {name: ATOMIC_NR_MULTICAST,     value: 0x33, data: atomic, rsp: write}
-    # 厂商自定义区段 (VDC)
+    # vendor-defined ranges (VDC)
     ranges:
       - {name: VDC_READ,   lo: 0x08, hi: 0x0F, data: none,   rsp: read}
       - {name: VDC_WRITE,  lo: 0x2C, hi: 0x2F, data: write,  rsp: write}
@@ -69,7 +69,7 @@ enums:
     ref: "Table 2-15 RdRspTypeInfo / Table 2-18 WrRspTypeInfo"
     values:
       - {name: UNICAST,   value: 0}
-      - {name: COLLECTIVE, value: 2, desc: "ReadReduce / WriteMulticast 等"}
+      - {name: COLLECTIVE, value: 2, desc: "ReadReduce / WriteMulticast etc."}
       - {name: BLOCK,     value: 3, desc: "BlockRead / BlockWriteFull"}
 
   - name: write_msg_type

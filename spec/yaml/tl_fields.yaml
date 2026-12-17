@@ -1,17 +1,17 @@
-# UALink TL Control Half-Flit 字段位分配
-# 来源: UALink Common Spec Rev 2.0, 5.9 节 (Table 5-27 ~ 5-40)
+# UALink TL control half-flit field layouts
+# Source: UALink Common Spec Rev 2.0, section 5.9 (Tables 5-27 to 5-40)
 #
-# 约定:
-#   - msb/lsb 是字段内部的位号; bit 0 是字段最低位。
-#   - 一个 n-sector 字段宽 32*n 位, 占用半 Flit 的 n 个连续 sector,
-#     字段 bit[32*i +: 32] 落在第 (起始 sector + i) 个 sector (见 docs/spec_notes/tl_notes.md)。
-#   - 每个字段的 bits 必须首尾相接, 无重叠, 正好覆盖 32*sectors 位 (生成器会校验)。
-#   - 名字一律小写 snake_case, 生成 SV 时保持原样。
+# Conventions:
+#   - msb/lsb are bit numbers inside the field; bit 0 is the field's LSB.
+#   - an n-sector field is 32*n bits wide and occupies n consecutive sectors of a half-flit;
+#     field bits [32*i +: 32] go in sector (start sector + i) (see docs/spec_notes/tl_notes.md).
+#   - each field's bits must be contiguous, non-overlapping and cover exactly 32*sectors bits (checked by the generator).
+#   - names are lower snake_case and are used as-is in the generated SV.
 
 sector_bits: 32
 half_flit_sectors: 8
 
-# 字段在半 Flit 中允许的起始 sector (Table 5-2)
+# legal start sectors of a field within a half-flit (Table 5-2)
 legal_start_sectors:
   4: [0, 4]
   2: [0, 2, 4, 6]
@@ -22,7 +22,7 @@ fields:
     ftype: 0x0
     sectors: 1
     ref: "Table 5-40"
-    desc: "Flow Control / NOP 字段; 全 0 即 NOP"
+    desc: "Flow Control / NOP field; all zeros = NOP"
     bits:
       - {name: ftype,    msb: 31, lsb: 28}
       - {name: req_cmd,  msb: 27, lsb: 22, desc: "Request CMD credits 'tvvccc'"}
@@ -125,7 +125,7 @@ fields:
     ftype: 0x6
     sectors: 1
     ref: "Table 5-35"
-    desc: "Compressed single-beat BlockRead response (见 notes: FTYPE 取表头 0x6)"
+    desc: "Compressed single-beat BlockRead response (see notes: FTYPE 0x6 from the table header)"
     bits:
       - {name: ftype,    msb: 31, lsb: 28}
       - {name: vchan,    msb: 27, lsb: 26}
@@ -151,7 +151,7 @@ fields:
       - {name: rd_wr,    msb: 1,  lsb: 1}
       - {name: spare,    msb: 0,  lsb: 0}
 
-# Flow Control 子字段内部格式 (Table 5-40): t=0 pool, t=1 VC
+# flow-control subfield format (Table 5-40): t=0 pool, t=1 VC
 fc_credit_formats:
   - name: fc_cmd
     width: 6
@@ -166,7 +166,7 @@ fc_credit_formats:
       - {name: vc,    msb: 6, lsb: 5}
       - {name: count, msb: 4, lsb: 0}
 
-# TL Message Half-Flit (Table 5-4, 5-28): 消息类型在半 Flit 的最低字节
+# TL message half-flit (Tables 5-4, 5-28): the message type is the half-flit's lowest byte
 message_types:
   - {name: nop,                   value: 0x00}
   - {name: init_credit_done,      value: 0x01, desc: "payload bit0 = shared data buffer mode"}

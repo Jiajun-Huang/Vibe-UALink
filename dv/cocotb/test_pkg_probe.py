@@ -1,4 +1,4 @@
-"""pytest 入口: 用 Verilator 编译 ualink_pkg + 探针, 跑 cocotb_pkg_probe。"""
+"""pytest entry: builds ualink_pkg + the probe with Verilator and runs cocotb_pkg_probe."""
 import os
 from pathlib import Path
 

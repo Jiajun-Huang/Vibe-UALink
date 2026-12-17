@@ -1,14 +1,14 @@
-# UPLI 通道信号定义
-# 来源: UALink Common Spec Rev 2.0, 2.7 节 (Table 2-2, 2-15, 2-18, 2-21)
+# UPLI channel signal definitions
+# Source: UALink Common Spec Rev 2.0, section 2.7 (Tables 2-2, 2-15, 2-18, 2-21)
 #
 # group:
-#   info   - 通道信息信号, 按 PortID 时分复用 (TDM), 生成 payload struct
-#   credit - 信用返还信号 (反向, 不做 TDM), 生成 credit struct
-#   parity - 偶校验信号, 由生成的函数计算, 不进 payload struct
-# vld/parity 字段单独处理: 每个通道的 *Vld 不放进 payload struct。
-# parity_over: 该校验位覆盖的信号 (偶校验 = 所有位异或)。
+#   info   - channel information signals, time-multiplexed by PortID (TDM); become the payload struct
+#   credit - credit-return signals (opposite direction, not TDM'd); become the credit struct
+#   parity - even-parity signals, computed by generated functions, not part of the payload struct
+# vld/parity are handled separately: a channel's *Vld is not part of the payload struct.
+# over: the signals a parity bit covers (even parity = XOR of all bits).
 
-port_count: 4   # 一个 Station 最多 4 个 port
+port_count: 4   # a station has at most 4 ports
 
 channels:
   - name: req
@@ -54,7 +54,7 @@ channels:
       - {name: Offset,     width: 2}
       - {name: Last,       width: 1}
       - {name: DataError,  width: 1}
-      - {name: TypeInfo,   width: 2, sv: rsp_type}  # type_info 与 C++ 关键字冲突
+      - {name: TypeInfo,   width: 2, sv: rsp_type}  # type_info clashes with a C++ keyword
       - {name: VC,         width: 2}
       - {name: Pool,       width: 1}
     parity:
@@ -75,7 +75,7 @@ channels:
       - {name: DstPhysAccID, width: 10}
       - {name: Tag,        width: 11}
       - {name: Status,     width: 4}
-      - {name: TypeInfo,   width: 2, sv: rsp_type}  # type_info 与 C++ 关键字冲突
+      - {name: TypeInfo,   width: 2, sv: rsp_type}  # type_info clashes with a C++ keyword
       - {name: VC,         width: 2}
       - {name: Pool,       width: 1}
     parity:
@@ -103,13 +103,13 @@ channels:
       - {name: ByteEnParity,  over: [ByteEn]}
       - {name: FieldsParity,  over: [Last, Error, Offset, PortID, VC, Pool]}
 
-# 信用返还信号: 每个通道形状相同, 方向与该通道相反
+# credit-return signals: same shape for every channel, opposite direction to it
 credit_return:
-  - {name: CreditInitDone, width: 4, desc: "每 port 一位, 初始信用发放完成"}
-  - {name: CreditVld,      width: 4, desc: "每 port 一位"}
-  - {name: CreditPool,     width: 4, desc: "每 port 一位: 1=pool, 0=VC"}
+  - {name: CreditInitDone, width: 4, desc: "one bit per port: initial credit release done"}
+  - {name: CreditVld,      width: 4, desc: "one bit per port"}
+  - {name: CreditPool,     width: 4, desc: "one bit per port: 1=pool, 0=VC"}
   - {name: CreditVC,       width: 2, per_port: true, desc: "CreditPort[n]VC"}
-  - {name: CreditNum,      width: 2, per_port: true, desc: "CreditPort[n]Num, 返还数量 = Num+1"}
+  - {name: CreditNum,      width: 2, per_port: true, desc: "CreditPort[n]Num, credits returned = Num+1"}
 credit_parity:
   - {name: CreditVldParity, over: [CreditVld]}
   - {name: CreditParity,    over: [CreditVC, CreditNum, CreditPool]}

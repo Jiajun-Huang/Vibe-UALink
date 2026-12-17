@@ -1,24 +1,24 @@
-# vibe_ualink 顶层 Makefile（开源流程为默认，SIM=vcs 预留给 Synopsys）
-# 先执行: source env.sh
+# vibe_ualink top-level Makefile (open-source flow by default; SIM=vcs reserved for Synopsys)
+# Run first: source env.sh
 SIM ?= verilator
 PY  ?= python3
 
 .PHONY: help check-env gen gen-check lint formal test regress clean
 
 help:
-	@echo "make check-env   打印工具版本"
-	@echo "make gen         由 spec/yaml 生成 SV package / Python 编解码"
-	@echo "make gen-check   检查生成物是否最新"
+	@echo "make check-env   print tool versions"
+	@echo "make gen         generate the SV package / Python codecs from spec/yaml"
+	@echo "make gen-check   check that generated files are up to date"
 	@echo "make lint        Verible + Verilator lint"
-	@echo "make test        跑 Python 单元测试 + cocotb 测试 (SIM=$(SIM))"
+	@echo "make test        run Python unit tests + cocotb tests (SIM=$(SIM))"
 	@echo "make formal      SymbiYosys proofs (flows/oss/formal/*.sby)"
 	@echo "make regress     gen-check + lint + formal + test"
 
 check-env:
 	@for t in verilator yosys sby verible-verilog-lint python3; do \
-	  printf '%-22s' $$t; ($$t --version 2>/dev/null || echo "未安装") | head -1; done
-	@printf '%-22s' iverilog; (iverilog -V 2>/dev/null || echo "未安装") | head -1
-	@$(PY) -c "import cocotb; print('cocotb               ', cocotb.__version__)" 2>/dev/null || echo "cocotb                未安装"
+	  printf '%-22s' $$t; ($$t --version 2>/dev/null || echo "not installed") | head -1; done
+	@printf '%-22s' iverilog; (iverilog -V 2>/dev/null || echo "not installed") | head -1
+	@$(PY) -c "import cocotb; print('cocotb               ', cocotb.__version__)" 2>/dev/null || echo "cocotb                not installed"
 
 gen:
 	$(PY) scripts/gen_fields.py

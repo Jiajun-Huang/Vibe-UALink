@@ -1,7 +1,7 @@
-# 用法 (在仓库根目录):
+# Usage (from the repo root):
 #   docker build -t vibe-ualink-dev -f docker/Dockerfile .
 #   docker run --rm -it -v $PWD:/work -w /work vibe-ualink-dev bash
-# 工具装在镜像的 /opt/vibe_ualink/{tools,.venv}, 与挂载进来的源码分离。
+# Tools are installed in the image under /opt/vibe_ualink/{tools,.venv}, separate from the mounted sources.
 FROM ubuntu:24.04
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y sudo git make curl xz-utils python3 python3-venv python3-pip \

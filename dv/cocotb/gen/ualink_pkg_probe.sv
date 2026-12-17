@@ -1,5 +1,5 @@
-// 自动生成, 请勿手改. 源: spec/yaml/*.yaml, 生成器: scripts/gen_fields.py
-// 交叉验证: 同一 raw 向量, SV struct 拆出的子字段必须与 Python 解码一致
+// Generated file, do not edit. Source: spec/yaml/*.yaml, generator: scripts/gen_fields.py
+// cross-check: for the same raw vector, the subfields split by the SV struct must match the Python decode
 module ualink_pkg_probe import ualink_pkg::*; (
   input  logic [31:0] i_fc_nop,
   output logic [3:0] o_fc_nop__ftype,

@@ -1,4 +1,4 @@
-"""cocotb: SV struct 与 Python 编解码的位序交叉验证 (由 test_pkg_probe.py 调起)。"""
+"""cocotb: bit-order cross-check of the SV structs against the Python codecs (run by test_pkg_probe.py)."""
 import random
 
 import cocotb
@@ -17,7 +17,7 @@ STRUCTS = {
 def patterns(width: int, rng: random.Random):
     yield 0
     yield (1 << width) - 1
-    for i in range(width):  # walking one: 每一位单独置 1, 能抓出任何位错位
+    for i in range(width):  # walking one: set each bit alone, catches any misplaced bit
         yield 1 << i
     for _ in range(50):
         yield rng.getrandbits(width)
@@ -37,4 +37,4 @@ async def struct_bit_order_matches_python(dut):
                 got = int(getattr(dut, f"o_{name}__{sub}").value)
                 assert got == val, f"{name}.{sub}: SV={got:#x} Python={val:#x} raw={raw:#x}"
                 checked += 1
-    dut._log.info("比对了 %d 个子字段值, 全部一致", checked)
+    dut._log.info("compared %d subfield values, all match", checked)

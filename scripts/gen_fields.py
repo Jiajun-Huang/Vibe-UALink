@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""由 spec/yaml/*.yaml 生成:
-  rtl/common/ualink_pkg.sv          SV package (枚举 / TL 字段 struct / UPLI payload struct / 校验函数)
-  dv/model/ualink/_gen.py           Python 位精确编解码 (与 SV struct 位序一致)
-  dv/cocotb/gen/ualink_pkg_probe.sv 交叉验证用探针: raw 向量 -> 按 struct 拆出每个子字段
+"""Generates from spec/yaml/*.yaml:
+  rtl/common/ualink_pkg.sv          SV package (enums / TL field structs / UPLI payload structs / parity functions)
+  dv/model/ualink/_gen.py           bit-exact Python codecs (same bit order as the SV structs)
+  dv/cocotb/gen/ualink_pkg_probe.sv cross-check probe: raw vector -> every subfield, split by the SV struct
 
-YAML 是单一真源, 生成物也入库 (方便不装 Python 的人直接用 RTL)。
-用法: python3 scripts/gen_fields.py [--check]   (--check: 生成物与仓库不一致时返回非 0)
+The YAML is the single source of truth. Generated files are committed too (so the RTL is usable without Python).
+Usage: python3 scripts/gen_fields.py [--check]   (--check: exit non-zero if generated files are stale)
 """
 from __future__ import annotations
 
@@ -22,7 +22,7 @@ OUT_SV = ROOT / "rtl" / "common" / "ualink_pkg.sv"
 OUT_PY = ROOT / "dv" / "model" / "ualink" / "_gen.py"
 OUT_PROBE = ROOT / "dv" / "cocotb" / "gen" / "ualink_pkg_probe.sv"
 
-HEADER = "自动生成, 请勿手改. 源: spec/yaml/*.yaml, 生成器: scripts/gen_fields.py"
+HEADER = "Generated file, do not edit. Source: spec/yaml/*.yaml, generator: scripts/gen_fields.py"
 
 
 class SpecError(Exception):
@@ -40,7 +40,7 @@ def camel(name: str) -> str:
     return "".join(p.capitalize() for p in name.split("_"))
 
 
-# --------------------------------------------------------------------------- 载入与校验
+# --------------------------------------------------------------------------- loading and validation
 def load():
     tl = yaml.safe_load((YAML_DIR / "tl_fields.yaml").read_text(encoding="utf-8"))
     upli = yaml.safe_load((YAML_DIR / "upli_channels.yaml").read_text(encoding="utf-8"))
@@ -49,20 +49,20 @@ def load():
 
 
 def check_layout(name: str, width: int, bits: list[dict]) -> None:
-    """位域必须从 MSB 到 LSB 首尾相接、无重叠、无空洞、正好覆盖 width 位。"""
+    """Bit fields must run contiguously from MSB to LSB with no overlap or gap and cover exactly width bits."""
     expect = width - 1
     seen = set()
     for b in bits:
         if b["name"] in seen:
-            raise SpecError(f"{name}: 子字段重名 {b['name']}")
+            raise SpecError(f"{name}: duplicate subfield {b['name']}")
         seen.add(b["name"])
         if b["msb"] != expect:
-            raise SpecError(f"{name}.{b['name']}: msb={b['msb']}, 期望 {expect} (有空洞或重叠)")
+            raise SpecError(f"{name}.{b['name']}: msb={b['msb']}, expected {expect} (gap or overlap)")
         if b["lsb"] > b["msb"]:
             raise SpecError(f"{name}.{b['name']}: lsb > msb")
         expect = b["lsb"] - 1
     if expect != -1:
-        raise SpecError(f"{name}: 未覆盖到 bit 0 (停在 {expect + 1})")
+        raise SpecError(f"{name}: does not reach bit 0 (stops at {expect + 1})")
 
 
 def validate(tl, upli, en) -> None:
@@ -73,42 +73,42 @@ def validate(tl, upli, en) -> None:
         check_layout(f["name"], w, f["bits"])
         top = f["bits"][0]
         if top["name"] != "ftype" or top["msb"] - top["lsb"] != 3:
-            raise SpecError(f"{f['name']}: 最高 4 位必须是 ftype")
+            raise SpecError(f"{f['name']}: the top 4 bits must be ftype")
         if f["ftype"] in ftypes:
-            raise SpecError(f"{f['name']}: FTYPE 0x{f['ftype']:x} 重复")
+            raise SpecError(f"{f['name']}: duplicate FTYPE 0x{f['ftype']:x}")
         ftypes.add(f["ftype"])
         if f["sectors"] not in tl["legal_start_sectors"]:
-            raise SpecError(f"{f['name']}: 非法 sector 数 {f['sectors']}")
+            raise SpecError(f"{f['name']}: illegal sector count {f['sectors']}")
     for c in tl["fc_credit_formats"]:
         check_layout(c["name"], c["width"], c["bits"])
     for e in en["enums"]:
         names = set()
         for v in e["values"]:
             if v["value"] >= (1 << e["width"]):
-                raise SpecError(f"{e['name']}.{v['name']}: 值超出 {e['width']} 位")
+                raise SpecError(f"{e['name']}.{v['name']}: value does not fit in {e['width']} bits")
             if v["name"] in names:
-                raise SpecError(f"{e['name']}.{v['name']}: 重名")
+                raise SpecError(f"{e['name']}.{v['name']}: duplicate name")
             names.add(v["name"])
     for ch in upli["channels"]:
         names = {s["name"] for s in ch["info"]} | {"Vld"}
         for p in ch["parity"]:
             for o in p["over"]:
                 if o not in names:
-                    raise SpecError(f"{ch['name']}.{p['name']}: 覆盖的信号 {o} 不存在")
+                    raise SpecError(f"{ch['name']}.{p['name']}: covers unknown signal {o}")
 
 
-# --------------------------------------------------------------------------- 派生数据
+# --------------------------------------------------------------------------- derived data
 def sv_name(ch, spec_name: str) -> str:
-    """UPLI 信号名 -> 生成代码里的名字; YAML 可用 sv: 覆盖 (避开 C++/SV 关键字)。"""
+    """UPLI signal name -> name in generated code; the YAML can override it with sv: (to avoid C++/SV keywords)."""
     for s in ch["info"]:
         if s["name"] == spec_name:
             return s.get("sv", snake(spec_name))
-    raise SpecError(f"{ch['name']}: 没有信号 {spec_name}")
+    raise SpecError(f"{ch['name']}: has no signal {spec_name}")
 
 
 
 def upli_struct(ch) -> tuple[int, list[dict]]:
-    """把 UPLI 通道 info 信号转成 MSB-first 位域 (列表第一个在最高位)。"""
+    """Turn a UPLI channel's info signals into MSB-first bit fields (first in the list = highest bits)."""
     width = sum(s["width"] for s in ch["info"])
     bits, hi = [], width - 1
     for s in ch["info"]:
@@ -117,7 +117,7 @@ def upli_struct(ch) -> tuple[int, list[dict]]:
     return width, bits
 
 
-# --------------------------------------------------------------------------- SV 生成
+# --------------------------------------------------------------------------- SV generation
 def sv_bits(b) -> str:
     w = b["msb"] - b["lsb"] + 1
     return "logic" if w == 1 else f"logic [{w - 1}:0]"
@@ -126,19 +126,19 @@ def sv_bits(b) -> str:
 def gen_sv(tl, upli, en) -> str:
     sb = tl["sector_bits"]
     o = [f"// {HEADER}", "// UALink Common Spec Rev 2.0", "",
-         "// 定义类 package: 常量未必都被引用, 校验函数只读 struct 的一部分",
+         "// definitions-only package: not every constant is referenced, parity functions read part of a struct",
          "/* verilator lint_off UNUSEDPARAM */",
          "/* verilator lint_off UNUSEDSIGNAL */",
          "package ualink_pkg;", ""]
 
-    o += ["  // ---------------------------------------------------------------- 常量",
+    o += ["  // ---------------------------------------------------------------- constants",
           f"  localparam int unsigned SECTOR_BITS    = {sb};",
           f"  localparam int unsigned HALF_FLIT_BITS = {sb * tl['half_flit_sectors']};",
           f"  localparam int unsigned FLIT_BITS      = {sb * tl['half_flit_sectors'] * 2};",
           f"  localparam int unsigned UPLI_PORTS     = {upli['port_count']};",
           "  localparam int unsigned BEAT_BYTES     = 64;", ""]
 
-    o += ["  // ---------------------------------------------------------------- 枚举"]
+    o += ["  // ---------------------------------------------------------------- enums"]
     for e in en["enums"]:
         o.append(f"  // {e['ref']}")
         o.append(f"  typedef enum logic [{e['width'] - 1}:0] {{")
@@ -147,28 +147,28 @@ def gen_sv(tl, upli, en) -> str:
         o.append(f"  }} {e['name']}_e;")
         o.append("")
 
-    o.append("  // TL 控制字段类型 (FTYPE, Table 5-27)")
+    o.append("  // TL control field type (FTYPE, Table 5-27)")
     o.append("  typedef enum logic [3:0] {")
     o.append(",\n".join(f"    FTYPE_{f['name'].upper()} = 4'h{f['ftype']:x}" for f in tl["fields"]))
     o.append("  } ftype_e;")
     o.append("")
-    o.append("  // TL Message Half-Flit 类型 (Table 5-28)")
+    o.append("  // TL message half-flit type (Table 5-28)")
     o.append("  typedef enum logic [7:0] {")
     o.append(",\n".join(f"    MSG_{m['name'].upper()} = 8'h{m['value']:02x}" for m in tl["message_types"]))
     o.append("  } tl_msg_e;")
     o.append("")
 
-    o.append("  // 各 FTYPE 占用的 sector 数")
+    o.append("  // sectors occupied by each FTYPE")
     o.append("  function automatic int unsigned ftype_sectors(logic [3:0] ft);")
     o.append("    case (ft)")
     for f in tl["fields"]:
         o.append(f"      4'h{f['ftype']:x}: return {f['sectors']};")
-    o.append("      default: return 0;  // 非法 FTYPE")
+    o.append("      default: return 0;  // illegal FTYPE")
     o.append("    endcase")
     o.append("  endfunction")
     o.append("")
 
-    o += ["  // ---------------------------------------------------------------- TL 控制字段 struct"]
+    o += ["  // ---------------------------------------------------------------- TL control field structs"]
     for f in tl["fields"]:
         o.append(f"  // {f['ref']}: {f['desc']}  ({f['sectors']} sector)")
         o.append("  typedef struct packed {")
@@ -183,8 +183,8 @@ def gen_sv(tl, upli, en) -> str:
         o.append(f"  }} {c['name']}_t;")
         o.append("")
 
-    o += ["  // ---------------------------------------------------------------- UPLI 通道 payload struct",
-          "  // 不含 *Vld 和校验位; 第一个信号在最高位"]
+    o += ["  // ---------------------------------------------------------------- UPLI channel payload structs",
+          "  // excluding *Vld and parity; the first signal is in the highest bits"]
     for ch in upli["channels"]:
         w, bits = upli_struct(ch)
         o.append(f"  // {ch['ref']}  {ch['prefix']}*  driver={ch['driver']}  ({w} bits)")
@@ -194,7 +194,7 @@ def gen_sv(tl, upli, en) -> str:
         o.append(f"  }} upli_{ch['name']}_t;")
         o.append("")
 
-    o.append("  // 信用返还 (所有通道同形, 方向与通道相反)")
+    o.append("  // credit return (same shape for all channels, opposite direction)")
     o.append("  typedef struct packed {")
     for c in upli["credit_return"]:
         n = snake(c["name"]).replace("credit_", "")
@@ -205,12 +205,12 @@ def gen_sv(tl, upli, en) -> str:
     o.append("  } upli_credit_t;")
     o.append("")
 
-    o += ["  // ---------------------------------------------------------------- 偶校验函数"]
+    o += ["  // ---------------------------------------------------------------- even-parity functions"]
     for ch in upli["channels"]:
         for p in ch["parity"]:
             sigs = [s for s in p["over"] if s != "Vld"]
             if not sigs:
-                continue  # *VldParity 直接等于 Vld
+                continue  # *VldParity is simply Vld
             fn = f"{ch['name']}_{snake(p['name'])}"
             if p.get("per_bits"):
                 s = sv_name(ch, sigs[0])
@@ -221,7 +221,7 @@ def gen_sv(tl, upli, en) -> str:
                 terms = ["p." + sv_name(ch, s) for s in sigs]
                 if len(terms) <= 3:
                     o.append(f"    return ^{{{', '.join(terms)}}};")
-                else:  # 每行 4 个, 避免超长
+                else:  # 4 terms per line to stay within the line-length limit
                     rows = [", ".join(terms[i:i + 4]) for i in range(0, len(terms), 4)]
                     o.append("    return ^{" + rows[0] + (",") * (len(rows) > 1))
                     for j, r in enumerate(rows[1:], 1):
@@ -238,7 +238,7 @@ def gen_sv(tl, upli, en) -> str:
     return "\n".join(o) + "\n"
 
 
-# --------------------------------------------------------------------------- Python 生成
+# --------------------------------------------------------------------------- Python generation
 def gen_py(tl, upli, en) -> str:
     sb = tl["sector_bits"]
     o = [f'"""{HEADER}"""', "# ruff: noqa", "from enum import IntEnum", "",
@@ -265,16 +265,16 @@ def gen_py(tl, upli, en) -> str:
         o.append(f"    {m['name'].upper()} = 0x{m['value']:02x}")
     o += ["", ""]
 
-    # 命令属性表
+    # command attribute table
     rc = next(e for e in en["enums"] if e["name"] == "req_cmd")
-    o.append("# ReqCmd -> (data 类型, 响应通道), Table 2-12")
+    o.append("# ReqCmd -> (data kind, response channel), Table 2-12")
     o.append("REQ_CMD_INFO = {")
     for v in rc["values"]:
         o.append(f"    0x{v['value']:02x}: ({v['data']!r}, {v['rsp']!r}),")
     o.append("}")
     o.append(f"REQ_CMD_VDC_RANGES = {[(r['name'], r['lo'], r['hi'], r['data'], r['rsp']) for r in rc['ranges']]!r}")
     cc = next(e for e in en["enums"] if e["name"] == "cmp_cmd")
-    o.append("# 压缩命令 <-> ReqCmd, Table 5-33")
+    o.append("# compressed command <-> ReqCmd, Table 5-33")
     o.append("CMP_CMD_TO_REQ_CMD = {" + ", ".join(
         f"{v['value']}: ReqCmd.{v['req_cmd']}" for v in cc["values"]) + "}")
     o.append("REQ_CMD_TO_CMP_CMD = {v: k for k, v in CMP_CMD_TO_REQ_CMD.items()}")
@@ -304,13 +304,13 @@ def gen_py(tl, upli, en) -> str:
 
     for ch in upli["channels"]:
         w, bits = upli_struct(ch)
-        emit_struct("Upli" + camel(ch["name"]), w, bits, [f'"""{ch["ref"]} payload (不含 Vld/校验位)"""'])
+        emit_struct("Upli" + camel(ch["name"]), w, bits, [f'"""{ch["ref"]} payload (excluding Vld/parity)"""'])
     return "\n".join(o).rstrip() + "\n"
 
 
-# --------------------------------------------------------------------------- 探针生成
+# --------------------------------------------------------------------------- probe generation
 def gen_probe(tl, upli) -> str:
-    """每个 struct 一个 raw 输入, 每个子字段一个输出: o_<struct>__<sub>。"""
+    """One raw input per struct and one output per subfield: o_<struct>__<sub>."""
     sb = tl["sector_bits"]
     structs = [(f"tl_{f['name']}_t", f["name"], f["sectors"] * sb, f["bits"]) for f in tl["fields"]]
     for ch in upli["channels"]:
@@ -325,7 +325,7 @@ def gen_probe(tl, upli) -> str:
             bw = b["msb"] - b["lsb"] + 1
             ports.append(f"  output logic [{bw - 1}:0] o_{n}__{b['name']}")
             body.append(f"  assign o_{n}__{b['name']} = s_{n}.{b['name']};")
-    return "\n".join([f"// {HEADER}", "// 交叉验证: 同一 raw 向量, SV struct 拆出的子字段必须与 Python 解码一致",
+    return "\n".join([f"// {HEADER}", "// cross-check: for the same raw vector, the subfields split by the SV struct must match the Python decode",
                       "module ualink_pkg_probe import ualink_pkg::*; (",
                       ",\n".join(ports), ");", *body, "endmodule", ""])
 
@@ -333,13 +333,13 @@ def gen_probe(tl, upli) -> str:
 # --------------------------------------------------------------------------- main
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--check", action="store_true", help="只检查生成物是否最新")
+    ap.add_argument("--check", action="store_true", help="only check that generated files are up to date")
     args = ap.parse_args()
     tl, upli, en = load()
     try:
         validate(tl, upli, en)
     except SpecError as e:
-        print(f"YAML 校验失败: {e}", file=sys.stderr)
+        print(f"YAML validation failed: {e}", file=sys.stderr)
         return 2
     outs = {OUT_SV: gen_sv(tl, upli, en), OUT_PY: gen_py(tl, upli, en), OUT_PROBE: gen_probe(tl, upli)}
     stale = []
@@ -352,11 +352,11 @@ def main() -> int:
                 path.write_text(text, encoding="utf-8", newline="\n")
     if args.check:
         if stale:
-            print("生成物过期, 请运行 make gen:", *stale, sep="\n  ", file=sys.stderr)
+            print("generated files are stale, run make gen:", *stale, sep="\n  ", file=sys.stderr)
             return 1
-        print("生成物是最新的")
+        print("generated files are up to date")
     else:
-        print("已生成:", *(stale or ["(无变化)"]), sep="\n  ")
+        print("generated:", *(stale or ["(no changes)"]), sep="\n  ")
     return 0
 
 

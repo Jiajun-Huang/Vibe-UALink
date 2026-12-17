@@ -1,4 +1,4 @@
-"""自动生成, 请勿手改. 源: spec/yaml/*.yaml, 生成器: scripts/gen_fields.py"""
+"""Generated file, do not edit. Source: spec/yaml/*.yaml, generator: scripts/gen_fields.py"""
 # ruff: noqa
 from enum import IntEnum
 
@@ -113,7 +113,7 @@ class TlMsg(IntEnum):
     DATA_POISONED = 0x20
 
 
-# ReqCmd -> (data 类型, 响应通道), Table 2-12
+# ReqCmd -> (data kind, response channel), Table 2-12
 REQ_CMD_INFO = {
     0x03: ('none', 'read'),
     0x04: ('none', 'read'),
@@ -132,13 +132,13 @@ REQ_CMD_INFO = {
     0x33: ('atomic', 'write'),
 }
 REQ_CMD_VDC_RANGES = [('VDC_READ', 8, 15, 'none', 'read'), ('VDC_WRITE', 44, 47, 'write', 'write'), ('VDC_ATOMIC', 60, 63, 'atomic', 'either')]
-# 压缩命令 <-> ReqCmd, Table 5-33
+# compressed command <-> ReqCmd, Table 5-33
 CMP_CMD_TO_REQ_CMD = {0: ReqCmd.READ, 1: ReqCmd.READ_REDUCE, 2: ReqCmd.BLOCK_READ, 3: ReqCmd.WRITE_MULTICAST, 4: ReqCmd.WRITE, 5: ReqCmd.WRITE_FULL_MULTICAST, 6: ReqCmd.WRITE_FULL, 7: ReqCmd.BLOCK_WRITE_FULL}
 REQ_CMD_TO_CMP_CMD = {v: k for k, v in CMP_CMD_TO_REQ_CMD.items()}
 
 
 class TlFcNop(BitStruct):
-    """Table 5-40: Flow Control / NOP 字段; 全 0 即 NOP"""
+    """Table 5-40: Flow Control / NOP field; all zeros = NOP"""
     FTYPE = 0x0
     SECTORS = 1
     WIDTH = 32
@@ -253,7 +253,7 @@ class TlCmpRspMb(BitStruct):
 
 
 class TlCmpRspSbBlk(BitStruct):
-    """Table 5-35: Compressed single-beat BlockRead response (见 notes: FTYPE 取表头 0x6)"""
+    """Table 5-35: Compressed single-beat BlockRead response (see notes: FTYPE 0x6 from the table header)"""
     FTYPE = 0x6
     SECTORS = 1
     WIDTH = 32
@@ -308,7 +308,7 @@ TL_FIELD_BY_FTYPE = {0x0: TlFcNop, 0x1: TlUncReq, 0x2: TlUncRsp, 0x3: TlCmpReq, 
 
 
 class UpliReq(BitStruct):
-    """Table 2-2 payload (不含 Vld/校验位)"""
+    """Table 2-2 payload (excluding Vld/parity)"""
     WIDTH = 189
     LAYOUT = (
         ('port_id', 188, 187),
@@ -329,7 +329,7 @@ class UpliReq(BitStruct):
 
 
 class UpliRdrsp(BitStruct):
-    """Table 2-15 payload (不含 Vld/校验位)"""
+    """Table 2-15 payload (excluding Vld/parity)"""
     WIDTH = 624
     LAYOUT = (
         ('port_id', 623, 622),
@@ -350,7 +350,7 @@ class UpliRdrsp(BitStruct):
 
 
 class UpliWrrsp(BitStruct):
-    """Table 2-18 payload (不含 Vld/校验位)"""
+    """Table 2-18 payload (excluding Vld/parity)"""
     WIDTH = 106
     LAYOUT = (
         ('port_id', 105, 104),
@@ -366,7 +366,7 @@ class UpliWrrsp(BitStruct):
 
 
 class UpliOrigdata(BitStruct):
-    """Table 2-21 payload (不含 Vld/校验位)"""
+    """Table 2-21 payload (excluding Vld/parity)"""
     WIDTH = 585
     LAYOUT = (
         ('port_id', 584, 583),
