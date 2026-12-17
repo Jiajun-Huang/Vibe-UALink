@@ -63,19 +63,31 @@ module upli_credit_receiver #(
 
     // round-robin pick of a class with pending credits, starting at rr_q
     always_comb begin
-      logic [2:0] idx;
+      logic [3:0] idx;                     // rr_q + k reaches 8: one bit wider than a class index
       sel_vld = 1'b0;
       sel     = '0;
       for (int k = 0; k < 5; k++) begin
-        idx = rr_q[p] + 3'(k);
-        if (idx >= 3'd5) idx = idx - 3'd5;
-        if (!sel_vld && pend_q[p][idx] != '0) begin
+        idx = {1'b0, rr_q[p]} + 4'(k);
+        if (idx >= 4'd5) idx = idx - 4'd5;
+        if (!sel_vld && pend_q[p][idx[2:0]] != '0) begin
           sel_vld = 1'b1;
-          sel     = idx;
+          sel     = idx[2:0];
         end
       end
     end
     assign sel_pend = pend_q[p][sel];
+
+    // liveness of credit return: any pending credit is picked, whatever the round-robin position
+`ifdef FORMAL
+    always @(posedge clk) begin
+      if (rst_n) a_pending_picked : assert (!(pend_q[p] != '0) || sel_vld);
+    end
+`elsif SYNTHESIS
+`else
+    always_ff @(posedge clk) begin
+      if (rst_n) a_pending_picked : assert (!(pend_q[p] != '0) || sel_vld);
+    end
+`endif
     assign take     = (sel_pend >= CNT_W'(4)) ? 3'd4 : sel_pend[2:0];
 
     for (genvar c = 0; c < 5; c++) begin : g_cls

@@ -1,0 +1,131 @@
+# UALink 200G DL flit and DL message definitions
+# Source: UALink 200G Data Link and Physical Layers 2.0 (DL spec). Interpretations: docs/spec_notes/dl_notes.md
+
+flit_bytes: 640
+sector_bytes: 4
+
+# Table 2-1: payload sectors per segment and the half-segment sector ranges
+segments:
+  - {name: SH0, sectors: 32, halves: [[0, 15], [16, 31]]}
+  - {name: SH1, sectors: 32, halves: [[32, 47], [48, 63]]}
+  - {name: SH2, sectors: 32, halves: [[64, 79], [80, 95]]}
+  - {name: SH3, sectors: 31, halves: [[96, 111], [112, 126]]}
+  - {name: SH4, sectors: 30, halves: [[127, 142], [143, 156]]}
+
+# Table 2-2: segment header (8 bits)
+segment_header:
+  - {name: alt_sector, bits: [0, 0]}
+  - {name: rsvd,       bits: [1, 1]}
+  - {name: msg0,       bits: [3, 2]}   # message bits of TL Flit[0]: bit 2 = M0, bit 3 = M1 (dl_notes D5)
+  - {name: flit0,      bits: [4, 4]}
+  - {name: msg1,       bits: [6, 5]}
+  - {name: flit1,      bits: [7, 7]}
+
+# Tables 2-16 / 2-17: 24-bit flit header. FH0 = bits [7:0] (dl_notes D1)
+flit_header:
+  explicit:
+    - {name: op,        bits: [23, 21]}
+    - {name: payload,   bits: [20, 20]}
+    - {name: rsvd1,     bits: [19, 17]}
+    - {name: flit_seq,  bits: [16, 8]}
+    - {name: rsvd0,     bits: [7, 0]}
+  command:
+    - {name: op,        bits: [23, 21]}
+    - {name: payload,   bits: [20, 20]}
+    - {name: ack_req_seq, bits: [19, 11]}
+    - {name: flit_seq_lo, bits: [10, 8]}
+    - {name: rsvd0,     bits: [7, 0]}
+  ops:
+    - {name: ORG, value: 0}   # explicit: original payload flit, or NOP flit when payload = 0
+    - {name: RPY, value: 1}   # explicit: replayed payload flit
+    - {name: ACK, value: 2}   # command
+    - {name: REQ, value: 3}   # command: standard replay request
+
+# Table 2-3: message classes and types
+messages:
+  classes:
+    - {name: BASIC,   value: 0b0000}
+    - {name: CONTROL, value: 0b1000}
+    - {name: UART,    value: 0b0001}
+  types:
+    - {name: NOOP,        cls: BASIC,   value: 0b000}
+    - {name: TX_READY,    cls: BASIC,   value: 0b001}
+    - {name: TL_RATE,     cls: BASIC,   value: 0b100}
+    - {name: DEVICE_ID,   cls: BASIC,   value: 0b101}
+    - {name: PORT_NUM,    cls: BASIC,   value: 0b110}
+    - {name: CHANNEL,     cls: CONTROL, value: 0b100}
+    - {name: LINK_WIDTH,  cls: CONTROL, value: 0b000}
+    - {name: UART_DATA,   cls: UART,    value: 0b000}
+    - {name: UART_CREDIT, cls: UART,    value: 0b001}
+    - {name: UART_RST_REQ, cls: UART,   value: 0b110}
+    - {name: UART_RST_RSP, cls: UART,   value: 0b111}
+  # Control-message Command encodings (Tables 2-9, 2-10)
+  commands:
+    - {name: REQUEST, value: 0b0100}
+    - {name: ACK,     value: 0b0110}
+    - {name: NACK,    value: 0b0111}
+    - {name: PENDING, value: 0b1000}
+  # One 32-bit DWord each. Common fields: compressed [0] = 0, mclass [5:2], mtype [8:6]
+  layouts:
+    common:   # Tables 2-4..2-15
+      - {name: compressed, bits: [0, 0]}
+      - {name: rsvd1,      bits: [1, 1]}
+      - {name: mclass,     bits: [5, 2]}
+      - {name: mtype,      bits: [8, 6]}
+    basic:    # Tables 2-4 (TL rate), 2-5 (device ID), 2-6 (port number), 2-8 (Tx ready)
+      - {name: ack,        bits: [12, 12]}
+      - {name: rate,       bits: [31, 16]}   # TL_RATE request only
+      - {name: id,         bits: [25, 16]}   # DEVICE_ID
+      - {name: dev_type,   bits: [30, 29]}   # DEVICE_ID: 0 switch, 1 accelerator
+      - {name: port,       bits: [27, 16]}   # PORT_NUM
+      - {name: valid,      bits: [31, 31]}   # DEVICE_ID / PORT_NUM
+    control:  # Tables 2-9 (channel), 2-10 (link width)
+      - {name: priority,   bits: [15, 15]}   # LINK_WIDTH only
+      - {name: target,     bits: [19, 16]}   # CHANNEL: [3] online, [2:0] channel ID
+      - {name: command,    bits: [23, 20]}
+      - {name: response,   bits: [27, 24]}
+      - {name: tx_ready,   bits: [28, 28]}   # LINK_WIDTH only
+
+# Figure 2-4: the 640-byte DL flit, 40 rows x 16 bytes, byte 0 first on the wire.
+# Sx.By = byte y of payload sector x. SHn = segment header n, FHn = flit header byte n, CRCn = CRC byte n.
+grid:
+  - [S0.B0, S0.B1, S0.B2, S0.B3, S1.B0, S1.B1, S1.B2, S1.B3, S2.B0, S2.B1, S2.B2, S2.B3, S3.B0, S3.B1, S3.B2, S3.B3]
+  - [S4.B0, S4.B1, S4.B2, S4.B3, S5.B0, S5.B1, S5.B2, S5.B3, S6.B0, S6.B1, S6.B2, S6.B3, S7.B0, S7.B1, S7.B2, S7.B3]
+  - [S8.B0, S8.B1, S8.B2, S8.B3, S9.B0, S9.B1, S9.B2, S9.B3, S10.B0, S10.B1, S10.B2, S10.B3, S11.B0, S11.B1, S11.B2, S11.B3]
+  - [S12.B0, S12.B1, S12.B2, S12.B3, S13.B0, S13.B1, S13.B2, S13.B3, S14.B0, S14.B1, S14.B2, S14.B3, S15.B0, S15.B1, S15.B2, S15.B3]
+  - [S31.B0, S31.B1, S31.B2, SH0, S16.B0, S16.B1, S16.B2, S16.B3, S17.B0, S17.B1, S17.B2, S17.B3, S18.B0, S18.B1, S18.B2, S18.B3]
+  - [S19.B0, S19.B1, S19.B2, S19.B3, S20.B0, S20.B1, S20.B2, S20.B3, S21.B0, S21.B1, S21.B2, S21.B3, S22.B0, S22.B1, S22.B2, S22.B3]
+  - [S23.B0, S23.B1, S23.B2, S23.B3, S24.B0, S24.B1, S24.B2, S24.B3, S25.B0, S25.B1, S25.B2, S25.B3, S26.B0, S26.B1, S26.B2, S26.B3]
+  - [S27.B0, S27.B1, S27.B2, S27.B3, S28.B0, S28.B1, S28.B2, S28.B3, S29.B0, S29.B1, S29.B2, S29.B3, S30.B0, S30.B1, S30.B2, S30.B3]
+  - [S47.B0, S47.B1, S47.B2, S31.B3, S32.B0, S32.B1, S32.B2, S32.B3, S33.B0, S33.B1, S33.B2, S33.B3, S34.B0, S34.B1, S34.B2, S34.B3]
+  - [S35.B0, S35.B1, S35.B2, S35.B3, S36.B0, S36.B1, S36.B2, S36.B3, S37.B0, S37.B1, S37.B2, S37.B3, S38.B0, S38.B1, S38.B2, S38.B3]
+  - [S39.B0, S39.B1, S39.B2, S39.B3, S40.B0, S40.B1, S40.B2, S40.B3, S41.B0, S41.B1, S41.B2, S41.B3, S42.B0, S42.B1, S42.B2, S42.B3]
+  - [S43.B0, S43.B1, S43.B2, S43.B3, S44.B0, S44.B1, S44.B2, S44.B3, S45.B0, S45.B1, S45.B2, S45.B3, S46.B0, S46.B1, S46.B2, S46.B3]
+  - [S63.B0, S63.B1, S47.B3, SH1, S48.B0, S48.B1, S48.B2, S48.B3, S49.B0, S49.B1, S49.B2, S49.B3, S50.B0, S50.B1, S50.B2, S50.B3]
+  - [S51.B0, S51.B1, S51.B2, S51.B3, S52.B0, S52.B1, S52.B2, S52.B3, S53.B0, S53.B1, S53.B2, S53.B3, S54.B0, S54.B1, S54.B2, S54.B3]
+  - [S55.B0, S55.B1, S55.B2, S55.B3, S56.B0, S56.B1, S56.B2, S56.B3, S57.B0, S57.B1, S57.B2, S57.B3, S58.B0, S58.B1, S58.B2, S58.B3]
+  - [S59.B0, S59.B1, S59.B2, S59.B3, S60.B0, S60.B1, S60.B2, S60.B3, S61.B0, S61.B1, S61.B2, S61.B3, S62.B0, S62.B1, S62.B2, S62.B3]
+  - [S79.B0, S79.B1, S63.B2, S63.B3, S64.B0, S64.B1, S64.B2, S64.B3, S65.B0, S65.B1, S65.B2, S65.B3, S66.B0, S66.B1, S66.B2, S66.B3]
+  - [S67.B0, S67.B1, S67.B2, S67.B3, S68.B0, S68.B1, S68.B2, S68.B3, S69.B0, S69.B1, S69.B2, S69.B3, S70.B0, S70.B1, S70.B2, S70.B3]
+  - [S71.B0, S71.B1, S71.B2, S71.B3, S72.B0, S72.B1, S72.B2, S72.B3, S73.B0, S73.B1, S73.B2, S73.B3, S74.B0, S74.B1, S74.B2, S74.B3]
+  - [S75.B0, S75.B1, S75.B2, S75.B3, S76.B0, S76.B1, S76.B2, S76.B3, S77.B0, S77.B1, S77.B2, S77.B3, S78.B0, S78.B1, S78.B2, S78.B3]
+  - [S95.B0, S79.B2, S79.B3, SH2, S80.B0, S80.B1, S80.B2, S80.B3, S81.B0, S81.B1, S81.B2, S81.B3, S82.B0, S82.B1, S82.B2, S82.B3]
+  - [S83.B0, S83.B1, S83.B2, S83.B3, S84.B0, S84.B1, S84.B2, S84.B3, S85.B0, S85.B1, S85.B2, S85.B3, S86.B0, S86.B1, S86.B2, S86.B3]
+  - [S87.B0, S87.B1, S87.B2, S87.B3, S88.B0, S88.B1, S88.B2, S88.B3, S89.B0, S89.B1, S89.B2, S89.B3, S90.B0, S90.B1, S90.B2, S90.B3]
+  - [S91.B0, S91.B1, S91.B2, S91.B3, S92.B0, S92.B1, S92.B2, S92.B3, S93.B0, S93.B1, S93.B2, S93.B3, S94.B0, S94.B1, S94.B2, S94.B3]
+  - [S111.B0, S95.B1, S95.B2, S95.B3, S96.B0, S96.B1, S96.B2, S96.B3, S97.B0, S97.B1, S97.B2, S97.B3, S98.B0, S98.B1, S98.B2, S98.B3]
+  - [S99.B0, S99.B1, S99.B2, S99.B3, S100.B0, S100.B1, S100.B2, S100.B3, S101.B0, S101.B1, S101.B2, S101.B3, S102.B0, S102.B1, S102.B2, S102.B3]
+  - [S103.B0, S103.B1, S103.B2, S103.B3, S104.B0, S104.B1, S104.B2, S104.B3, S105.B0, S105.B1, S105.B2, S105.B3, S106.B0, S106.B1, S106.B2, S106.B3]
+  - [S107.B0, S107.B1, S107.B2, S107.B3, S108.B0, S108.B1, S108.B2, S108.B3, S109.B0, S109.B1, S109.B2, S109.B3, S110.B0, S110.B1, S110.B2, S110.B3]
+  - [S111.B1, S111.B2, S111.B3, SH3, S112.B0, S112.B1, S112.B2, S112.B3, S113.B0, S113.B1, S113.B2, S113.B3, S114.B0, S114.B1, S114.B2, S114.B3]
+  - [S115.B0, S115.B1, S115.B2, S115.B3, S116.B0, S116.B1, S116.B2, S116.B3, S117.B0, S117.B1, S117.B2, S117.B3, S118.B0, S118.B1, S118.B2, S118.B3]
+  - [S119.B0, S119.B1, S119.B2, S119.B3, S120.B0, S120.B1, S120.B2, S120.B3, S121.B0, S121.B1, S121.B2, S121.B3, S122.B0, S122.B1, S122.B2, S122.B3]
+  - [S123.B0, S123.B1, S123.B2, S123.B3, S124.B0, S124.B1, S124.B2, S124.B3, S125.B0, S125.B1, S125.B2, S125.B3, S126.B0, S126.B1, S126.B2, S126.B3]
+  - [S127.B0, S127.B1, S127.B2, S127.B3, S128.B0, S128.B1, S128.B2, S128.B3, S129.B0, S129.B1, S129.B2, S129.B3, S130.B0, S130.B1, S130.B2, S130.B3]
+  - [S131.B0, S131.B1, S131.B2, S131.B3, S132.B0, S132.B1, S132.B2, S132.B3, S133.B0, S133.B1, S133.B2, S133.B3, S134.B0, S134.B1, S134.B2, S134.B3]
+  - [S135.B0, S135.B1, S135.B2, S135.B3, S136.B0, S136.B1, S136.B2, S136.B3, S137.B0, S137.B1, S137.B2, S137.B3, S138.B0, S138.B1, S138.B2, S138.B3]
+  - [S139.B0, S139.B1, S139.B2, S139.B3, S140.B0, S140.B1, S140.B2, S140.B3, S141.B0, S141.B1, S141.B2, S141.B3, S142.B0, S142.B1, S142.B2, S142.B3]
+  - [S156.B0, S156.B1, S156.B2, SH4, S143.B0, S143.B1, S143.B2, S143.B3, S144.B0, S144.B1, S144.B2, S144.B3, S145.B0, S145.B1, S145.B2, S145.B3]
+  - [S146.B0, S146.B1, S146.B2, S146.B3, S147.B0, S147.B1, S147.B2, S147.B3, S148.B0, S148.B1, S148.B2, S148.B3, S149.B0, S149.B1, S149.B2, S149.B3]
+  - [S150.B0, S150.B1, S150.B2, S150.B3, S151.B0, S151.B1, S151.B2, S151.B3, S152.B0, S152.B1, S152.B2, S152.B3, S153.B0, S153.B1, S153.B2, S153.B3]
+  - [FH0, FH1, FH2, S156.B3, S154.B0, S154.B1, S154.B2, S154.B3, S155.B0, S155.B1, S155.B2, S155.B3, CRC0, CRC1, CRC2, CRC3]

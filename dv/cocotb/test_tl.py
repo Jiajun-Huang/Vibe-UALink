@@ -2,6 +2,8 @@
 import os
 from pathlib import Path
 
+import pytest
+
 from cocotb_tools.runner import get_runner
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -13,14 +15,14 @@ COMMON = [ROOT / "rtl/common/ualink_pkg.sv", ROOT / "rtl/common/ualink_fifo.sv",
 TB_DEPTHS = dict(REQ_DEPTH=32, ORIG_DEPTH=64, RSP_DEPTH=32, RD_DEPTH=64)
 
 
-def run(top, sources, module, params, name):
+def run(top, sources, module, params, name, env=None):
     runner = get_runner(SIM)
     build_dir = ROOT / "build" / name
     runner.build(sources=COMMON + sources, hdl_toplevel=top, build_dir=build_dir, parameters=params,
                  build_args=["--assert", "-Wno-PINCONNECTEMPTY"], always=True)
     runner.test(hdl_toplevel=top, test_module=module, test_dir=HERE, build_dir=build_dir,
                 extra_env={"PYTHONPATH": os.pathsep.join([str(ROOT / "dv/model"), str(HERE)]),
-                           "SEED": os.environ.get("SEED", "1")})
+                           "SEED": os.environ.get("SEED", "1"), **(env or {})})
 
 
 def test_tl_tx():
@@ -35,3 +37,27 @@ def test_tl_loopback():
     run("tb_tl_loop", [ROOT / "rtl/tl/tl_tx.sv", ROOT / "rtl/tl/tl_rx.sv", ROOT / "rtl/tl/ualink_tl.sv",
                        HERE / "tb/tb_tl_loop.sv"],
         "cocotb_tl_loop", {}, "tl_loop")
+
+
+DL_SRC = [ROOT / f"rtl/dl/{m}.sv" for m in ("dl_pack", "dl_llr", "dl_tx", "dl_rx", "dl_unpack", "dl_msg",
+                                            "dl_link", "ualink_dl")]
+
+
+def test_dl_pair():
+    run("tb_dl_pair", DL_SRC + [HERE / "tb/tb_dl_pair.sv"], "cocotb_dl_pair",
+        dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300), "dl_pair")
+
+
+STATION_SRC = [ROOT / "rtl/tl/tl_tx.sv", ROOT / "rtl/tl/tl_rx.sv", ROOT / "rtl/tl/ualink_tl.sv"] + DL_SRC + \
+    [ROOT / f"rtl/upli/{m}.sv" for m in ("upli_conn", "upli_credit_receiver", "upli_credit_sender", "upli_tdm",
+                                          "upli_in_chan", "upli_out_req", "upli_out_rsp")] + \
+    [ROOT / "rtl/top/ualink_station.sv"]
+
+
+@pytest.mark.parametrize("np_", [1, 2, 4])
+def test_station(np_):
+    params = dict(NUM_PORTS=np_, UPLI_REQ_POOL=2, UPLI_ORIG_POOL=4, UPLI_RD_POOL=4, UPLI_WR_POOL=2, UPLI_VC=1,
+                  TL_REQ_Q=4, TL_RSP_Q=4, TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3)
+    env = {k: str(v) for k, v in params.items()}
+    run("tb_station_pair", STATION_SRC + [HERE / "tb/tb_station_pair.sv"], "cocotb_station", params,
+        f"station{np_}", env)

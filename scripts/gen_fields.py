@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generates from spec/yaml/*.yaml:
+"""Generates from spec/yaml/*.yaml (Common Spec tables, plus the DL spec flit layout in dl_flit.yaml):
   rtl/common/ualink_pkg.sv          SV package (enums / TL field structs / UPLI payload structs / parity functions)
   dv/model/ualink/_gen.py           bit-exact Python codecs (same bit order as the SV structs)
   dv/cocotb/gen/ualink_pkg_probe.sv cross-check probe: raw vector -> every subfield, split by the SV struct
@@ -46,6 +46,141 @@ def load():
     upli = yaml.safe_load((YAML_DIR / "upli_channels.yaml").read_text(encoding="utf-8"))
     en = yaml.safe_load((YAML_DIR / "enums.yaml").read_text(encoding="utf-8"))
     return tl, upli, en
+
+
+def load_dl():
+    return yaml.safe_load((YAML_DIR / "dl_flit.yaml").read_text(encoding="utf-8"))
+
+
+# --------------------------------------------------------------------------- DL flit layout (DL spec 2.3)
+def dl_layout(dl) -> dict:
+    """Validate dl_flit.yaml and derive the byte-position tables used by RTL and model."""
+    rows = dl["grid"]
+    nbytes, sb = dl["flit_bytes"], dl["sector_bytes"]
+    if len(rows) * 16 != nbytes or any(len(r) != 16 for r in rows):
+        raise SpecError("DL grid must be 40 rows of 16 bytes")
+    pos: dict[str, int] = {}
+    for i, lab in enumerate(l for r in rows for l in r):
+        if lab in pos:
+            raise SpecError(f"DL grid: {lab} appears twice")
+        pos[lab] = i
+    segs = dl["segments"]
+    nsec = sum(g["sectors"] for g in segs)
+    base, table = 0, []
+    for i, g in enumerate(segs):
+        (a0, a1), (b0, b1) = g["halves"]
+        if a0 != base or b0 != a1 + 1 or b1 != base + g["sectors"] - 1 or g["name"] != f"SH{i}":
+            raise SpecError(f"DL segment {g['name']}: halves {g['halves']} do not tile sectors from {base}")
+        table.append((base, g["sectors"], b0))
+        base += g["sectors"]
+    want = {f"S{x}.B{y}" for x in range(nsec) for y in range(sb)} | {f"SH{i}" for i in range(len(segs))} \
+        | {f"FH{i}" for i in range(3)} | {f"CRC{i}" for i in range(4)}
+    if set(pos) != want:
+        raise SpecError(f"DL grid labels differ from the expected set: {sorted(set(pos) ^ want)[:8]}")
+    msb_first = lambda fl: [{"name": f["name"], "msb": f["bits"][0], "lsb": f["bits"][1]}
+                            for f in sorted(fl, key=lambda f: -f["bits"][0])]
+    check_layout("segment_header", 8, msb_first(dl["segment_header"]))
+    for name in ("explicit", "command"):
+        check_layout(f"flit_header.{name}", 24, msb_first(dl["flit_header"][name]))
+    return {
+        "segs": table,
+        "sectors": nsec,
+        "sb_pos": [pos[f"S{x}.B{y}"] for x in range(nsec) for y in range(sb)],
+        "sh_pos": [pos[f"SH{i}"] for i in range(len(segs))],
+        "fh_pos": [pos[f"FH{i}"] for i in range(3)],
+        "crc_pos": [pos[f"CRC{i}"] for i in range(4)],
+    }
+
+
+def sv_param_list(vals: list[int], per_line: int = 16) -> list[str]:
+    rows = [", ".join(f"{v:3d}" for v in vals[i:i + per_line]) for i in range(0, len(vals), per_line)]
+    return ["      " + r + ("," if j < len(rows) - 1 else "") for j, r in enumerate(rows)]
+
+
+def gen_sv_dl(dl) -> list[str]:
+    lay = dl_layout(dl)
+    nseg = len(lay["segs"])
+    o = ["  // ---------------------------------------------------------------- DL flit (DL spec 2.3, Figure 2-4)",
+         "  // Byte index 0..639 of the DL flit, byte 0 first on the wire.",
+         f"  localparam int DL_FLIT_BYTES = {dl['flit_bytes']};",
+         f"  localparam int DL_BEATS = {dl['flit_bytes'] // 64};",
+         f"  localparam int DL_SECTORS = {lay['sectors']};",
+         f"  localparam int DL_SEGS = {nseg};"]
+    for nm, idx in (("DL_SEG_BASE", 0), ("DL_SEG_SECT", 1), ("DL_SEG_MID", 2)):
+        o.append(f"  localparam int {nm} [{nseg}] = '{{{', '.join(str(t[idx]) for t in lay['segs'])}}};")
+    o.append(f"  localparam int DL_SH_POS [{nseg}] = '{{{', '.join(map(str, lay['sh_pos']))}}};")
+    o.append(f"  localparam int DL_FH_POS [3] = '{{{', '.join(map(str, lay['fh_pos']))}}};")
+    o.append(f"  localparam int DL_CRC_POS [4] = '{{{', '.join(map(str, lay['crc_pos']))}}};")
+    o.append("  // byte index of payload byte (4*sector + byte)")
+    o.append(f"  localparam int DL_SB_POS [{len(lay['sb_pos'])}] = '{{")
+    o += sv_param_list(lay["sb_pos"])
+    o.append("  };")
+    o.append("")
+    for nm, fl, w in (("dl_sh_t", dl["segment_header"], 8),
+                      ("dl_fh_explicit_t", dl["flit_header"]["explicit"], 24),
+                      ("dl_fh_command_t", dl["flit_header"]["command"], 24)):
+        o.append("  typedef struct packed {")
+        for f in sorted(fl, key=lambda f: -f["bits"][0]):
+            hi, lo = f["bits"]
+            o.append(f"    logic {'' if hi == lo else f'[{hi - lo}:0] ':<7}{f['name']};  // [{hi}:{lo}]")
+        o.append(f"  }} {nm};")
+        o.append("")
+    for f in dl["flit_header"]["ops"]:
+        o.append(f"  localparam logic [2:0] DL_OP_{f['name']} = 3'd{f['value']};")
+    m = dl["messages"]
+    for c in m["classes"]:
+        o.append(f"  localparam logic [3:0] DL_MCLASS_{c['name']} = 4'b{c['value']:04b};")
+    for t in m["types"]:
+        o.append(f"  localparam logic [2:0] DL_MTYPE_{t['name']} = 3'b{t['value']:03b};")
+    for c in m["commands"]:
+        o.append(f"  localparam logic [3:0] DL_MCMD_{c['name']} = 4'b{c['value']:04b};")
+    o += ["",
+          "  // DL CRC (DL 2.3.7, App. A): reflected IEEE 802.3 CRC-32 over the flit in wire order.",
+          "  // One DL-PL beat: byte i = beat[511-8*i -: 8] goes first, each byte LSB first (App. B).",
+          "  // Start from 32'hFFFF_FFFF; the CRC field value is the bitwise inverse of the final state.",
+          "  function automatic logic [31:0] dl_crc_upd(logic [31:0] c, logic [511:0] beat);",
+          "    logic [31:0] r;",
+          "    r = c;",
+          "    for (int i = 0; i < 64; i++) begin",
+          "      for (int b = 0; b < 8; b++) begin",
+          "        r = {1'b0, r[31:1]} ^ ((r[0] ^ beat[504-8*i+b]) ? 32'hEDB8_8320 : 32'h0);",
+          "      end",
+          "    end",
+          "    return r;",
+          "  endfunction",
+          ""]
+    return o
+
+
+def gen_py_dl(dl) -> list[str]:
+    lay = dl_layout(dl)
+    m = dl["messages"]
+    bits = lambda fl: "{" + ", ".join(f"{f['name']!r}: ({f['bits'][0]}, {f['bits'][1]})" for f in fl) + "}"
+    o = ["# ---------------------------------------------------------------- DL flit (DL spec 2.3, Figure 2-4)",
+         f"DL_FLIT_BYTES = {dl['flit_bytes']}",
+         f"DL_SECTORS = {lay['sectors']}",
+         "# (first sector, sectors, first sector of the second half) per segment",
+         f"DL_SEGMENTS = {tuple(lay['segs'])!r}",
+         f"DL_SH_POS = {tuple(lay['sh_pos'])!r}",
+         f"DL_FH_POS = {tuple(lay['fh_pos'])!r}",
+         f"DL_CRC_POS = {tuple(lay['crc_pos'])!r}",
+         "# byte index of payload byte 4*sector + byte",
+         f"DL_SB_POS = {tuple(lay['sb_pos'])!r}",
+         f"DL_SH_FIELDS = {bits(dl['segment_header'])}",
+         f"DL_FH_EXPLICIT = {bits(dl['flit_header']['explicit'])}",
+         f"DL_FH_COMMAND = {bits(dl['flit_header']['command'])}",
+         f"DL_MSG_FIELDS = {bits(m['layouts']['common'] + m['layouts']['basic'] + m['layouts']['control'])}",
+         "", "",
+         "class DlOp(IntEnum):"]
+    o += [f"    {f['name']} = {f['value']}" for f in dl["flit_header"]["ops"]]
+    o += ["", "", "class DlMclass(IntEnum):"]
+    o += [f"    {c['name']} = 0b{c['value']:04b}" for c in m["classes"]]
+    o += ["", "", "class DlMcmd(IntEnum):"]
+    o += [f"    {c['name']} = 0b{c['value']:04b}" for c in m["commands"]]
+    o += ["", "", "# message type name -> (mclass, mtype)"]
+    o.append("DL_MSG_TYPES = {" + ", ".join(f"{t['name']!r}: (DlMclass.{t['cls']}, 0b{t['value']:03b})"
+                                            for t in m["types"]) + "}")
+    return o
 
 
 def check_layout(name: str, width: int, bits: list[dict]) -> None:
@@ -123,7 +258,7 @@ def sv_bits(b) -> str:
     return "logic" if w == 1 else f"logic [{w - 1}:0]"
 
 
-def gen_sv(tl, upli, en) -> str:
+def gen_sv(tl, upli, en, dl) -> str:
     sb = tl["sector_bits"]
     o = [f"// {HEADER}", "// UALink Common Spec Rev 2.0", "",
          "// definitions-only package: not every constant is referenced, parity functions read part of a struct",
@@ -299,6 +434,7 @@ def gen_sv(tl, upli, en) -> str:
     o.append("    return ^{c.vc, c.num, c.pool};")
     o.append("  endfunction")
     o.append("")
+    o += gen_sv_dl(dl)
     o.append("endpackage : ualink_pkg")
     o.append("/* verilator lint_on UNUSEDSIGNAL */")
     o.append("/* verilator lint_on UNUSEDPARAM */")
@@ -306,7 +442,7 @@ def gen_sv(tl, upli, en) -> str:
 
 
 # --------------------------------------------------------------------------- Python generation
-def gen_py(tl, upli, en) -> str:
+def gen_py(tl, upli, en, dl) -> str:
     sb = tl["sector_bits"]
     o = [f'"""{HEADER}"""', "# ruff: noqa", "from enum import IntEnum", "",
          "from .bits import BitStruct", "",
@@ -376,6 +512,7 @@ def gen_py(tl, upli, en) -> str:
     for ch in upli["channels"]:
         w, bits = upli_struct(ch)
         emit_struct("Upli" + camel(ch["name"]), w, bits, [f'"""{ch["ref"]} payload (excluding Vld/parity)"""'])
+    o += ["", ""] + gen_py_dl(dl)
     return "\n".join(o).rstrip() + "\n"
 
 
@@ -407,12 +544,14 @@ def main() -> int:
     ap.add_argument("--check", action="store_true", help="only check that generated files are up to date")
     args = ap.parse_args()
     tl, upli, en = load()
+    dl = load_dl()
     try:
         validate(tl, upli, en)
+        dl_layout(dl)
     except SpecError as e:
         print(f"YAML validation failed: {e}", file=sys.stderr)
         return 2
-    outs = {OUT_SV: gen_sv(tl, upli, en), OUT_PY: gen_py(tl, upli, en), OUT_PROBE: gen_probe(tl, upli)}
+    outs = {OUT_SV: gen_sv(tl, upli, en, dl), OUT_PY: gen_py(tl, upli, en, dl), OUT_PROBE: gen_probe(tl, upli)}
     stale = []
     for path, text in outs.items():
         old = path.read_text(encoding="utf-8") if path.exists() else None

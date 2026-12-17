@@ -1,16 +1,20 @@
 # vibe_ualink implementation plan
 
-Reference: UALink Common Specification Rev 2.0 ("the spec"; section numbers below refer to it).
+References: UALink Common Specification Rev 2.0 ("the spec"; section numbers below refer to it) and
+UALink 200G Data Link and Physical Layers 2.0 ("DL spec", sections prefixed "DL").
 
 ## 1. Scope
 
 The Common Spec covers the **Protocol Layer (UPLI) and the Transaction Layer (TL)**, plus the RAS, collective, security and switch requirements built on them.
-The DL (640 B DL flit, CRC, control messages, UART) and the PHY (based on IEEE 802.3dj) are in a separate DL/PL spec. For now the project replaces them with an **ideal DL stub**: 64 B TL flits passed straight through, optionally with injected delay or errors.
+The DL (640 B DL flit, CRC, link level replay, DL messages) is in the separate DL spec and is implemented in M6.
+The PHY (RS/PCS/FEC, based on IEEE 802.3dj) is replaced by a cycle-level PL model in the testbench, behind the
+DL-to-PL interface of DL Appendix B.
 
 | Priority | Block | Spec sections | Notes |
 |---|---|---|---|
 | P0 | UPLI interface + credit flow control | 2.1–2.7, 4 | 4 channels (Req / OrigData / RdRsp / WrRsp), credit return, reset and connection handshake |
 | P0 | TL Tx packing / Rx unpacking | 5.1–5.4, 5.7, 5.9 | Control/Data/Message half-flits, mandatory NOP, swap rule, field layouts |
+| P0 | DL: flit packing, CRC, link level replay, link states, DL messages | DL 2.1–2.7, App. A/B | No resiliency, folding or UART yet |
 | P1 | TL flow-control fields & catch buffer | 5.7–5.8, 5.10 | Pool/VC credits, backoff |
 | P1 | TL compression + address-cache sync | 5.5–5.6 | CLOAD/CWAY, Tx/Rx address caches |
 | P1 | Switch core | 2.4, 9 | Routing table, stations/ports, bifurcation, non-blocking, lossless |
@@ -51,16 +55,19 @@ Runtime environment: **WSL Ubuntu 24.04**. A Linux server can use the same insta
 ## 4. Architecture (RTL hierarchy)
 
 ```
-ualink_acc_top                 accelerator-side UALink port
- ├─ upli_*                     Req / OrigData / RdRsp / WrRsp + credits (M3)
- ├─ tl_tx_arb                 channel arbitration between the two UPLI interfaces (open)
- ├─ ualink_tl                 one TL: tl_tx + tl_rx, credit paths wired (M5)
- │   ├─ tl_tx                 packer (Tx address cache, compression, TL credits, FC fields,
- │   │                        init message) + data HF path, one flit per cycle (M4, M5)
- │   └─ tl_rx                 one flit per cycle: role tracking, all fields, Rx address cache,
- │                            multi-write header queues (= catch buffers), data walker,
- │                            credit returns (M4, M5)
- └─ dl_stub                    ideal DL: 64 B flits straight through, optional delay/error injection
+ualink_station                accelerator-side UALink station, NUM_PORTS = 1/2/4 (M6)
+ ├─ upli_conn x2, upli_in_chan x4, upli_out_req, upli_out_rsp
+ │                            4 UPLI channels each way: TDM, credits, handshake (M3 blocks, M6)
+ └─ port[p]
+     ├─ ualink_tl             one TL: tl_tx + tl_rx, credit paths wired (M5)
+     │   ├─ tl_tx             packer (Tx address cache, compression, TL credits, FC fields,
+     │   │                    init message) + data HF path, one flit per cycle (M4, M5)
+     │   └─ tl_rx             one flit per cycle: role tracking, all fields, Rx address cache,
+     │                        multi-write header queues (= catch buffers), data walker,
+     │                        credit returns (M4, M5)
+     └─ ualink_dl             640 B DL flits, CRC, link level replay, link states, messages (M6):
+                              dl_pack, dl_llr, dl_tx, dl_rx, dl_unpack, dl_msg, dl_link
+ (DL-PL TDM in the top)       DL-to-PL interface of DL Appendix B, TDM over the ports (M6)
 ualink_switch_top              N-port switch: one ualink_tl per port + switch core + routing table
 ```
 
@@ -82,9 +89,10 @@ ualink_switch_top              N-port switch: one ualink_tl per port + switch co
 | M3 | UPLI connection, TDM and credit flow-control RTL + SVA | ✅ Random single-channel cocotb tests against a Python credit model (3 configs). k-induction proof (SymbiYosys) of no buffer overflow and credit conservation. See `docs/design/upli_credit.md` |
 | M4 | TL Tx/Rx (uncompressed, no authentication) | ✅ `tl_tx` matches the model flit for flit (bits and M0/M1); `tl_rx` matches the model decoder on streams from the general M2 packer (FC fields, messages, poison), plus 8 error checks; Acc↔Acc loopback with 300 random reads/writes each way, data checked end to end. One half-flit per cycle (line rate came in M5). See `docs/design/tl_txrx.md` |
 | M5 | TL flow-control fields, catch buffer, compression and address caches | ✅ `tl_tx` matches the M5 packer flit for flit (compression, cache loads/evictions, credits, FC fields, init message); `tl_rx` matches the model decoder in a closed credit loop, plus 10 error checks; `ualink_tl` loopback with 4-entry Rx buffers; Tables 5-18/5-20/5-22 streams reach 0.954-0.956 efficiency (table 0.952) at 1.000 flit/cycle. See `docs/design/tl_m5.md` |
-| M6 | Switch core + multi-accelerator system simulation | 4 Acc + 1 Switch, random traffic, no loss, no deadlock |
-| M7 | RAS + interface reset/connection | Error-injection scenarios handled as chapter 3 requires |
-| M8 | Security (AES-GCM) / INC collectives | As needed |
+| M6 | DL (DL spec ch. 2) + parameterised end-to-end station: UPLI ports (TDM, credits, handshake) + TL + DL per port | ✅ Two stations over a PL model, NUM_PORTS = 1/2/4: random UPLI reads/writes delivered end to end with CRC errors, FEC fails and dropped flits recovered by link level replay; DL flits rule-checked by the model; all credits returned. DL pair tests add burst errors, local faults and link down / up. See `docs/design/dl_station.md` |
+| M7 | Switch core + multi-accelerator system simulation | 4 Acc + 1 Switch, random traffic, no loss, no deadlock |
+| M8 | RAS + interface reset/connection | Error-injection scenarios handled as chapter 3 requires |
+| M9 | Security (AES-GCM) / INC collectives | As needed |
 
 ## 7. From code to a physical product
 

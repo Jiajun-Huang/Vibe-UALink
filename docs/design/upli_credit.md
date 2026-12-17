@@ -38,3 +38,5 @@ A sender and a receiver are wired back to back. Beats and buffer frees are uncon
 1. **No overflow:** buffer occupancy per (port, pool/VC) never exceeds the buffer count.
 2. **Conservation:** sender credits + credits in flight on the return bus + receiver pending returns + occupancy == buffer count.
 3. The receiver's "beat without credit" error never fires.
+4. `a_pending_picked`: whenever a credit is pending, the return arbiter selects a class (added in M6 after
+   the station test found VC 3 starved by a 3-bit round-robin index; see `docs/design/dl_station.md` section 7).
