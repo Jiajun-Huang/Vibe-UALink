@@ -133,6 +133,46 @@ package ualink_pkg;
     endcase
   endfunction
 
+  // ReqCmd data kind (Table 2-12); REQ_DATA_RSVD = reserved command
+  typedef enum logic [1:0] {
+    REQ_DATA_NONE = 2'd0,
+    REQ_DATA_WRITE = 2'd1,
+    REQ_DATA_ATOMIC = 2'd2,
+    REQ_DATA_RSVD = 2'd3
+  } req_data_e;
+
+  function automatic req_data_e req_cmd_data_kind(logic [5:0] cmd);
+    case (cmd)
+      6'h03: return REQ_DATA_NONE;
+      6'h04: return REQ_DATA_NONE;
+      6'h05: return REQ_DATA_NONE;
+      6'h20: return REQ_DATA_WRITE;
+      6'h21: return REQ_DATA_WRITE;
+      6'h22: return REQ_DATA_WRITE;
+      6'h23: return REQ_DATA_WRITE;
+      6'h26: return REQ_DATA_WRITE;
+      6'h27: return REQ_DATA_WRITE;
+      6'h28: return REQ_DATA_WRITE;
+      6'h29: return REQ_DATA_WRITE;
+      6'h2a: return REQ_DATA_WRITE;
+      6'h30: return REQ_DATA_ATOMIC;
+      6'h32: return REQ_DATA_ATOMIC;
+      6'h33: return REQ_DATA_ATOMIC;
+      6'h08, 6'h09, 6'h0a, 6'h0b, 6'h0c, 6'h0d, 6'h0e, 6'h0f: return REQ_DATA_NONE;  // VDC_READ
+      6'h2c, 6'h2d, 6'h2e, 6'h2f: return REQ_DATA_WRITE;  // VDC_WRITE
+      6'h3c, 6'h3d, 6'h3e, 6'h3f: return REQ_DATA_ATOMIC;  // VDC_ATOMIC
+      default: return REQ_DATA_RSVD;
+    endcase
+  endfunction
+
+  // the request's data half-flits are followed by a byte-enable half-flit (5.1.1)
+  function automatic logic req_cmd_has_be(logic [5:0] cmd);
+    case (cmd)
+      6'h26, 6'h28, 6'h30, 6'h32, 6'h33, 6'h2c, 6'h2d, 6'h2e, 6'h2f, 6'h3c, 6'h3d, 6'h3e, 6'h3f: return 1'b1;
+      default: return 1'b0;
+    endcase
+  endfunction
+
   // ---------------------------------------------------------------- TL control field structs
   // Table 5-40: Flow Control / NOP field; all zeros = NOP  (1 sector)
   typedef struct packed {

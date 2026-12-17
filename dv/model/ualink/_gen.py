@@ -132,6 +132,8 @@ REQ_CMD_INFO = {
     0x33: ('atomic', 'write'),
 }
 REQ_CMD_VDC_RANGES = [('VDC_READ', 8, 15, 'none', 'read'), ('VDC_WRITE', 44, 47, 'write', 'write'), ('VDC_ATOMIC', 60, 63, 'atomic', 'either')]
+# commands whose data half-flits are followed by a byte-enable half-flit (5.1.1)
+REQ_CMD_HAS_BE = frozenset({0x26, 0x28, 0x2c, 0x2d, 0x2e, 0x2f, 0x30, 0x32, 0x33, 0x3c, 0x3d, 0x3e, 0x3f})
 # compressed command <-> ReqCmd, Table 5-33
 CMP_CMD_TO_REQ_CMD = {0: ReqCmd.READ, 1: ReqCmd.READ_REDUCE, 2: ReqCmd.BLOCK_READ, 3: ReqCmd.WRITE_MULTICAST, 4: ReqCmd.WRITE, 5: ReqCmd.WRITE_FULL_MULTICAST, 6: ReqCmd.WRITE_FULL, 7: ReqCmd.BLOCK_WRITE_FULL}
 REQ_CMD_TO_CMP_CMD = {v: k for k, v in CMP_CMD_TO_REQ_CMD.items()}

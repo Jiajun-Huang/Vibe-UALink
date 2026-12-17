@@ -11,10 +11,10 @@ from dataclasses import dataclass, field
 
 from .._gen import (
     CMP_CMD_TO_REQ_CMD,
+    REQ_CMD_HAS_BE,
     REQ_CMD_INFO,
     REQ_CMD_TO_CMP_CMD,
     REQ_CMD_VDC_RANGES,
-    ReqCmd,
     RspTypeInfo,
     TlCmpReq,
     TlCmpRspMb,
@@ -30,10 +30,6 @@ from .halfflit import DataHF, ProtocolError
 BEAT_BITS = 512
 HALF = (1 << 256) - 1
 ADDR_HI_SHIFT = 20            # address caches hold ReqAddr[56:20] (Table 5-29 CLOAD)
-
-# Commands whose data HFs are followed by a byte-enable HF (5.1.1).
-# WriteFull variants and UPLI Write Messages carry no byte enables.
-_BE_CMDS = {ReqCmd.WRITE, ReqCmd.WRITE_MULTICAST}
 
 
 def cmd_info(cmd: int) -> tuple[str, str]:
@@ -51,10 +47,9 @@ def is_vdc(cmd: int) -> bool:
 
 
 def has_byte_enables(cmd: int) -> bool:
-    data, _ = cmd_info(cmd)
-    if data == "atomic":
-        return True
-    return cmd in _BE_CMDS or (is_vdc(cmd) and data == "write")
+    """Data HFs are followed by a byte-enable HF (5.1.1): writes, VDC writes, all atomics; not WriteFull."""
+    cmd_info(cmd)  # rejects reserved commands
+    return cmd in REQ_CMD_HAS_BE
 
 
 def split_beat(beat: int) -> tuple[int, int]:

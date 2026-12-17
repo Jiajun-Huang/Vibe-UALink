@@ -6,6 +6,7 @@ enums:
     width: 6
     ref: "Table 2-12"
     # data: none / write / atomic ; rsp: read / write / either
+    # be: true = data half-flits are followed by a byte-enable half-flit (spec 5.1.1)
     values:
       - {name: READ,                    value: 0x03, data: none,   rsp: read}
       - {name: READ_REDUCE,             value: 0x04, data: none,   rsp: read}
@@ -14,19 +15,19 @@ enums:
       - {name: BLOCK_COLL_ALLOCATE,     value: 0x21, data: write,  rsp: write}
       - {name: BLOCK_COLL_DEALLOCATE,   value: 0x22, data: write,  rsp: write}
       - {name: BLOCK_WRITE_FULL,        value: 0x23, data: write,  rsp: write}
-      - {name: WRITE_MULTICAST,         value: 0x26, data: write,  rsp: write}
+      - {name: WRITE_MULTICAST,         value: 0x26, data: write,  rsp: write, be: true}
       - {name: WRITE_FULL_MULTICAST,    value: 0x27, data: write,  rsp: write}
-      - {name: WRITE,                   value: 0x28, data: write,  rsp: write}
+      - {name: WRITE,                   value: 0x28, data: write,  rsp: write, be: true}
       - {name: WRITE_FULL,              value: 0x29, data: write,  rsp: write}
       - {name: UPLI_WRITE_MSG,          value: 0x2A, data: write,  rsp: either}
-      - {name: ATOMIC_R,                value: 0x30, data: atomic, rsp: read}
-      - {name: ATOMIC_NR,               value: 0x32, data: atomic, rsp: write}
-      - {name: ATOMIC_NR_MULTICAST,     value: 0x33, data: atomic, rsp: write}
+      - {name: ATOMIC_R,                value: 0x30, data: atomic, rsp: read, be: true}
+      - {name: ATOMIC_NR,               value: 0x32, data: atomic, rsp: write, be: true}
+      - {name: ATOMIC_NR_MULTICAST,     value: 0x33, data: atomic, rsp: write, be: true}
     # vendor-defined ranges (VDC)
     ranges:
       - {name: VDC_READ,   lo: 0x08, hi: 0x0F, data: none,   rsp: read}
-      - {name: VDC_WRITE,  lo: 0x2C, hi: 0x2F, data: write,  rsp: write}
-      - {name: VDC_ATOMIC, lo: 0x3C, hi: 0x3F, data: atomic, rsp: either}
+      - {name: VDC_WRITE,  lo: 0x2C, hi: 0x2F, data: write,  rsp: write, be: true}
+      - {name: VDC_ATOMIC, lo: 0x3C, hi: 0x3F, data: atomic, rsp: either, be: true}
 
   - name: cmp_cmd
     width: 3

@@ -168,6 +168,36 @@ def gen_sv(tl, upli, en) -> str:
     o.append("  endfunction")
     o.append("")
 
+    # ReqCmd attributes (Table 2-12, spec 5.1.1): which commands carry OrigData / byte enables
+    rc = next(e for e in en["enums"] if e["name"] == "req_cmd")
+    kinds = {"none": "REQ_DATA_NONE", "write": "REQ_DATA_WRITE", "atomic": "REQ_DATA_ATOMIC"}
+    o.append("  // ReqCmd data kind (Table 2-12); REQ_DATA_RSVD = reserved command")
+    o.append("  typedef enum logic [1:0] {")
+    o.append("    REQ_DATA_NONE = 2'd0,\n    REQ_DATA_WRITE = 2'd1,\n    REQ_DATA_ATOMIC = 2'd2,\n    REQ_DATA_RSVD = 2'd3")
+    o.append("  } req_data_e;")
+    o.append("")
+    o.append("  function automatic req_data_e req_cmd_data_kind(logic [5:0] cmd);")
+    o.append("    case (cmd)")
+    for v in rc["values"]:
+        o.append(f"      6'h{v['value']:02x}: return {kinds[v['data']]};")
+    for r in rc["ranges"]:
+        codes = ", ".join(f"6'h{c:02x}" for c in range(r["lo"], r["hi"] + 1))
+        o.append(f"      {codes}: return {kinds[r['data']]};  // {r['name']}")
+    o.append("      default: return REQ_DATA_RSVD;")
+    o.append("    endcase")
+    o.append("  endfunction")
+    o.append("")
+    o.append("  // the request's data half-flits are followed by a byte-enable half-flit (5.1.1)")
+    o.append("  function automatic logic req_cmd_has_be(logic [5:0] cmd);")
+    o.append("    case (cmd)")
+    be_vals = [f"6'h{v['value']:02x}" for v in rc["values"] if v.get("be")]
+    be_rngs = [f"6'h{c:02x}" for r in rc["ranges"] if r.get("be") for c in range(r["lo"], r["hi"] + 1)]
+    o.append(f"      {', '.join(be_vals + be_rngs)}: return 1'b1;")
+    o.append("      default: return 1'b0;")
+    o.append("    endcase")
+    o.append("  endfunction")
+    o.append("")
+
     o += ["  // ---------------------------------------------------------------- TL control field structs"]
     for f in tl["fields"]:
         o.append(f"  // {f['ref']}: {f['desc']}  ({f['sectors']} sector)")
@@ -273,6 +303,10 @@ def gen_py(tl, upli, en) -> str:
         o.append(f"    0x{v['value']:02x}: ({v['data']!r}, {v['rsp']!r}),")
     o.append("}")
     o.append(f"REQ_CMD_VDC_RANGES = {[(r['name'], r['lo'], r['hi'], r['data'], r['rsp']) for r in rc['ranges']]!r}")
+    be = [v["value"] for v in rc["values"] if v.get("be")]
+    be += [c for r in rc["ranges"] if r.get("be") for c in range(r["lo"], r["hi"] + 1)]
+    o.append("# commands whose data half-flits are followed by a byte-enable half-flit (5.1.1)")
+    o.append("REQ_CMD_HAS_BE = frozenset({" + ", ".join(f"0x{c:02x}" for c in sorted(be)) + "})")
     cc = next(e for e in en["enums"] if e["name"] == "cmp_cmd")
     o.append("# compressed command <-> ReqCmd, Table 5-33")
     o.append("CMP_CMD_TO_REQ_CMD = {" + ", ".join(
