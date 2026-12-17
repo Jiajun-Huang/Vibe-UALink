@@ -1,0 +1,102 @@
+# UPLI / TL 编码枚举
+# 来源: UALink Common Spec Rev 2.0
+
+enums:
+  - name: req_cmd
+    width: 6
+    ref: "Table 2-12"
+    # data: none / write / atomic ; rsp: read / write / either
+    values:
+      - {name: READ,                    value: 0x03, data: none,   rsp: read}
+      - {name: READ_REDUCE,             value: 0x04, data: none,   rsp: read}
+      - {name: BLOCK_READ,              value: 0x05, data: none,   rsp: read}
+      - {name: BLOCK_COLL_INVOKE,       value: 0x20, data: write,  rsp: write}
+      - {name: BLOCK_COLL_ALLOCATE,     value: 0x21, data: write,  rsp: write}
+      - {name: BLOCK_COLL_DEALLOCATE,   value: 0x22, data: write,  rsp: write}
+      - {name: BLOCK_WRITE_FULL,        value: 0x23, data: write,  rsp: write}
+      - {name: WRITE_MULTICAST,         value: 0x26, data: write,  rsp: write}
+      - {name: WRITE_FULL_MULTICAST,    value: 0x27, data: write,  rsp: write}
+      - {name: WRITE,                   value: 0x28, data: write,  rsp: write}
+      - {name: WRITE_FULL,              value: 0x29, data: write,  rsp: write}
+      - {name: UPLI_WRITE_MSG,          value: 0x2A, data: write,  rsp: either}
+      - {name: ATOMIC_R,                value: 0x30, data: atomic, rsp: read}
+      - {name: ATOMIC_NR,               value: 0x32, data: atomic, rsp: write}
+      - {name: ATOMIC_NR_MULTICAST,     value: 0x33, data: atomic, rsp: write}
+    # 厂商自定义区段 (VDC)
+    ranges:
+      - {name: VDC_READ,   lo: 0x08, hi: 0x0F, data: none,   rsp: read}
+      - {name: VDC_WRITE,  lo: 0x2C, hi: 0x2F, data: write,  rsp: write}
+      - {name: VDC_ATOMIC, lo: 0x3C, hi: 0x3F, data: atomic, rsp: either}
+
+  - name: cmp_cmd
+    width: 3
+    ref: "Table 5-33"
+    values:
+      - {name: READ,                 value: 0, req_cmd: READ}
+      - {name: READ_REDUCE,          value: 1, req_cmd: READ_REDUCE}
+      - {name: BLOCK_READ,           value: 2, req_cmd: BLOCK_READ}
+      - {name: WRITE_MULTICAST,      value: 3, req_cmd: WRITE_MULTICAST}
+      - {name: WRITE,                value: 4, req_cmd: WRITE}
+      - {name: WRITE_FULL_MULTICAST, value: 5, req_cmd: WRITE_FULL_MULTICAST}
+      - {name: WRITE_FULL,           value: 6, req_cmd: WRITE_FULL}
+      - {name: BLOCK_WRITE_FULL,     value: 7, req_cmd: BLOCK_WRITE_FULL}
+
+  - name: rdrsp_status
+    width: 4
+    ref: "Table 2-16"
+    values:
+      - {name: OKAY,             value: 0x0}
+      - {name: TARGET_ABORT,     value: 0x2}
+      - {name: DECODE_ERROR,     value: 0x3}
+      - {name: PROT_VIOLATION,   value: 0x6}
+      - {name: CMPTO,            value: 0x8}
+      - {name: INC_MIXED,        value: 0xE}
+
+  - name: wrrsp_status
+    width: 4
+    ref: "Table 2-19"
+    values:
+      - {name: OKAY,             value: 0x0}
+      - {name: TARGET_ABORT,     value: 0x2}
+      - {name: DECODE_ERROR,     value: 0x3}
+      - {name: PROT_VIOLATION,   value: 0x6}
+      - {name: CMPTO,            value: 0x8}
+      - {name: INC_MIXED,        value: 0xE}
+      - {name: ISOLATE,          value: 0xF}
+
+  - name: rsp_type_info
+    width: 2
+    ref: "Table 2-15 RdRspTypeInfo / Table 2-18 WrRspTypeInfo"
+    values:
+      - {name: UNICAST,   value: 0}
+      - {name: COLLECTIVE, value: 2, desc: "ReadReduce / WriteMulticast 等"}
+      - {name: BLOCK,     value: 3, desc: "BlockRead / BlockWriteFull"}
+
+  - name: write_msg_type
+    width: 8
+    ref: "Table 2-13"
+    values:
+      - {name: NOP,                   value: 0x00}
+      - {name: KEYROLL_REQ_CHANNEL,   value: 0x01}
+      - {name: KEYROLL_RDRSP_CHANNEL, value: 0x02}
+      - {name: KEYROLL_WRRSP_CHANNEL, value: 0x03}
+
+  - name: round_mode
+    width: 3
+    ref: "Table 2-6"
+    values:
+      - {name: RNE, value: 0}
+      - {name: RNA, value: 1}
+      - {name: RZ,  value: 2}
+      - {name: RU,  value: 3}
+      - {name: RD,  value: 4}
+      - {name: SR,  value: 7}
+
+  - name: atomic_opsize
+    width: 2
+    ref: "Table 2-11"
+    values:
+      - {name: B32, value: 0}
+      - {name: B64, value: 1}
+      - {name: B16, value: 2}
+      - {name: B8,  value: 3}

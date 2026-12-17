@@ -1,0 +1,364 @@
+#!/usr/bin/env python3
+"""由 spec/yaml/*.yaml 生成:
+  rtl/common/ualink_pkg.sv          SV package (枚举 / TL 字段 struct / UPLI payload struct / 校验函数)
+  dv/model/ualink/_gen.py           Python 位精确编解码 (与 SV struct 位序一致)
+  dv/cocotb/gen/ualink_pkg_probe.sv 交叉验证用探针: raw 向量 -> 按 struct 拆出每个子字段
+
+YAML 是单一真源, 生成物也入库 (方便不装 Python 的人直接用 RTL)。
+用法: python3 scripts/gen_fields.py [--check]   (--check: 生成物与仓库不一致时返回非 0)
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parent.parent
+YAML_DIR = ROOT / "spec" / "yaml"
+OUT_SV = ROOT / "rtl" / "common" / "ualink_pkg.sv"
+OUT_PY = ROOT / "dv" / "model" / "ualink" / "_gen.py"
+OUT_PROBE = ROOT / "dv" / "cocotb" / "gen" / "ualink_pkg_probe.sv"
+
+HEADER = "自动生成, 请勿手改. 源: spec/yaml/*.yaml, 生成器: scripts/gen_fields.py"
+
+
+class SpecError(Exception):
+    pass
+
+
+def snake(name: str) -> str:
+    """PortID -> port_id, SrcPhysAccID -> src_phys_acc_id, ASI -> asi, VC -> vc."""
+    s = re.sub(r"([A-Z]+)([A-Z][a-z])", r"\1_\2", name)
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", s)
+    return s.lower()
+
+
+def camel(name: str) -> str:
+    return "".join(p.capitalize() for p in name.split("_"))
+
+
+# --------------------------------------------------------------------------- 载入与校验
+def load():
+    tl = yaml.safe_load((YAML_DIR / "tl_fields.yaml").read_text(encoding="utf-8"))
+    upli = yaml.safe_load((YAML_DIR / "upli_channels.yaml").read_text(encoding="utf-8"))
+    en = yaml.safe_load((YAML_DIR / "enums.yaml").read_text(encoding="utf-8"))
+    return tl, upli, en
+
+
+def check_layout(name: str, width: int, bits: list[dict]) -> None:
+    """位域必须从 MSB 到 LSB 首尾相接、无重叠、无空洞、正好覆盖 width 位。"""
+    expect = width - 1
+    seen = set()
+    for b in bits:
+        if b["name"] in seen:
+            raise SpecError(f"{name}: 子字段重名 {b['name']}")
+        seen.add(b["name"])
+        if b["msb"] != expect:
+            raise SpecError(f"{name}.{b['name']}: msb={b['msb']}, 期望 {expect} (有空洞或重叠)")
+        if b["lsb"] > b["msb"]:
+            raise SpecError(f"{name}.{b['name']}: lsb > msb")
+        expect = b["lsb"] - 1
+    if expect != -1:
+        raise SpecError(f"{name}: 未覆盖到 bit 0 (停在 {expect + 1})")
+
+
+def validate(tl, upli, en) -> None:
+    sb = tl["sector_bits"]
+    ftypes = set()
+    for f in tl["fields"]:
+        w = f["sectors"] * sb
+        check_layout(f["name"], w, f["bits"])
+        top = f["bits"][0]
+        if top["name"] != "ftype" or top["msb"] - top["lsb"] != 3:
+            raise SpecError(f"{f['name']}: 最高 4 位必须是 ftype")
+        if f["ftype"] in ftypes:
+            raise SpecError(f"{f['name']}: FTYPE 0x{f['ftype']:x} 重复")
+        ftypes.add(f["ftype"])
+        if f["sectors"] not in tl["legal_start_sectors"]:
+            raise SpecError(f"{f['name']}: 非法 sector 数 {f['sectors']}")
+    for c in tl["fc_credit_formats"]:
+        check_layout(c["name"], c["width"], c["bits"])
+    for e in en["enums"]:
+        names = set()
+        for v in e["values"]:
+            if v["value"] >= (1 << e["width"]):
+                raise SpecError(f"{e['name']}.{v['name']}: 值超出 {e['width']} 位")
+            if v["name"] in names:
+                raise SpecError(f"{e['name']}.{v['name']}: 重名")
+            names.add(v["name"])
+    for ch in upli["channels"]:
+        names = {s["name"] for s in ch["info"]} | {"Vld"}
+        for p in ch["parity"]:
+            for o in p["over"]:
+                if o not in names:
+                    raise SpecError(f"{ch['name']}.{p['name']}: 覆盖的信号 {o} 不存在")
+
+
+# --------------------------------------------------------------------------- 派生数据
+def sv_name(ch, spec_name: str) -> str:
+    """UPLI 信号名 -> 生成代码里的名字; YAML 可用 sv: 覆盖 (避开 C++/SV 关键字)。"""
+    for s in ch["info"]:
+        if s["name"] == spec_name:
+            return s.get("sv", snake(spec_name))
+    raise SpecError(f"{ch['name']}: 没有信号 {spec_name}")
+
+
+
+def upli_struct(ch) -> tuple[int, list[dict]]:
+    """把 UPLI 通道 info 信号转成 MSB-first 位域 (列表第一个在最高位)。"""
+    width = sum(s["width"] for s in ch["info"])
+    bits, hi = [], width - 1
+    for s in ch["info"]:
+        bits.append({"name": sv_name(ch, s["name"]), "msb": hi, "lsb": hi - s["width"] + 1})
+        hi -= s["width"]
+    return width, bits
+
+
+# --------------------------------------------------------------------------- SV 生成
+def sv_bits(b) -> str:
+    w = b["msb"] - b["lsb"] + 1
+    return "logic" if w == 1 else f"logic [{w - 1}:0]"
+
+
+def gen_sv(tl, upli, en) -> str:
+    sb = tl["sector_bits"]
+    o = [f"// {HEADER}", "// UALink Common Spec Rev 2.0", "",
+         "// 定义类 package: 常量未必都被引用, 校验函数只读 struct 的一部分",
+         "/* verilator lint_off UNUSEDPARAM */",
+         "/* verilator lint_off UNUSEDSIGNAL */",
+         "package ualink_pkg;", ""]
+
+    o += ["  // ---------------------------------------------------------------- 常量",
+          f"  localparam int unsigned SECTOR_BITS    = {sb};",
+          f"  localparam int unsigned HALF_FLIT_BITS = {sb * tl['half_flit_sectors']};",
+          f"  localparam int unsigned FLIT_BITS      = {sb * tl['half_flit_sectors'] * 2};",
+          f"  localparam int unsigned UPLI_PORTS     = {upli['port_count']};",
+          "  localparam int unsigned BEAT_BYTES     = 64;", ""]
+
+    o += ["  // ---------------------------------------------------------------- 枚举"]
+    for e in en["enums"]:
+        o.append(f"  // {e['ref']}")
+        o.append(f"  typedef enum logic [{e['width'] - 1}:0] {{")
+        items = [f"    {e['name'].upper()}_{v['name']} = {e['width']}'h{v['value']:x}" for v in e["values"]]
+        o.append(",\n".join(items))
+        o.append(f"  }} {e['name']}_e;")
+        o.append("")
+
+    o.append("  // TL 控制字段类型 (FTYPE, Table 5-27)")
+    o.append("  typedef enum logic [3:0] {")
+    o.append(",\n".join(f"    FTYPE_{f['name'].upper()} = 4'h{f['ftype']:x}" for f in tl["fields"]))
+    o.append("  } ftype_e;")
+    o.append("")
+    o.append("  // TL Message Half-Flit 类型 (Table 5-28)")
+    o.append("  typedef enum logic [7:0] {")
+    o.append(",\n".join(f"    MSG_{m['name'].upper()} = 8'h{m['value']:02x}" for m in tl["message_types"]))
+    o.append("  } tl_msg_e;")
+    o.append("")
+
+    o.append("  // 各 FTYPE 占用的 sector 数")
+    o.append("  function automatic int unsigned ftype_sectors(logic [3:0] ft);")
+    o.append("    case (ft)")
+    for f in tl["fields"]:
+        o.append(f"      4'h{f['ftype']:x}: return {f['sectors']};")
+    o.append("      default: return 0;  // 非法 FTYPE")
+    o.append("    endcase")
+    o.append("  endfunction")
+    o.append("")
+
+    o += ["  // ---------------------------------------------------------------- TL 控制字段 struct"]
+    for f in tl["fields"]:
+        o.append(f"  // {f['ref']}: {f['desc']}  ({f['sectors']} sector)")
+        o.append("  typedef struct packed {")
+        for b in f["bits"]:
+            o.append(f"    {sv_bits(b):<16} {b['name']};  // [{b['msb']}:{b['lsb']}]")
+        o.append(f"  }} tl_{f['name']}_t;")
+        o.append("")
+    for c in tl["fc_credit_formats"]:
+        o.append("  typedef struct packed {")
+        for b in c["bits"]:
+            o.append(f"    {sv_bits(b):<16} {b['name']};")
+        o.append(f"  }} {c['name']}_t;")
+        o.append("")
+
+    o += ["  // ---------------------------------------------------------------- UPLI 通道 payload struct",
+          "  // 不含 *Vld 和校验位; 第一个信号在最高位"]
+    for ch in upli["channels"]:
+        w, bits = upli_struct(ch)
+        o.append(f"  // {ch['ref']}  {ch['prefix']}*  driver={ch['driver']}  ({w} bits)")
+        o.append("  typedef struct packed {")
+        for b in bits:
+            o.append(f"    {sv_bits(b):<16} {b['name']};")
+        o.append(f"  }} upli_{ch['name']}_t;")
+        o.append("")
+
+    o.append("  // 信用返还 (所有通道同形, 方向与通道相反)")
+    o.append("  typedef struct packed {")
+    for c in upli["credit_return"]:
+        n = snake(c["name"]).replace("credit_", "")
+        if c.get("per_port"):
+            o.append(f"    logic [UPLI_PORTS-1:0][{c['width'] - 1}:0] {n};  // CreditPort[n]{c['name'][6:]}")
+        else:
+            o.append(f"    logic [{c['width'] - 1}:0] {n};")
+    o.append("  } upli_credit_t;")
+    o.append("")
+
+    o += ["  // ---------------------------------------------------------------- 偶校验函数"]
+    for ch in upli["channels"]:
+        for p in ch["parity"]:
+            sigs = [s for s in p["over"] if s != "Vld"]
+            if not sigs:
+                continue  # *VldParity 直接等于 Vld
+            fn = f"{ch['name']}_{snake(p['name'])}"
+            if p.get("per_bits"):
+                s = sv_name(ch, sigs[0])
+                o.append(f"  function automatic logic [{p['width'] - 1}:0] {fn}(upli_{ch['name']}_t p);")
+                o.append(f"    for (int i = 0; i < {p['width']}; i++) {fn}[i] = ^p.{s}[i*{p['per_bits']} +: {p['per_bits']}];")
+            else:
+                o.append(f"  function automatic logic {fn}(upli_{ch['name']}_t p);")
+                terms = ["p." + sv_name(ch, s) for s in sigs]
+                if len(terms) <= 3:
+                    o.append(f"    return ^{{{', '.join(terms)}}};")
+                else:  # 每行 4 个, 避免超长
+                    rows = [", ".join(terms[i:i + 4]) for i in range(0, len(terms), 4)]
+                    o.append("    return ^{" + rows[0] + (",") * (len(rows) > 1))
+                    for j, r in enumerate(rows[1:], 1):
+                        o.append("             " + r + ("," if j < len(rows) - 1 else ""))
+                    o.append("            };")
+            o.append("  endfunction")
+    o.append("  function automatic logic credit_parity(upli_credit_t c);")
+    o.append("    return ^{c.vc, c.num, c.pool};")
+    o.append("  endfunction")
+    o.append("")
+    o.append("endpackage : ualink_pkg")
+    o.append("/* verilator lint_on UNUSEDSIGNAL */")
+    o.append("/* verilator lint_on UNUSEDPARAM */")
+    return "\n".join(o) + "\n"
+
+
+# --------------------------------------------------------------------------- Python 生成
+def gen_py(tl, upli, en) -> str:
+    sb = tl["sector_bits"]
+    o = [f'"""{HEADER}"""', "# ruff: noqa", "from enum import IntEnum", "",
+         "from .bits import BitStruct", "",
+         f"SECTOR_BITS = {sb}",
+         f"HALF_FLIT_BITS = {sb * tl['half_flit_sectors']}",
+         f"FLIT_BITS = {sb * tl['half_flit_sectors'] * 2}",
+         f"UPLI_PORTS = {upli['port_count']}",
+         f"LEGAL_START_SECTORS = {dict(tl['legal_start_sectors'])!r}",
+         "", ""]
+
+    for e in en["enums"]:
+        o.append(f"class {camel(e['name'])}(IntEnum):")
+        o.append(f'    """{e["ref"]}"""')
+        for v in e["values"]:
+            o.append(f"    {v['name']} = 0x{v['value']:x}")
+        o += ["", ""]
+    o.append("class Ftype(IntEnum):")
+    for f in tl["fields"]:
+        o.append(f"    {f['name'].upper()} = 0x{f['ftype']:x}")
+    o += ["", ""]
+    o.append("class TlMsg(IntEnum):")
+    for m in tl["message_types"]:
+        o.append(f"    {m['name'].upper()} = 0x{m['value']:02x}")
+    o += ["", ""]
+
+    # 命令属性表
+    rc = next(e for e in en["enums"] if e["name"] == "req_cmd")
+    o.append("# ReqCmd -> (data 类型, 响应通道), Table 2-12")
+    o.append("REQ_CMD_INFO = {")
+    for v in rc["values"]:
+        o.append(f"    0x{v['value']:02x}: ({v['data']!r}, {v['rsp']!r}),")
+    o.append("}")
+    o.append(f"REQ_CMD_VDC_RANGES = {[(r['name'], r['lo'], r['hi'], r['data'], r['rsp']) for r in rc['ranges']]!r}")
+    cc = next(e for e in en["enums"] if e["name"] == "cmp_cmd")
+    o.append("# 压缩命令 <-> ReqCmd, Table 5-33")
+    o.append("CMP_CMD_TO_REQ_CMD = {" + ", ".join(
+        f"{v['value']}: ReqCmd.{v['req_cmd']}" for v in cc["values"]) + "}")
+    o.append("REQ_CMD_TO_CMP_CMD = {v: k for k, v in CMP_CMD_TO_REQ_CMD.items()}")
+    o += ["", ""]
+
+    def emit_struct(cls, width, bits, extra=()):
+        o.append(f"class {cls}(BitStruct):")
+        for line in extra:
+            o.append(f"    {line}")
+        o.append(f"    WIDTH = {width}")
+        o.append("    LAYOUT = (")
+        for b in bits:
+            o.append(f"        ({b['name']!r}, {b['msb']}, {b['lsb']}),")
+        o.append("    )")
+        o.extend(["", ""])
+
+    tl_classes = []
+    for f in tl["fields"]:
+        cls = "Tl" + camel(f["name"])
+        tl_classes.append((f["ftype"], cls))
+        emit_struct(cls, f["sectors"] * sb, f["bits"],
+                    [f'"""{f["ref"]}: {f["desc"]}"""', f"FTYPE = 0x{f['ftype']:x}", f"SECTORS = {f['sectors']}"])
+    for c in tl["fc_credit_formats"]:
+        emit_struct(camel(c["name"]), c["width"], c["bits"])
+    o.append("TL_FIELD_BY_FTYPE = {" + ", ".join(f"0x{ft:x}: {cls}" for ft, cls in tl_classes) + "}")
+    o += ["", ""]
+
+    for ch in upli["channels"]:
+        w, bits = upli_struct(ch)
+        emit_struct("Upli" + camel(ch["name"]), w, bits, [f'"""{ch["ref"]} payload (不含 Vld/校验位)"""'])
+    return "\n".join(o).rstrip() + "\n"
+
+
+# --------------------------------------------------------------------------- 探针生成
+def gen_probe(tl, upli) -> str:
+    """每个 struct 一个 raw 输入, 每个子字段一个输出: o_<struct>__<sub>。"""
+    sb = tl["sector_bits"]
+    structs = [(f"tl_{f['name']}_t", f["name"], f["sectors"] * sb, f["bits"]) for f in tl["fields"]]
+    for ch in upli["channels"]:
+        w, bits = upli_struct(ch)
+        structs.append((f"upli_{ch['name']}_t", ch["name"], w, bits))
+    ports, body = [], []
+    for t, n, w, bits in structs:
+        ports.append(f"  input  logic [{w - 1}:0] i_{n}")
+        body.append(f"  {t} s_{n};")
+        body.append(f"  assign s_{n} = {t}'(i_{n});")
+        for b in bits:
+            bw = b["msb"] - b["lsb"] + 1
+            ports.append(f"  output logic [{bw - 1}:0] o_{n}__{b['name']}")
+            body.append(f"  assign o_{n}__{b['name']} = s_{n}.{b['name']};")
+    return "\n".join([f"// {HEADER}", "// 交叉验证: 同一 raw 向量, SV struct 拆出的子字段必须与 Python 解码一致",
+                      "module ualink_pkg_probe import ualink_pkg::*; (",
+                      ",\n".join(ports), ");", *body, "endmodule", ""])
+
+
+# --------------------------------------------------------------------------- main
+def main() -> int:
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--check", action="store_true", help="只检查生成物是否最新")
+    args = ap.parse_args()
+    tl, upli, en = load()
+    try:
+        validate(tl, upli, en)
+    except SpecError as e:
+        print(f"YAML 校验失败: {e}", file=sys.stderr)
+        return 2
+    outs = {OUT_SV: gen_sv(tl, upli, en), OUT_PY: gen_py(tl, upli, en), OUT_PROBE: gen_probe(tl, upli)}
+    stale = []
+    for path, text in outs.items():
+        old = path.read_text(encoding="utf-8") if path.exists() else None
+        if old != text:
+            stale.append(path.relative_to(ROOT))
+            if not args.check:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text, encoding="utf-8", newline="\n")
+    if args.check:
+        if stale:
+            print("生成物过期, 请运行 make gen:", *stale, sep="\n  ", file=sys.stderr)
+            return 1
+        print("生成物是最新的")
+    else:
+        print("已生成:", *(stale or ["(无变化)"]), sep="\n  ")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

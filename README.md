@@ -20,8 +20,15 @@ docs/       计划与 Spec 笔记
 ## 快速开始
 
 ```bash
-bash scripts/setup_oss_tools.sh && source ~/eda/env.sh
-make check-env
+bash scripts/setup_oss_tools.sh     # 工具装进仓库内 tools/ 和 .venv/
+source env.sh                       # 每个新终端执行一次
+make regress                        # 生成物检查 + lint + 全部测试
 ```
+
+## 改字段定义的流程
+
+1. 改 `spec/yaml/*.yaml`（单一真源）
+2. `make gen` 重新生成 `rtl/common/ualink_pkg.sv`、`dv/model/ualink/_gen.py`、`dv/cocotb/gen/ualink_pkg_probe.sv`
+3. `make regress`：其中 cocotb 交叉验证会检查 SV struct 和 Python 编解码的位序逐位一致
 
 > Spec PDF 受版权保护，不入库；本地放在 `spec/pdf/` 即可（已被 .gitignore 忽略）。

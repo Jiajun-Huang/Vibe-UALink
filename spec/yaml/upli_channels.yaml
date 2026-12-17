@@ -1,0 +1,115 @@
+# UPLI 通道信号定义
+# 来源: UALink Common Spec Rev 2.0, 2.7 节 (Table 2-2, 2-15, 2-18, 2-21)
+#
+# group:
+#   info   - 通道信息信号, 按 PortID 时分复用 (TDM), 生成 payload struct
+#   credit - 信用返还信号 (反向, 不做 TDM), 生成 credit struct
+#   parity - 偶校验信号, 由生成的函数计算, 不进 payload struct
+# vld/parity 字段单独处理: 每个通道的 *Vld 不放进 payload struct。
+# parity_over: 该校验位覆盖的信号 (偶校验 = 所有位异或)。
+
+port_count: 4   # 一个 Station 最多 4 个 port
+
+channels:
+  - name: req
+    prefix: Req
+    driver: originator
+    ref: "Table 2-2"
+    vld: ReqVld
+    info:
+      - {name: PortID,     width: 2}
+      - {name: ASI,        width: 2}
+      - {name: AuthTag,    width: 64}
+      - {name: SrcPhysAccID, width: 10}
+      - {name: DstPhysAccID, width: 10}
+      - {name: Tag,        width: 11}
+      - {name: NumBeats,   width: 2}
+      - {name: Addr,       width: 57}
+      - {name: Cmd,        width: 6}
+      - {name: Len,        width: 6}
+      - {name: Attr,       width: 8}
+      - {name: MetaData,   width: 8}
+      - {name: VC,         width: 2}
+      - {name: Pool,       width: 1}
+    parity:
+      - {name: VldParity,     over: [Vld]}
+      - {name: AuthTagParity, over: [AuthTag]}
+      - {name: AddrParity,    over: [Addr]}
+      - {name: Parity,        over: [Tag, Len, Attr, Cmd, MetaData, VC, ASI, SrcPhysAccID, DstPhysAccID, PortID, NumBeats, Pool]}
+
+  - name: rdrsp
+    prefix: RdRsp
+    driver: completer
+    ref: "Table 2-15"
+    vld: RdRspVld
+    info:
+      - {name: PortID,     width: 2}
+      - {name: AuthTag,    width: 64}
+      - {name: SrcPhysAccID, width: 10}
+      - {name: DstPhysAccID, width: 10}
+      - {name: Tag,        width: 11}
+      - {name: NumBeats,   width: 2}
+      - {name: Data,       width: 512}
+      - {name: Status,     width: 4}
+      - {name: Offset,     width: 2}
+      - {name: Last,       width: 1}
+      - {name: DataError,  width: 1}
+      - {name: TypeInfo,   width: 2, sv: rsp_type}  # type_info 与 C++ 关键字冲突
+      - {name: VC,         width: 2}
+      - {name: Pool,       width: 1}
+    parity:
+      - {name: VldParity,     over: [Vld]}
+      - {name: AuthTagParity, over: [AuthTag]}
+      - {name: DataParity,    over: [Data], per_bits: 64, width: 8}
+      - {name: Parity,        over: [TypeInfo, Tag, Status, Offset, Last, NumBeats, VC, SrcPhysAccID, DstPhysAccID, PortID, DataError, Pool]}
+
+  - name: wrrsp
+    prefix: WrRsp
+    driver: completer
+    ref: "Table 2-18"
+    vld: WrRspVld
+    info:
+      - {name: PortID,     width: 2}
+      - {name: AuthTag,    width: 64}
+      - {name: SrcPhysAccID, width: 10}
+      - {name: DstPhysAccID, width: 10}
+      - {name: Tag,        width: 11}
+      - {name: Status,     width: 4}
+      - {name: TypeInfo,   width: 2, sv: rsp_type}  # type_info 与 C++ 关键字冲突
+      - {name: VC,         width: 2}
+      - {name: Pool,       width: 1}
+    parity:
+      - {name: VldParity,     over: [Vld]}
+      - {name: AuthTagParity, over: [AuthTag]}
+      - {name: Parity,        over: [TypeInfo, Tag, Status, SrcPhysAccID, DstPhysAccID, PortID, VC, Pool]}
+
+  - name: origdata
+    prefix: OrigData
+    driver: originator
+    ref: "Table 2-21"
+    vld: OrigDataVld
+    info:
+      - {name: PortID,     width: 2}
+      - {name: Data,       width: 512}
+      - {name: ByteEn,     width: 64}
+      - {name: Offset,     width: 2}
+      - {name: Last,       width: 1}
+      - {name: Error,      width: 1}
+      - {name: VC,         width: 2}
+      - {name: Pool,       width: 1}
+    parity:
+      - {name: VldParity,     over: [Vld]}
+      - {name: Parity,        over: [Data], per_bits: 64, width: 8, desc: "OrigDataParity"}
+      - {name: ByteEnParity,  over: [ByteEn]}
+      - {name: FieldsParity,  over: [Last, Error, Offset, PortID, VC, Pool]}
+
+# 信用返还信号: 每个通道形状相同, 方向与该通道相反
+credit_return:
+  - {name: CreditInitDone, width: 4, desc: "每 port 一位, 初始信用发放完成"}
+  - {name: CreditVld,      width: 4, desc: "每 port 一位"}
+  - {name: CreditPool,     width: 4, desc: "每 port 一位: 1=pool, 0=VC"}
+  - {name: CreditVC,       width: 2, per_port: true, desc: "CreditPort[n]VC"}
+  - {name: CreditNum,      width: 2, per_port: true, desc: "CreditPort[n]Num, 返还数量 = Num+1"}
+credit_parity:
+  - {name: CreditVldParity, over: [CreditVld]}
+  - {name: CreditParity,    over: [CreditVC, CreditNum, CreditPool]}

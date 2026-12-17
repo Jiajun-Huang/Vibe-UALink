@@ -1,0 +1,2 @@
++line-length=length:120
++parameter-name-style=localparam_style_regex:[A-Z][A-Z0-9_]*;parameter_style_regex:[A-Z][A-Z0-9_]*

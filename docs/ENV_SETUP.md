@@ -6,10 +6,13 @@
 
 ```bash
 cd vibe_ualink
-bash scripts/setup_oss_tools.sh          # 默认装到 ~/eda
-source ~/eda/env.sh                      # 之后每次开终端执行，或写进 ~/.bashrc
+bash scripts/setup_oss_tools.sh          # 装到仓库内的 tools/ 和 .venv/
+source env.sh                            # 之后每次开终端在仓库根目录执行
 make check-env                           # 打印各工具版本
 ```
+
+**所有依赖都在仓库目录里**（`tools/` 放 EDA 工具，`.venv/` 放 Python，pip 缓存放在 `tools/.pip-cache`），不会往 home 里写东西。
+这些目录已被 .gitignore 忽略；删掉整个仓库目录，就把环境一起删干净了。
 
 脚本做的事：
 1. apt 装基础依赖：`git make python3-venv python3-pip curl xz-utils`
@@ -21,7 +24,7 @@ make check-env                           # 打印各工具版本
 ## 方案 B：Docker（两台机器环境严格一致）
 
 ```bash
-docker build -t vibe-ualink-dev docker/
+docker build -t vibe-ualink-dev -f docker/Dockerfile .
 docker run --rm -it -v $PWD:/work -w /work vibe-ualink-dev bash
 ```
 

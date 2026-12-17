@@ -12,10 +12,14 @@ obj_dir/
 *.vpd
 *.log
 results.xml
+*.result.xml
 __pycache__/
 *.pyc
 .venv/
 .pytest_cache/
+
+# 仓库内的工具链 (scripts/setup_oss_tools.sh 安装), 不入库
+/tools/
 
 # Synopsys 产物
 csrc/

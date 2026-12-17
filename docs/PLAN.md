@@ -76,8 +76,8 @@ ualink_switch_top              N 端口 Switch：每口一个 ualink_tl + 交换
 
 | 里程碑 | 内容 | 完成标准 |
 |---|---|---|
-| M0 | 仓库、目录、环境脚本、计划 | ✅ 本次提交 |
-| M1 | Spec 摘录：UPLI 信号表、TL 字段位分配写成 YAML + 生成器 | 生成的 SV package / Python 能编解码所有字段 |
+| M0 | 仓库、目录、环境脚本、计划 | ✅ |
+| M1 | Spec 摘录：UPLI 信号表、TL 字段位分配写成 YAML + 生成器 | ✅ SV package / Python 编解码，cocotb 逐位交叉验证一致 |
 | M2 | Python TL 参考模型 | 复现 Spec 第 5.2、5.4 节全部示例表 |
 | M3 | UPLI 接口 + credit 流控 RTL + SVA | 单通道随机测试通过，形式化证明 credit 不溢出 |
 | M4 | TL Tx/Rx（非压缩、无认证） | 与模型逐 Flit 一致；Acc↔Acc 回环读写通过 |

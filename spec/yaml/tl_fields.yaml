@@ -1,0 +1,173 @@
+# UALink TL Control Half-Flit 字段位分配
+# 来源: UALink Common Spec Rev 2.0, 5.9 节 (Table 5-27 ~ 5-40)
+#
+# 约定:
+#   - msb/lsb 是字段内部的位号; bit 0 是字段最低位。
+#   - 一个 n-sector 字段宽 32*n 位, 占用半 Flit 的 n 个连续 sector,
+#     字段 bit[32*i +: 32] 落在第 (起始 sector + i) 个 sector (见 docs/spec_notes/tl_notes.md)。
+#   - 每个字段的 bits 必须首尾相接, 无重叠, 正好覆盖 32*sectors 位 (生成器会校验)。
+#   - 名字一律小写 snake_case, 生成 SV 时保持原样。
+
+sector_bits: 32
+half_flit_sectors: 8
+
+# 字段在半 Flit 中允许的起始 sector (Table 5-2)
+legal_start_sectors:
+  4: [0, 4]
+  2: [0, 2, 4, 6]
+  1: [0, 1, 2, 3, 4, 5, 6, 7]
+
+fields:
+  - name: fc_nop
+    ftype: 0x0
+    sectors: 1
+    ref: "Table 5-40"
+    desc: "Flow Control / NOP 字段; 全 0 即 NOP"
+    bits:
+      - {name: ftype,    msb: 31, lsb: 28}
+      - {name: req_cmd,  msb: 27, lsb: 22, desc: "Request CMD credits 'tvvccc'"}
+      - {name: rsp_cmd,  msb: 21, lsb: 16, desc: "Response CMD credits 'tvvccc'"}
+      - {name: req_data, msb: 15, lsb: 8,  desc: "Request Data credits 'tvvccccc'"}
+      - {name: rsp_data, msb: 7,  lsb: 0,  desc: "Response Data credits 'tvvccccc'"}
+
+  - name: unc_req
+    ftype: 0x1
+    sectors: 4
+    ref: "Table 5-29"
+    desc: "Uncompressed Request"
+    bits:
+      - {name: ftype,     msb: 127, lsb: 124}
+      - {name: cmd,       msb: 123, lsb: 118, desc: "UPLI ReqCmd"}
+      - {name: vchan,     msb: 117, lsb: 116, desc: "UPLI ReqVC"}
+      - {name: asi,       msb: 115, lsb: 114, desc: "UPLI ReqASI"}
+      - {name: tag,       msb: 113, lsb: 103, desc: "UPLI ReqTag"}
+      - {name: pool,      msb: 102, lsb: 102, desc: "TL credit: 1=pool, 0=VC"}
+      - {name: attr,      msb: 101, lsb: 94,  desc: "UPLI ReqAttr"}
+      - {name: len,       msb: 93,  lsb: 88,  desc: "UPLI ReqLen"}
+      - {name: metadata,  msb: 87,  lsb: 80,  desc: "UPLI ReqMetaData"}
+      - {name: addr,      msb: 79,  lsb: 25,  desc: "UPLI ReqAddr[56:2]"}
+      - {name: srcaccid,  msb: 24,  lsb: 15,  desc: "UPLI ReqSrcPhysAccID"}
+      - {name: dstaccid,  msb: 14,  lsb: 5,   desc: "UPLI ReqDstPhysAccID"}
+      - {name: cload,     msb: 4,   lsb: 4,   desc: "Load ReqAddr[56:20] into Rx address cache"}
+      - {name: cway,      msb: 3,   lsb: 2,   desc: "Address cache way"}
+      - {name: numbeats,  msb: 1,   lsb: 0,   desc: "UPLI ReqNumBeats"}
+
+  - name: unc_rsp
+    ftype: 0x2
+    sectors: 2
+    ref: "Table 5-30"
+    desc: "Uncompressed Response (Read or Write)"
+    bits:
+      - {name: ftype,    msb: 63, lsb: 60}
+      - {name: vchan,    msb: 59, lsb: 58}
+      - {name: tag,      msb: 57, lsb: 47}
+      - {name: pool,     msb: 46, lsb: 46}
+      - {name: len,      msb: 45, lsb: 44, desc: "RdRspNumBeats (multi-beat read only)"}
+      - {name: offset,   msb: 43, lsb: 42, desc: "RdRspOffset (single-beat read only)"}
+      - {name: status,   msb: 41, lsb: 38}
+      - {name: rd_wr,    msb: 37, lsb: 37, desc: "1=Read response, 0=Write response"}
+      - {name: last,     msb: 36, lsb: 36, desc: "RdRspLast (read only)"}
+      - {name: srcaccid, msb: 35, lsb: 26}
+      - {name: dstaccid, msb: 25, lsb: 16}
+      - {name: rsptype,  msb: 15, lsb: 14, desc: "Rd/WrRspTypeInfo"}
+      - {name: spare,    msb: 13, lsb: 0}
+
+  - name: cmp_req
+    ftype: 0x3
+    sectors: 2
+    ref: "Table 5-31"
+    desc: "Compressed Request (address hits Tx address cache)"
+    bits:
+      - {name: ftype,    msb: 63, lsb: 60}
+      - {name: cmd,      msb: 59, lsb: 57, desc: "Compressed cmd, Table 5-33"}
+      - {name: vchan,    msb: 56, lsb: 55}
+      - {name: asi,      msb: 54, lsb: 53}
+      - {name: tag,      msb: 52, lsb: 42}
+      - {name: pool,     msb: 41, lsb: 41}
+      - {name: len,      msb: 40, lsb: 39, desc: "0..3 => 64/128/192/256 bytes"}
+      - {name: metadata, msb: 38, lsb: 36, desc: "ReqMetaData[2:0]"}
+      - {name: addr,     msb: 35, lsb: 22, desc: "ReqAddr[19:6]"}
+      - {name: srcaccid, msb: 21, lsb: 12}
+      - {name: dstaccid, msb: 11, lsb: 2}
+      - {name: cway,     msb: 1,  lsb: 0}
+
+  - name: cmp_rsp_sb
+    ftype: 0x4
+    sectors: 1
+    ref: "Table 5-34"
+    desc: "Compressed single-beat Read/AtomicR/ReadReduce response"
+    bits:
+      - {name: ftype,    msb: 31, lsb: 28}
+      - {name: vchan,    msb: 27, lsb: 26}
+      - {name: tag,      msb: 25, lsb: 15}
+      - {name: pool,     msb: 14, lsb: 14}
+      - {name: dstaccid, msb: 13, lsb: 4}
+      - {name: offset,   msb: 3,  lsb: 2}
+      - {name: last,     msb: 1,  lsb: 1}
+      - {name: inc,      msb: 0,  lsb: 0, desc: "1=ReadReduce"}
+
+  - name: cmp_rsp_mb
+    ftype: 0x5
+    sectors: 1
+    ref: "Table 5-37"
+    desc: "Compressed Write or multi-beat Read response"
+    bits:
+      - {name: ftype,    msb: 31, lsb: 28}
+      - {name: vchan,    msb: 27, lsb: 26}
+      - {name: tag,      msb: 25, lsb: 15}
+      - {name: pool,     msb: 14, lsb: 14}
+      - {name: dstaccid, msb: 13, lsb: 4}
+      - {name: len,      msb: 3,  lsb: 2, desc: "RdRspNumBeats; 0 for writes"}
+      - {name: rd_wr,    msb: 1,  lsb: 1}
+      - {name: inc,      msb: 0,  lsb: 0}
+
+  - name: cmp_rsp_sb_blk
+    ftype: 0x6
+    sectors: 1
+    ref: "Table 5-35"
+    desc: "Compressed single-beat BlockRead response (见 notes: FTYPE 取表头 0x6)"
+    bits:
+      - {name: ftype,    msb: 31, lsb: 28}
+      - {name: vchan,    msb: 27, lsb: 26}
+      - {name: tag,      msb: 25, lsb: 15}
+      - {name: pool,     msb: 14, lsb: 14}
+      - {name: dstaccid, msb: 13, lsb: 4}
+      - {name: offset,   msb: 3,  lsb: 2}
+      - {name: last,     msb: 1,  lsb: 1}
+      - {name: spare,    msb: 0,  lsb: 0}
+
+  - name: cmp_rsp_mb_blk
+    ftype: 0x7
+    sectors: 1
+    ref: "Table 5-38"
+    desc: "Compressed BlockWriteFull or multi-beat BlockRead response"
+    bits:
+      - {name: ftype,    msb: 31, lsb: 28}
+      - {name: vchan,    msb: 27, lsb: 26}
+      - {name: tag,      msb: 25, lsb: 15}
+      - {name: pool,     msb: 14, lsb: 14}
+      - {name: dstaccid, msb: 13, lsb: 4}
+      - {name: len,      msb: 3,  lsb: 2}
+      - {name: rd_wr,    msb: 1,  lsb: 1}
+      - {name: spare,    msb: 0,  lsb: 0}
+
+# Flow Control 子字段内部格式 (Table 5-40): t=0 pool, t=1 VC
+fc_credit_formats:
+  - name: fc_cmd
+    width: 6
+    bits:
+      - {name: t,     msb: 5, lsb: 5}
+      - {name: vc,    msb: 4, lsb: 3}
+      - {name: count, msb: 2, lsb: 0}
+  - name: fc_data
+    width: 8
+    bits:
+      - {name: t,     msb: 7, lsb: 7}
+      - {name: vc,    msb: 6, lsb: 5}
+      - {name: count, msb: 4, lsb: 0}
+
+# TL Message Half-Flit (Table 5-4, 5-28): 消息类型在半 Flit 的最低字节
+message_types:
+  - {name: nop,                   value: 0x00}
+  - {name: init_credit_done,      value: 0x01, desc: "payload bit0 = shared data buffer mode"}
+  - {name: data_poisoned,         value: 0x20}

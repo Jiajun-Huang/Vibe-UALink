@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# 安装免费开源 EDA 工具链：OSS CAD Suite + Verible + Python venv(cocotb)
-# 用法: bash scripts/setup_oss_tools.sh [安装目录，默认 ~/eda]
+# 安装免费开源 EDA 工具链: OSS CAD Suite + Verible + Python venv(cocotb)
+# 全部装在仓库内 (tools/ 和 .venv/), 不往 home 写东西。
+# 用法: bash scripts/setup_oss_tools.sh     然后: source env.sh
 set -euo pipefail
 
-PREFIX="${1:-$HOME/eda}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+PREFIX="${1:-$REPO_ROOT/tools}"
 ARCH="$(uname -m)"
 case "$ARCH" in
   x86_64)  OCS_ARCH=linux-x64;   VERIBLE_ARCH=linux-static-x86_64 ;;
@@ -47,19 +48,13 @@ else
 fi
 
 echo "==> [4/4] Python venv + cocotb"
-python3 -m venv "$REPO_ROOT/.venv"
-"$REPO_ROOT/.venv/bin/pip" install --upgrade pip
+export PIP_CACHE_DIR="$PREFIX/.pip-cache"   # pip 缓存也留在仓库内
+[ -d "$REPO_ROOT/.venv" ] || python3 -m venv "$REPO_ROOT/.venv"
 for i in 1 2 3; do  # 网络抖动时重试
   "$REPO_ROOT/.venv/bin/pip" install -r "$REPO_ROOT/requirements.txt" && break
   [ "$i" = 3 ] && { echo "pip 安装失败"; exit 1; }
   echo "    pip 失败，重试 ($i/3)"; sleep 5
 done
 
-cat > "$PREFIX/env.sh" <<EOF
-# source 这个文件以启用 vibe_ualink 工具链
-export PATH="$PREFIX/verible/bin:$PREFIX/oss-cad-suite/bin:\$PATH"
-source "$REPO_ROOT/.venv/bin/activate"
-EOF
-
 echo
-echo "完成。执行:  source $PREFIX/env.sh && make check-env"
+echo "完成。执行:  source $REPO_ROOT/env.sh && make check-env"
