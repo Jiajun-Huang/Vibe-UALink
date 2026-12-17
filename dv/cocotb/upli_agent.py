@@ -305,7 +305,7 @@ class Agent:
             hdr, beats = self.reqs[p][0]
             cr = self.tx["o_req"].pick(p, hdr.vc)
             if cr is not None:
-                if hdr.cmd == ReqCmd.READ:
+                if not beats:
                     req = (hdr, cr)
                 elif not self.o_rem[p] and orig is None:
                     co = self.tx["o_orig"].pick(p, hdr.vc, len(beats))

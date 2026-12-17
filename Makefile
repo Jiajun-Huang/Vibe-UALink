@@ -27,11 +27,11 @@ gen-check:
 	$(PY) scripts/gen_fields.py --check
 
 RTL_SV  := $(shell find rtl -name '*.sv' 2>/dev/null | sort)
-RTL_PKG := rtl/common/ualink_pkg.sv
+RTL_PKG := rtl/common/ualink_pkg.sv $(filter-out rtl/common/ualink_pkg.sv,$(shell find rtl -name '*_pkg.sv' | sort))
 RTL_MOD := $(filter-out $(RTL_PKG),$(RTL_SV))
 SVA_SV  := $(shell find dv/sva -name '*.sv' 2>/dev/null | sort)
 
-# Verilator lints each module file as its own top (with the package first).
+# Verilator lints each module file as its own top (with the packages first).
 lint:
 	verible-verilog-lint --rules_config=flows/oss/lint/verible.rules $(RTL_SV) $(SVA_SV)
 	verilator --lint-only -Wall $(RTL_PKG)

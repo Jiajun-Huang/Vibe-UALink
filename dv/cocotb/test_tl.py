@@ -63,7 +63,8 @@ def test_station(np_):
         f"station{np_}", env)
 
 
-SWITCH_SRC = STATION_SRC + [ROOT / f"rtl/switch/{m}.sv" for m in ("sw_xbar", "sw_route_table", "ualink_switch")]
+SWITCH_SRC = STATION_SRC + [ROOT / "rtl/inc/inc_pkg.sv"] + \
+    [ROOT / f"rtl/switch/{m}.sv" for m in ("sw_xbar", "sw_route_table", "sw_inc", "ualink_switch")]
 
 
 @pytest.mark.parametrize("np_", [1, 2, 4])
@@ -72,3 +73,10 @@ def test_switch(np_):
                   TL_REQ_Q=4, TL_RSP_Q=4, TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3, RT_ENTRIES=16)
     env = {k: str(v) for k, v in params.items()}
     run("tb_switch_sys", SWITCH_SRC + [HERE / "tb/tb_switch_sys.sv"], "cocotb_switch", params, f"switch{np_}", env)
+
+
+INC_SRC = [ROOT / "rtl/inc/inc_pkg.sv"]
+
+
+def test_inc_alu():
+    run("tb_inc_alu", INC_SRC + [HERE / "tb/tb_inc_alu.sv"], "cocotb_inc_alu", {}, "inc_alu")

@@ -8,6 +8,10 @@ accelerator, itself included (U-turn, 9.7.2), and some to IDs with no route, whi
 silently and count. Checked: read data against reference memories, requests and data unchanged end to
 end, responses back at the right originator, every DL flit on every link rule-checked, drop counts, all
 UPLI credits home, no error flags, no link down.
+
+The inc tests add In-Network Collectives (chapter 6, dv/cocotb/inc_agent.py): Accelerator IDs within the
+radix, Accelerator ID registers and Group Tables programmed on every switch port, Collective Primitives
+mixed into the ordinary traffic, results against the Python model, multicast data in every member memory.
 """
 import os
 import random
@@ -18,6 +22,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
 from dl_pl import PlCfg, StationPl
+from inc_agent import IncAgent, check_multicast_memory, connect_inc
 from upli_agent import Agent, connect
 
 SEED = int(os.environ.get("SEED", "1"))
@@ -26,6 +31,7 @@ R2V = int(os.environ.get("DL_R2V", "3"))
 NA = 4
 PERM = [2, 0, 3, 1]
 IDS = [7, 1, 12, 4]
+IDS_INC = [3, 0, 2, 1]          # INC: Group Table masks name Accelerator IDs 0..radix-1 (6.2.1)
 DEAD = [9, 200]                 # 9: no Route Table entry (deny); 200: beyond the table (RT_ENTRIES = 16)
 CAPS_STATION = {k: (int(os.environ.get(f"UPLI_{k.upper()}_POOL", "2")), int(os.environ.get("UPLI_VC", "1")))
                 for k in ("req", "orig", "rd", "wr")}
@@ -36,14 +42,36 @@ def field(v, i, w):
     return (v >> (i * w)) & ((1 << w) - 1)
 
 
-async def program_routes(dut):
+def inc_groups(ids):
+    """GroupID -> members. 9 stays invalid; 10 has one member."""
+    return {5: set(ids), 6: {ids[0], ids[2]}, 7: {ids[1], ids[2], ids[3]}, 10: {ids[3]}}
+
+
+async def cfg_write(dut, sig, values):
+    for v in values:
+        await FallingEdge(dut.clk)
+        dut.__getattr__(f"cfg_{sig}_we").value = 1
+        for k, x in v.items():
+            dut.__getattr__(f"cfg_{k}").value = x
+    await FallingEdge(dut.clk)
+    dut.__getattr__(f"cfg_{sig}_we").value = 0
+
+
+async def program_inc(dut, ids, groups):
+    """Accelerator ID register of every switch port, and the same Group Table on every port."""
+    await cfg_write(dut, "acc", [dict(acc_port=PERM[a] * NP + p, acc_id=ids[a]) for a in range(NA) for p in range(NP)])
+    await cfg_write(dut, "gt", [dict(gt_port=g, gt_idx=gid, gt_valid=1, gt_mask=sum(1 << m for m in mem))
+                                for g in range(4 * NP) for gid, mem in groups.items()])
+
+
+async def program_routes(dut, ids):
     """All entries deny after reset; allow IDS[a] -> (PERM[a], p) on every port of plane p. One port also
     gets a wrong entry first, then the right one (a Route Table entry can be rewritten)."""
-    writes = [(0, IDS[1], 1, 3, 0)]
+    writes = [(0, ids[1], 1, 3, 0)]
     for s in range(4):
         for p in range(NP):
             for a in range(NA):
-                writes.append((s * NP + p, IDS[a], 1, PERM[a], p))
+                writes.append((s * NP + p, ids[a], 1, PERM[a], p))
     for g, idx, allow, st, port in writes:
         await FallingEdge(dut.clk)
         dut.cfg_rt_we.value = 1
@@ -56,15 +84,22 @@ async def program_routes(dut):
     dut.cfg_rt_we.value = 0
 
 
-async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None):
+async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None, n_inc=0):
     rng = random.Random(SEED * 7919 + zlib.crc32(name.encode()) + NP)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     issued = {}
     acc = [f"a{a}" for a in range(NA)]
-    dst = dst or IDS * 4 + DEAD
-    ag = [Agent(dut, acc[a], IDS[a], dst, NP, n_req, AGENT_CAPS, random.Random(rng.random()), issued,
-                dead_ids=DEAD) for a in range(NA)]
-    connect(ag)
+    ids, dead = (IDS_INC, []) if n_inc else (IDS, DEAD)
+    groups = inc_groups(ids)
+    dst = dst or ids * 4 + dead
+    if n_inc:
+        ag = [IncAgent(dut, acc[a], ids[a], dst, NP, n_req, AGENT_CAPS, random.Random(rng.random()), issued,
+                       groups, n_inc) for a in range(NA)]
+        connect_inc(ag)
+    else:
+        ag = [Agent(dut, acc[a], ids[a], dst, NP, n_req, AGENT_CAPS, random.Random(rng.random()), issued,
+                    dead_ids=dead) for a in range(NA)]
+        connect(ag)
     pl = StationPl(dut, NP, R2V, pl_cfg, random.Random(rng.random()),
                    pairs=[(acc[a], f"s{PERM[a]}") for a in range(NA)])
     for a in ag:
@@ -75,11 +110,15 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None):
                   "dl_fw_enable"):
             getattr(dut, f"{s}_{n}").value = 0
     dut.cfg_rt_we.value = 0
+    dut.cfg_gt_we.value = 0
+    dut.cfg_acc_we.value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 5)
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
-    await program_routes(dut)
+    await program_routes(dut, ids)
+    if n_inc:
+        await program_inc(dut, ids, groups)
 
     fw_wait = {(s, p): 0 for s in pl.sides for p in range(NP)}
     ev = {(s, p): [0] * 8 for s in pl.sides for p in range(NP)}
@@ -118,7 +157,7 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None):
         for a in ag:
             a.step()
 
-    n_dead = sum(a.sent_to.get((d, p), 0) for a in ag for d in DEAD for p in range(NP))
+    n_dead = sum(a.sent_to.get((d, p), 0) for a in ag for d in dead for p in range(NP))
     drops_q = [field(int(dut.drop_req_cnt.value), g, 16) for g in range(4 * NP)]
     drops_r = [field(int(dut.drop_rsp_cnt.value), g, 16) for g in range(4 * NP)]
     for k, c in pl.chk.items():
@@ -128,6 +167,12 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None):
                   f"link up at {up_at}, done at {cyc}; dropped per switch port {drops_q}; channel {pl.stats}")
     assert sum(drops_q) == n_dead, f"switch dropped {sum(drops_q)} requests, {n_dead} had no route"
     assert sum(drops_r) == 0, f"switch dropped responses {drops_r}"
+    if n_inc:
+        n_ok, n_ab = sum(a.n_ok for a in ag), sum(a.n_abort for a in ag)
+        lines = check_multicast_memory(ag)
+        dut._log.info(f"{name}: {n_ok} Collectives completed, {n_ab} refused, {lines} multicast lines checked")
+        assert int(dut.inc_coll_cnt.value) == n_ok and int(dut.inc_abort_cnt.value) == n_ab
+        assert int(dut.inc_stray_cnt.value) == 0
     assert int(dut.sw_tl_err.value) == 0, "switch tl_err"
     for s in pl.sides:
         for p in range(NP):
@@ -162,6 +207,19 @@ async def hotspot(dut):
     """Every accelerator sends only to accelerator 2: one egress per plane takes all the requests (arbitration
     fairness, packet locking, TL credit back-pressure through the switch), all responses leave it."""
     await run(dut, "hotspot", 40, PlCfg(), dst=[IDS[2]])
+
+
+@cocotb.test()
+async def inc(dut):
+    """Collective Primitives (ReadReduce with every ReduceOp/DataType and RoundMode, WriteMulticast,
+    WriteFullMulticast, AtomicNRMulticast, refused ones) mixed with ordinary traffic."""
+    await run(dut, "inc", 20, PlCfg(), n_inc=40)
+
+
+@cocotb.test()
+async def inc_lossy(dut):
+    """The same over links with CRC errors, FEC failures and lost flits."""
+    await run(dut, "inc_lossy", 10, PlCfg(p_bad=0.03, p_fec=0.02, p_drop=0.02, latency=4, group=2), n_inc=25)
 
 
 @cocotb.test()

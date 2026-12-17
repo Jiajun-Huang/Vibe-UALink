@@ -51,6 +51,7 @@ wrong first, then rewritten).
 | `clean` | All-to-all random reads / writes (1-4 beats) from every accelerator port, U-turn included, ~10 % to IDs with no entry or beyond the table | Read data against reference memories; request headers and data unchanged; responses reach the right originator; drops equal the requests with no route, no response dropped; every DL flit rule-checked; all UPLI credits home; no error flag; no link down |
 | `hotspot` | Every accelerator sends only to one accelerator | Same; arbitration, packet locking and TL back-pressure through the switch |
 | `lossy` | `clean` with CRC errors, FEC failures and lost flits on all links | Same |
+| `inc`, `inc_lossy` | Collective Primitives mixed with ordinary traffic (IDs 3 / 0 / 2 / 1, Group Tables on every port) | See `docs/design/inc.md` |
 
 Each originator uses address regions of its own in every destination memory, so its reference model of each
 destination memory is exact while all accelerators write concurrently.

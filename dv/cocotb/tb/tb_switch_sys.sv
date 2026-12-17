@@ -102,6 +102,11 @@ module tb_switch_sys
   logic [9:0]             cfg_rt_idx;
   logic [7:0]             cfg_rt_station;
   logic [1:0]             cfg_rt_egress_port;
+  logic                   cfg_gt_we, cfg_gt_valid, cfg_acc_we;
+  logic [GW-1:0]          cfg_gt_port, cfg_acc_port;
+  logic [9:0]             cfg_gt_idx, cfg_acc_id;
+  logic [N-1:0]           cfg_gt_mask;
+  logic [15:0]            inc_coll_cnt, inc_abort_cnt, inc_stray_cnt;
 
   ualink_switch #(
       .NUM_STATIONS(NS), .NUM_PORTS(NUM_PORTS), .RT_ENTRIES(RT_ENTRIES),
@@ -117,6 +122,8 @@ module tb_switch_sys
       .rx_pd_data(sw_rx_pd_data), .rx_pd_data_err(sw_rx_pd_data_err), .rx_pd_link_event(sw_rx_pd_link_event),
       .cfg_dev_id(10'd900), .cfg_rt_we, .cfg_rt_port, .cfg_rt_idx, .cfg_rt_allow, .cfg_rt_station,
       .cfg_rt_egress_port,
+      .cfg_gt_we, .cfg_gt_port, .cfg_gt_idx, .cfg_gt_valid, .cfg_gt_mask, .cfg_acc_we, .cfg_acc_port, .cfg_acc_id,
+      .inc_coll_cnt, .inc_abort_cnt, .inc_stray_cnt,
       .dl_fw_enable(sw_dl_fw_enable), .link_up(sw_link_up), .link_state(sw_link_state), .dl_ev(sw_dl_ev),
       .tl_err(sw_tl_err), .tl_peer_init_done(sw_tl_peer_init_done),
       .drop_req_cnt, .drop_rsp_cnt, .drop_last_id
