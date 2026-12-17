@@ -1,0 +1,35 @@
+# 规范原文受版权保护，不入库（只在本地 spec/pdf/ 放一份）
+spec/pdf/
+*.pdf
+
+# 仿真/综合产物
+build/
+sim_build/
+obj_dir/
+*.vcd
+*.fst
+*.fsdb
+*.vpd
+*.log
+results.xml
+__pycache__/
+*.pyc
+.venv/
+.pytest_cache/
+
+# Synopsys 产物
+csrc/
+simv
+simv.daidir/
+ucli.key
+verdiLog/
+novas.*
+DVEfiles/
+*.vdb/
+work/
+alib-52/
+
+# 编辑器
+.vscode/
+.idea/
+*.swp

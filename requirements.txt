@@ -1,0 +1,6 @@
+cocotb>=2.0
+cocotb-bus
+cocotb-coverage
+pytest
+pyyaml
+jinja2
