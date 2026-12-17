@@ -123,10 +123,10 @@ module ualink_station
 
   // ------------------------------------------------------------------ inbound channels
   logic [NP-1:0]                  tl_req_v, tl_req_r, tl_orig_v, tl_orig_r, tl_rd_v, tl_rd_r, tl_wr_v, tl_wr_r;
-  logic [NP-1:0][$bits(upli_req_t)-1:0]      tl_req_d;
-  logic [NP-1:0][$bits(upli_origdata_t)-1:0] tl_orig_d;
-  logic [NP-1:0][$bits(upli_rdrsp_t)-1:0]    tl_rd_d;
-  logic [NP-1:0][$bits(upli_wrrsp_t)-1:0]    tl_wr_d;
+  upli_req_t      [NP-1:0] tl_req_d;
+  upli_origdata_t [NP-1:0] tl_orig_d;
+  upli_rdrsp_t    [NP-1:0] tl_rd_d;
+  upli_wrrsp_t    [NP-1:0] tl_wr_d;
   logic [3:0] in_err;
 
   upli_in_chan #(.W($bits(upli_req_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_REQ_POOL), .VC_BUFS(UPLI_REQ_VC),
@@ -208,70 +208,26 @@ module ualink_station
       .cr_rd(o_rd_cr), .cr_wr(o_wr_cr), .err(out_err[1])
   );
 
-  // ------------------------------------------------------------------ ports: TL + DL
-  logic [NP-1:0]          dp_active, dp_valid, dp_fs;
-  logic [NP-1:0][511:0]   dp_data;
-
-  for (genvar p = 0; p < NP; p++) begin : g_port
-    logic          f_tx_v, f_tx_r, f_tx_m0, f_tx_m1, f_rx_v;
-    logic [511:0]  f_tx, f_rx;
-    logic [1:0]    f_rx_m;
-    /* verilator lint_off PINCONNECTEMPTY */
-    ualink_tl #(.ROW_BITS(TL_ROW_BITS), .REQ_Q(TL_REQ_Q), .RSP_Q(TL_RSP_Q), .REQ_DATA(TL_REQ_DATA),
-                .RSP_DATA(TL_RSP_DATA)) u_tl (
-        .clk, .rst_n,
-        .tx_req_valid(tl_req_v[p]), .tx_req_ready(tl_req_r[p]), .tx_req(tl_req_d[p]),
-        .tx_orig_valid(tl_orig_v[p]), .tx_orig_ready(tl_orig_r[p]), .tx_orig(tl_orig_d[p]),
-        .tx_rdrsp_valid(tl_rd_v[p]), .tx_rdrsp_ready(tl_rd_r[p]), .tx_rdrsp(tl_rd_d[p]),
-        .tx_wrrsp_valid(tl_wr_v[p]), .tx_wrrsp_ready(tl_wr_r[p]), .tx_wrrsp(tl_wr_d[p]),
-        .rx_req_valid(rx_req_v[p]), .rx_req_ready(rx_req_r[p]), .rx_req(rx_req[p]),
-        .rx_orig_valid(rx_orig_v[p]), .rx_orig_ready(rx_orig_r[p]), .rx_orig(rx_orig[p]),
-        .rx_rdrsp_valid(rx_rd_v[p]), .rx_rdrsp_ready(rx_rd_r[p]), .rx_rdrsp(rx_rd[p]),
-        .rx_wrrsp_valid(rx_wr_v[p]), .rx_wrrsp_ready(rx_wr_r[p]), .rx_wrrsp(rx_wr[p]),
-        .tx_flit_valid(f_tx_v), .tx_flit_ready(f_tx_r), .tx_flit(f_tx), .tx_flit_m0(f_tx_m0), .tx_flit_m1(f_tx_m1),
-        .rx_flit_valid(f_rx_v), .rx_flit(f_rx), .rx_flit_m0(f_rx_m[0]), .rx_flit_m1(f_rx_m[1]),
-        .msg_valid(), .msg_hf(), .peer_init_done(tl_peer_init_done[p]), .err(tl_err[p])
-    );
-
-    ualink_dl #(.REPLAY(DL_REPLAY), .R2V(DL_R2V), .ACK_TIMEOUT(DL_ACK_TIMEOUT), .REPLAY_LIMIT(DL_REPLAY_LIMIT),
-                .FAULT_DELAY(DL_FAULT_DELAY), .FLIT_TIME(10 * NP), .LF_HOLD(DL_LF_HOLD)) u_dl (
-        .clk, .rst_n,
-        .tl_tx_valid(f_tx_v), .tl_tx_ready(f_tx_r), .tl_tx_flit(f_tx), .tl_tx_m({f_tx_m1, f_tx_m0}),
-        .tl_rx_valid(f_rx_v), .tl_rx_flit(f_rx), .tl_rx_m(f_rx_m),
-        .tx_slot(tx_pd_port_id == 2'(p)), .tx_pd_ready, .tx_pd_flit_start, .tx_pd_group_start,
-        .tx_dp_active(dp_active[p]), .tx_dp_valid(dp_valid[p]), .tx_dp_flit_start(dp_fs[p]), .tx_dp_data(dp_data[p]),
-        .rx_slot(rx_pd_port_id == 2'(p)), .rx_pd_valid, .rx_pd_flit_start, .rx_pd_data, .rx_pd_data_err,
-        .rx_pd_link_event,
-        .fw_enable(dl_fw_enable[p]), .cfg_dev_id, .cfg_port(12'(p)), .cfg_rate(16'd31250),
-        .req_basic(1'b0), .req_type(2'd0), .req_busy(),
-        .link_state(link_state[p]), .link_up(link_up[p]),
-        .peer_rate(), .peer_dev_id(), .peer_port(), .peer_valid(), .ev(dl_ev[p])
-    );
-    /* verilator lint_on PINCONNECTEMPTY */
-  end
-
-  // ------------------------------------------------------------------ DL-PL Tx TDM (App. B.1 - B.3)
-  // tx_dp_* for the port that got tx_pd_ready R2V cycles ago; tx_dp_active follows tx_dp_port_id.
-  logic [DL_R2V-1:0][1:0] pid_d;
-  always_ff @(posedge clk) begin
-    if (!rst_n) pid_d <= '0;
-    else pid_d <= {pid_d[DL_R2V-2:0], tx_pd_port_id};
-  end
-  assign tx_dp_port_id = pid_d[DL_R2V-1];
-  always_comb begin
-    tx_dp_valid      = 1'b0;
-    tx_dp_flit_start = 1'b0;
-    tx_dp_data       = '0;
-    tx_dp_active     = 1'b0;
-    for (int p = 0; p < NP; p++) begin
-      if (dp_valid[p]) begin
-        tx_dp_valid      = 1'b1;
-        tx_dp_flit_start = dp_fs[p];
-        tx_dp_data       = dp_data[p];
-      end
-      if (tx_dp_port_id == 2'(p)) tx_dp_active = dp_active[p];
-    end
-  end
+  // ------------------------------------------------------------------ link side: TL + DL per port
+  ualink_stack #(.NUM_PORTS(NP), .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA),
+                 .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS), .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V),
+                 .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT), .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT),
+                 .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD)) u_stack (
+      .clk, .rst_n,
+      .tx_req_valid(tl_req_v), .tx_req_ready(tl_req_r), .tx_req(tl_req_d),
+      .tx_orig_valid(tl_orig_v), .tx_orig_ready(tl_orig_r), .tx_orig(tl_orig_d),
+      .tx_rd_valid(tl_rd_v), .tx_rd_ready(tl_rd_r), .tx_rd(tl_rd_d),
+      .tx_wr_valid(tl_wr_v), .tx_wr_ready(tl_wr_r), .tx_wr(tl_wr_d),
+      .rx_req_valid(rx_req_v), .rx_req_ready(rx_req_r), .rx_req,
+      .rx_orig_valid(rx_orig_v), .rx_orig_ready(rx_orig_r), .rx_orig,
+      .rx_rd_valid(rx_rd_v), .rx_rd_ready(rx_rd_r), .rx_rd,
+      .rx_wr_valid(rx_wr_v), .rx_wr_ready(rx_wr_r), .rx_wr,
+      .tx_dp_active, .tx_dp_valid, .tx_dp_flit_start, .tx_dp_port_id, .tx_dp_data,
+      .tx_pd_ready, .tx_pd_port_id, .tx_pd_flit_start, .tx_pd_group_start,
+      .rx_pd_valid, .rx_pd_port_id, .rx_pd_flit_start, .rx_pd_data, .rx_pd_data_err, .rx_pd_link_event,
+      .dl_fw_enable, .cfg_dev_id, .cfg_port_base(12'd0),
+      .link_up, .link_state, .dl_ev, .tl_err, .tl_peer_init_done
+  );
 
   // ------------------------------------------------------------------ status
   always_ff @(posedge clk) begin
@@ -279,14 +235,4 @@ module ualink_station
     else upli_err <= upli_err | {1'b0, out_err, tdm_err, in_err[3] | in_err[2], in_err[1] | in_err[0]};
   end
 
-`ifndef SYNTHESIS
-  always_ff @(posedge clk) begin
-    if (rst_n) begin
-      a_one_tx_port : assert ($onehot0(dp_valid));
-      for (int p = 0; p < NP; p++) begin
-        a_valid_port : assert (!dp_valid[p] || tx_dp_port_id == 2'(p));   // R2V alignment of the TDM
-      end
-    end
-  end
-`endif
 endmodule

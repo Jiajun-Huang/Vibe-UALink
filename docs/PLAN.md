@@ -68,7 +68,10 @@ ualink_station                accelerator-side UALink station, NUM_PORTS = 1/2/4
      └─ ualink_dl             640 B DL flits, CRC, link level replay, link states, messages (M6):
                               dl_pack, dl_llr, dl_tx, dl_rx, dl_unpack, dl_msg, dl_link
  (DL-PL TDM in the top)       DL-to-PL interface of DL Appendix B, TDM over the ports (M6)
-ualink_switch_top              N-port switch: one ualink_tl per port + switch core + routing table
+ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_stack per station
+ ├─ ualink_stack              the station's link side, shared with ualink_station: TL + DL per port, DL-PL TDM
+ ├─ sw_route_table x N        per-port Route Table (9.7)
+ └─ sw_xbar x 3               request / read-response / write-response crossbars
 ```
 
 ## 5. Verification strategy
@@ -90,9 +93,11 @@ ualink_switch_top              N-port switch: one ualink_tl per port + switch co
 | M4 | TL Tx/Rx (uncompressed, no authentication) | ✅ `tl_tx` matches the model flit for flit (bits and M0/M1); `tl_rx` matches the model decoder on streams from the general M2 packer (FC fields, messages, poison), plus 8 error checks; Acc↔Acc loopback with 300 random reads/writes each way, data checked end to end. One half-flit per cycle (line rate came in M5). See `docs/design/tl_txrx.md` |
 | M5 | TL flow-control fields, catch buffer, compression and address caches | ✅ `tl_tx` matches the M5 packer flit for flit (compression, cache loads/evictions, credits, FC fields, init message); `tl_rx` matches the model decoder in a closed credit loop, plus 10 error checks; `ualink_tl` loopback with 4-entry Rx buffers; Tables 5-18/5-20/5-22 streams reach 0.954-0.956 efficiency (table 0.952) at 1.000 flit/cycle. See `docs/design/tl_m5.md` |
 | M6 | DL (DL spec ch. 2) + parameterised end-to-end station: UPLI ports (TDM, credits, handshake) + TL + DL per port | ✅ Two stations over a PL model, NUM_PORTS = 1/2/4: random UPLI reads/writes delivered end to end with CRC errors, FEC fails and dropped flits recovered by link level replay; DL flits rule-checked by the model; all credits returned. DL pair tests add burst errors, local faults and link down / up. See `docs/design/dl_station.md` |
-| M7 | Switch core + multi-accelerator system simulation | 4 Acc + 1 Switch, random traffic, no loss, no deadlock |
-| M8 | RAS + interface reset/connection | Error-injection scenarios handled as chapter 3 requires |
-| M9 | Security (AES-GCM) / INC collectives | As needed |
+| M7 | Switch (CS ch. 9): per-port TL + DL, Route Tables, non-blocking request / response crossbars | ✅ 4 accelerators + 1 switch, NUM_PORTS = 1/2/4: all-to-all random traffic incl. U-turn, hot spot, lossy links; no loss, no deadlock, denied IDs dropped and counted, all credits home. See `docs/design/switch.md` |
+| M8 | INC Collective Primitives (CS 6.2): Group Table, ReadReduce / WriteMulticast / WriteFullMulticast / AtomicNRMulticast replication, response and data reduction for every ReduceOp / DataType (Table 2-5) and rounding mode | Python reduction model; switch results equal the model for every op / type; status reduction per Table 6-1 |
+| M9 | INC Block Collectives (CS 6.3): control-block queues, allocate / deallocate / invoke, BlockRead / BlockWriteFull engine, strided access, status buffers | BROADCAST / REDUCE / ALL-REDUCE end to end against the model |
+| M10 | RAS + interface reset/connection | Error-injection scenarios handled as chapter 3 requires |
+| M11 | Security (AES-GCM) | As needed |
 
 ## 7. From code to a physical product
 

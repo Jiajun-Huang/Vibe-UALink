@@ -15,7 +15,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
 from dl_pl import PlCfg, StationPl
-from upli_agent import Agent
+from upli_agent import Agent, connect
 
 SEED = int(os.environ.get("SEED", "1"))
 NP = int(os.environ.get("NUM_PORTS", "2"))
@@ -34,8 +34,11 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=400000):
     rng = random.Random(SEED * 7919 + zlib.crc32(name.encode()) + NP)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     issued = {}
-    ag = {s: Agent(dut, s, "b" if s == "a" else "a", NP, n_req, AGENT_CAPS, random.Random(rng.random()), issued)
+    ids = {"a": 21, "b": 6}
+    ag = {s: Agent(dut, s, ids[s], [ids["b" if s == "a" else "a"]], NP, n_req, AGENT_CAPS,
+                   random.Random(rng.random()), issued)
           for s in ("a", "b")}
+    connect(list(ag.values()))
     pl = StationPl(dut, NP, R2V, pl_cfg, random.Random(rng.random()))
     for a in ag.values():
         a.reset_outputs()

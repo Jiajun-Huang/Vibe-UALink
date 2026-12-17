@@ -1,0 +1,157 @@
+// One UALink station's link side: NUM_PORTS x (TL + DL) and the DL-PL interface of DL App. B (TDM over
+// the ports). Shared by the accelerator station (ualink_station: UPLI in front) and the switch
+// (ualink_switch: switch core in front, CS 9.1).
+//
+// Per port p, the TL's local side as valid/ready channels:
+//   tx_*  beats to send on link p:     Req, OrigData (from an Originator), RdRsp, WrRsp (from a Completer)
+//   rx_*  beats received on link p:    Req, OrigData (for a Completer), RdRsp, WrRsp (for an Originator)
+module ualink_stack
+  import ualink_pkg::*;
+#(
+    parameter int NUM_PORTS       = 4,
+    parameter int TL_REQ_Q        = 8,
+    parameter int TL_RSP_Q        = 8,
+    parameter int TL_REQ_DATA     = 16,
+    parameter int TL_RSP_DATA     = 16,
+    parameter int TL_ROW_BITS     = 4,
+    parameter int DL_REPLAY       = 16,
+    parameter int DL_R2V          = 3,
+    parameter int DL_ACK_TIMEOUT  = 4096,
+    parameter int DL_REPLAY_LIMIT = 50,
+    parameter int DL_FAULT_DELAY  = 400,
+    parameter int DL_LF_HOLD      = 300
+) (
+    input  logic                             clk,
+    input  logic                             rst_n,
+    // ---------------- TL local side, per port
+    input  logic           [NUM_PORTS-1:0]   tx_req_valid,
+    output logic           [NUM_PORTS-1:0]   tx_req_ready,
+    input  upli_req_t      [NUM_PORTS-1:0]   tx_req,
+    input  logic           [NUM_PORTS-1:0]   tx_orig_valid,
+    output logic           [NUM_PORTS-1:0]   tx_orig_ready,
+    input  upli_origdata_t [NUM_PORTS-1:0]   tx_orig,
+    input  logic           [NUM_PORTS-1:0]   tx_rd_valid,
+    output logic           [NUM_PORTS-1:0]   tx_rd_ready,
+    input  upli_rdrsp_t    [NUM_PORTS-1:0]   tx_rd,
+    input  logic           [NUM_PORTS-1:0]   tx_wr_valid,
+    output logic           [NUM_PORTS-1:0]   tx_wr_ready,
+    input  upli_wrrsp_t    [NUM_PORTS-1:0]   tx_wr,
+    output logic           [NUM_PORTS-1:0]   rx_req_valid,
+    input  logic           [NUM_PORTS-1:0]   rx_req_ready,
+    output upli_req_t      [NUM_PORTS-1:0]   rx_req,
+    output logic           [NUM_PORTS-1:0]   rx_orig_valid,
+    input  logic           [NUM_PORTS-1:0]   rx_orig_ready,
+    output upli_origdata_t [NUM_PORTS-1:0]   rx_orig,
+    output logic           [NUM_PORTS-1:0]   rx_rd_valid,
+    input  logic           [NUM_PORTS-1:0]   rx_rd_ready,
+    output upli_rdrsp_t    [NUM_PORTS-1:0]   rx_rd,
+    output logic           [NUM_PORTS-1:0]   rx_wr_valid,
+    input  logic           [NUM_PORTS-1:0]   rx_wr_ready,
+    output upli_wrrsp_t    [NUM_PORTS-1:0]   rx_wr,
+    // ---------------- DL-PL interface (DL App. B), TDM over the ports
+    output logic            tx_dp_active,
+    output logic            tx_dp_valid,
+    output logic            tx_dp_flit_start,
+    output logic [1:0]      tx_dp_port_id,
+    output logic [511:0]    tx_dp_data,
+    input  logic            tx_pd_ready,
+    input  logic [1:0]      tx_pd_port_id,
+    input  logic            tx_pd_flit_start,
+    input  logic            tx_pd_group_start,
+    input  logic            rx_pd_valid,
+    input  logic [1:0]      rx_pd_port_id,
+    input  logic            rx_pd_flit_start,
+    input  logic [511:0]    rx_pd_data,
+    input  logic            rx_pd_data_err,
+    input  logic [3:0]      rx_pd_link_event,
+    // ---------------- management
+    input  logic [NUM_PORTS-1:0]       dl_fw_enable,   // DL Idle -> DL NOP, one pulse per transition
+    input  logic [9:0]                 cfg_dev_id,     // DL Device ID message field
+    input  logic [11:0]                cfg_port_base,  // DL Port ID message field of port 0
+    output logic [NUM_PORTS-1:0]       link_up,
+    output logic [NUM_PORTS-1:0][1:0]  link_state,
+    output logic [NUM_PORTS-1:0][7:0]  dl_ev,
+    output logic [NUM_PORTS-1:0][9:0]  tl_err,
+    output logic [NUM_PORTS-1:0]       tl_peer_init_done
+);
+  localparam int NP = NUM_PORTS;
+  if (NP != 1 && NP != 2 && NP != 4) begin : g_bad_np
+    $error("ualink_stack: NUM_PORTS must be 1, 2 or 4");
+  end
+
+  // ------------------------------------------------------------------ ports: TL + DL
+  logic [NP-1:0]          dp_active, dp_valid, dp_fs;
+  logic [NP-1:0][511:0]   dp_data;
+
+  for (genvar p = 0; p < NP; p++) begin : g_port
+    logic          f_tx_v, f_tx_r, f_tx_m0, f_tx_m1, f_rx_v;
+    logic [511:0]  f_tx, f_rx;
+    logic [1:0]    f_rx_m;
+    /* verilator lint_off PINCONNECTEMPTY */
+    ualink_tl #(.ROW_BITS(TL_ROW_BITS), .REQ_Q(TL_REQ_Q), .RSP_Q(TL_RSP_Q), .REQ_DATA(TL_REQ_DATA),
+                .RSP_DATA(TL_RSP_DATA)) u_tl (
+        .clk, .rst_n,
+        .tx_req_valid(tx_req_valid[p]), .tx_req_ready(tx_req_ready[p]), .tx_req(tx_req[p]),
+        .tx_orig_valid(tx_orig_valid[p]), .tx_orig_ready(tx_orig_ready[p]), .tx_orig(tx_orig[p]),
+        .tx_rdrsp_valid(tx_rd_valid[p]), .tx_rdrsp_ready(tx_rd_ready[p]), .tx_rdrsp(tx_rd[p]),
+        .tx_wrrsp_valid(tx_wr_valid[p]), .tx_wrrsp_ready(tx_wr_ready[p]), .tx_wrrsp(tx_wr[p]),
+        .rx_req_valid(rx_req_valid[p]), .rx_req_ready(rx_req_ready[p]), .rx_req(rx_req[p]),
+        .rx_orig_valid(rx_orig_valid[p]), .rx_orig_ready(rx_orig_ready[p]), .rx_orig(rx_orig[p]),
+        .rx_rdrsp_valid(rx_rd_valid[p]), .rx_rdrsp_ready(rx_rd_ready[p]), .rx_rdrsp(rx_rd[p]),
+        .rx_wrrsp_valid(rx_wr_valid[p]), .rx_wrrsp_ready(rx_wr_ready[p]), .rx_wrrsp(rx_wr[p]),
+        .tx_flit_valid(f_tx_v), .tx_flit_ready(f_tx_r), .tx_flit(f_tx), .tx_flit_m0(f_tx_m0), .tx_flit_m1(f_tx_m1),
+        .rx_flit_valid(f_rx_v), .rx_flit(f_rx), .rx_flit_m0(f_rx_m[0]), .rx_flit_m1(f_rx_m[1]),
+        .msg_valid(), .msg_hf(), .peer_init_done(tl_peer_init_done[p]), .err(tl_err[p])
+    );
+
+    ualink_dl #(.REPLAY(DL_REPLAY), .R2V(DL_R2V), .ACK_TIMEOUT(DL_ACK_TIMEOUT), .REPLAY_LIMIT(DL_REPLAY_LIMIT),
+                .FAULT_DELAY(DL_FAULT_DELAY), .FLIT_TIME(10 * NP), .LF_HOLD(DL_LF_HOLD)) u_dl (
+        .clk, .rst_n,
+        .tl_tx_valid(f_tx_v), .tl_tx_ready(f_tx_r), .tl_tx_flit(f_tx), .tl_tx_m({f_tx_m1, f_tx_m0}),
+        .tl_rx_valid(f_rx_v), .tl_rx_flit(f_rx), .tl_rx_m(f_rx_m),
+        .tx_slot(tx_pd_port_id == 2'(p)), .tx_pd_ready, .tx_pd_flit_start, .tx_pd_group_start,
+        .tx_dp_active(dp_active[p]), .tx_dp_valid(dp_valid[p]), .tx_dp_flit_start(dp_fs[p]), .tx_dp_data(dp_data[p]),
+        .rx_slot(rx_pd_port_id == 2'(p)), .rx_pd_valid, .rx_pd_flit_start, .rx_pd_data, .rx_pd_data_err,
+        .rx_pd_link_event,
+        .fw_enable(dl_fw_enable[p]), .cfg_dev_id, .cfg_port(cfg_port_base + 12'(p)), .cfg_rate(16'd31250),
+        .req_basic(1'b0), .req_type(2'd0), .req_busy(),
+        .link_state(link_state[p]), .link_up(link_up[p]),
+        .peer_rate(), .peer_dev_id(), .peer_port(), .peer_valid(), .ev(dl_ev[p])
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
+  end
+
+  // ------------------------------------------------------------------ DL-PL Tx TDM (App. B.1 - B.3)
+  // tx_dp_* for the port that got tx_pd_ready R2V cycles ago; tx_dp_active follows tx_dp_port_id.
+  logic [DL_R2V-1:0][1:0] pid_d;
+  always_ff @(posedge clk) begin
+    if (!rst_n) pid_d <= '0;
+    else pid_d <= {pid_d[DL_R2V-2:0], tx_pd_port_id};
+  end
+  assign tx_dp_port_id = pid_d[DL_R2V-1];
+  always_comb begin
+    tx_dp_valid      = 1'b0;
+    tx_dp_flit_start = 1'b0;
+    tx_dp_data       = '0;
+    tx_dp_active     = 1'b0;
+    for (int p = 0; p < NP; p++) begin
+      if (dp_valid[p]) begin
+        tx_dp_valid      = 1'b1;
+        tx_dp_flit_start = dp_fs[p];
+        tx_dp_data       = dp_data[p];
+      end
+      if (tx_dp_port_id == 2'(p)) tx_dp_active = dp_active[p];
+    end
+  end
+
+`ifndef SYNTHESIS
+  always_ff @(posedge clk) begin
+    if (rst_n) begin
+      a_one_tx_port : assert ($onehot0(dp_valid));
+      for (int p = 0; p < NP; p++) begin
+        a_valid_port : assert (!dp_valid[p] || tx_dp_port_id == 2'(p));   // R2V alignment of the TDM
+      end
+    end
+  end
+`endif
+endmodule

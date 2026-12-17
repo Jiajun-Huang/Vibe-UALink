@@ -51,7 +51,7 @@ def test_dl_pair():
 STATION_SRC = [ROOT / "rtl/tl/tl_tx.sv", ROOT / "rtl/tl/tl_rx.sv", ROOT / "rtl/tl/ualink_tl.sv"] + DL_SRC + \
     [ROOT / f"rtl/upli/{m}.sv" for m in ("upli_conn", "upli_credit_receiver", "upli_credit_sender", "upli_tdm",
                                           "upli_in_chan", "upli_out_req", "upli_out_rsp")] + \
-    [ROOT / "rtl/top/ualink_station.sv"]
+    [ROOT / "rtl/top/ualink_stack.sv", ROOT / "rtl/top/ualink_station.sv"]
 
 
 @pytest.mark.parametrize("np_", [1, 2, 4])
@@ -61,3 +61,14 @@ def test_station(np_):
     env = {k: str(v) for k, v in params.items()}
     run("tb_station_pair", STATION_SRC + [HERE / "tb/tb_station_pair.sv"], "cocotb_station", params,
         f"station{np_}", env)
+
+
+SWITCH_SRC = STATION_SRC + [ROOT / f"rtl/switch/{m}.sv" for m in ("sw_xbar", "sw_route_table", "ualink_switch")]
+
+
+@pytest.mark.parametrize("np_", [1, 2, 4])
+def test_switch(np_):
+    params = dict(NUM_PORTS=np_, UPLI_REQ_POOL=2, UPLI_ORIG_POOL=4, UPLI_RD_POOL=4, UPLI_WR_POOL=2, UPLI_VC=1,
+                  TL_REQ_Q=4, TL_RSP_Q=4, TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3, RT_ENTRIES=16)
+    env = {k: str(v) for k, v in params.items()}
+    run("tb_switch_sys", SWITCH_SRC + [HERE / "tb/tb_switch_sys.sv"], "cocotb_switch", params, f"switch{np_}", env)

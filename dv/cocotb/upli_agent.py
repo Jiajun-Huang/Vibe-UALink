@@ -147,20 +147,25 @@ class Memory:
         self.lines[addr] = (old & ~mask) | (data & mask)
 
 
-REGIONS = [0x1_2345_6700_0000 + (i << 20) for i in range(6)]
 ALL_BE = (1 << 64) - 1
 
 
-def gen_requests(rng, n, port):
+def regions(src_id):
+    """Address regions an originator uses in any destination's memory: disjoint per originator, so each
+    originator's reference model of a destination memory is exact."""
+    return [0x1_2345_6700_0000 + (src_id << 28) + (i << 20) for i in range(6)]
+
+
+def gen_requests(rng, n, port, src_id, dst_ids):
     out = []
     for tag in range(n):
         cmd = rng.choice([ReqCmd.READ, ReqCmd.READ, ReqCmd.WRITE, ReqCmd.WRITE_FULL])
         nb = rng.randint(1, 4)
         chunk0 = rng.randint(0, 4 - nb)
-        addr = rng.choice(REGIONS) + 256 * rng.randint(0, 7) + 64 * chunk0
+        addr = rng.choice(regions(src_id)) + 256 * rng.randint(0, 7) + 64 * chunk0
         is_rd = cmd == ReqCmd.READ
         vc = rng.getrandbits(2)
-        hdr = UpliReq(port_id=port, asi=0, auth_tag=0, src_phys_acc_id=0, dst_phys_acc_id=rng.choice([3, 19]),
+        hdr = UpliReq(port_id=port, asi=0, auth_tag=0, src_phys_acc_id=src_id, dst_phys_acc_id=rng.choice(dst_ids),
                       tag=tag, num_beats=0 if is_rd else nb - 1, addr=addr, cmd=cmd, len=16 * nb - 1,
                       attr=0xFF if is_rd else 0, meta_data=0, vc=vc, pool=0)
         beats = [] if is_rd else [
@@ -181,9 +186,12 @@ def norm(x):
 
 
 class Agent:
-    def __init__(self, dut, s, peer, np, n_req, caps, rng, issued, gap=0.2, max_delay=6):
-        self.dut, self.s, self.peer, self.np, self.rng = dut, s, peer, np, rng
-        self.issued = issued                      # shared: (side, port, tag) -> (hdr, beats)
+    """s: signal prefix; my_id: this accelerator's Physical Accelerator ID; dst_ids: IDs it sends to
+    (equally likely); dead_ids: of those, IDs nobody answers (the switch drops them)."""
+
+    def __init__(self, dut, s, my_id, dst_ids, np, n_req, caps, rng, issued, gap=0.2, max_delay=6, dead_ids=()):
+        self.dut, self.s, self.my_id, self.np, self.rng = dut, s, my_id, np, rng
+        self.issued = issued                      # shared: (src id, port, tag) -> (hdr, beats)
         self.gap = gap
         self.c = 0
         # credits the station gives us (its inbound buffers)
@@ -193,25 +201,33 @@ class Agent:
                    for ch in ("c_req", "c_orig", "o_rd", "o_wr")}
         self.o_ack = self.c_ack = 0
         # Originator per port
-        self.reqs = {p: deque(gen_requests(rng, n_req, p)) for p in range(np)}
-        self.n_req = n_req
-        self.ref = {p: Memory((peer, p)) for p in range(np)}      # model of the peer's memory behind port p
+        self.reqs = {p: deque(gen_requests(rng, n_req, p, my_id, list(dst_ids))) for p in range(np)}
+        self.ref = {}                                               # (dst id, port) -> model of its memory
         self.expect = {p: {} for p in range(np)}
         self.rd_got = {p: {} for p in range(np)}
         self.done = {p: 0 for p in range(np)}
+        self.n_exp = {p: 0 for p in range(np)}                      # requests that get a response
+        self.sent_to = {}                                           # (dst id, port) -> requests
         self.o_rem = {p: [] for p in range(np)}                     # OrigData beats still to send
         for p in range(np):
             for hdr, beats in self.reqs[p]:
+                d = hdr.dst_phys_acc_id
+                self.sent_to[(d, p)] = self.sent_to.get((d, p), 0) + 1
+                issued[(my_id, p, hdr.tag)] = (norm(hdr), [norm(b) for b in beats])
+                if d in dead_ids:
+                    continue
+                ref = self.ref.setdefault((d, p), Memory((d, p)))
                 nb = (hdr.len + 1) // 16
+                self.n_exp[p] += 1
                 if hdr.cmd == ReqCmd.READ:
-                    self.expect[p][hdr.tag] = ("rd", [self.ref[p].read(hdr.addr + 64 * i) for i in range(nb)])
+                    self.expect[p][hdr.tag] = ("rd", [ref.read(hdr.addr + 64 * i) for i in range(nb)])
                 else:
                     for i, b in enumerate(beats):
-                        self.ref[p].write(hdr.addr + 64 * i, b.data, b.byte_en)
+                        ref.write(hdr.addr + 64 * i, b.data, b.byte_en)
                     self.expect[p][hdr.tag] = ("wr", [])
-                issued[(s, p, hdr.tag)] = (norm(hdr), [norm(b) for b in beats])
         # Completer per port
-        self.mem = {p: Memory((s, p)) for p in range(np)}
+        self.mem = {p: Memory((my_id, p)) for p in range(np)}
+        self.n_in = {p: 0 for p in range(np)}                       # requests to expect (set by the test)
         self.c_reqs = {p: deque() for p in range(np)}
         self.c_beats = {p: deque() for p in range(np)}
         self.rd_q = {p: deque() for p in range(np)}                 # groups of RdRsp beats
@@ -346,7 +362,8 @@ class Agent:
     def complete(self, p):
         while self.c_reqs[p]:
             h = self.c_reqs[p][0]
-            sent_h, sent_b = self.issued[(self.peer, p, h.tag)]
+            sent_h, sent_b = self.issued[(h.src_phys_acc_id, p, h.tag)]
+            assert h.dst_phys_acc_id == self.my_id, f"{self.s} port {p}: request for accelerator {h.dst_phys_acc_id}"
             assert norm(h) == sent_h, f"{self.s} port {p}: request changed in flight:\n sent {sent_h}\n got  {norm(h)}"
             nb = (h.len + 1) // 16
             common = dict(port_id=0, auth_tag=0, src_phys_acc_id=h.dst_phys_acc_id,
@@ -370,6 +387,7 @@ class Agent:
         p = b.port_id
         kind, data = self.expect[p][b.tag]
         assert kind == "rd", f"{self.s} port {p}: read data for write tag {b.tag}"
+        assert b.dst_phys_acc_id == self.my_id, f"{self.s} port {p}: response for accelerator {b.dst_phys_acc_id}"
         got = self.rd_got[p].setdefault(b.tag, [])
         assert b.offset == len(got) and b.num_beats == len(data) - 1 and not b.data_error and b.status == 0
         assert b.data == data[b.offset], f"{self.s} port {p} tag {b.tag} beat {b.offset}: wrong read data"
@@ -381,9 +399,19 @@ class Agent:
 
     def on_wrrsp(self, w):
         p = w.port_id
+        assert w.dst_phys_acc_id == self.my_id, f"{self.s} port {p}: response for accelerator {w.dst_phys_acc_id}"
         kind, _ = self.expect[p].pop(w.tag)
         assert kind == "wr", f"{self.s} port {p}: write response for read tag {w.tag}"
         self.done[p] += 1
 
     def finished(self):
-        return all(self.done[p] == self.n_req and self.handled[p] == self.n_req for p in range(self.np))
+        return all(self.done[p] == self.n_exp[p] and self.handled[p] == self.n_in[p] and not self.reqs[p]
+                   for p in range(self.np))
+
+
+def connect(agents):
+    """Tell every agent's Completer how many requests to expect from all the others."""
+    for a in agents:
+        for b in agents:
+            for p in range(a.np):
+                a.n_in[p] += b.sent_to.get((a.my_id, p), 0)

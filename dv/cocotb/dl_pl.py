@@ -102,17 +102,19 @@ class PlCfg:
 
 
 class StationPl:
-    """PL model between stations a and b (App. B, TDM over np ports; one beat per cycle).
+    """PL model between pairs of stations, a and b by default (App. B, TDM over np ports; one beat per cycle).
 
     Port p owns the cycles c with c % np == p; its k-th slot is cycle k * np + p. Per port the model
     behaves like the single-port PL of cocotb_dl_pair: a DL flit per 10 slots while the DL is active
     (Idle / Remote Fault control flits otherwise), delivered to the same port of the other station.
     """
 
-    def __init__(self, dut, np: int, r2v: int, cfg: PlCfg, rng):
+    def __init__(self, dut, np: int, r2v: int, cfg: PlCfg, rng, pairs=(("a", "b"),)):
         self.dut, self.np, self.r2v, self.cfg, self.rng = dut, np, r2v, cfg, rng
-        self.sides = ("a", "b")
-        self.peer = {"a": "b", "b": "a"}
+        self.peer = {}
+        for x, y in pairs:
+            self.peer[x], self.peer[y] = y, x
+        self.sides = tuple(self.peer)
         keys = [(s, p) for s in self.sides for p in range(np)]
         self.chk = {k: TxChecker(f"{k[0]}{k[1]}") for k in keys}
         self.active = {k: 0 for k in keys}
