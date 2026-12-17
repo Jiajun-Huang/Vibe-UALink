@@ -17,18 +17,31 @@
 - UPLI 的 `RdRspTypeInfo` / `WrRspTypeInfo` 在生成代码里叫 `rsp_type`，因为 `type_info` 是 C++ 关键字，Verilator 会报 SYMRSVDWORD。
 - 其余 UPLI 信号按 CamelCase 转 snake_case，比如 `SrcPhysAccID` 转成 `src_phys_acc_id`。
 
-## TL reference model (M2) interpretations
+## TL reference model (M2)
 
 These notes are in English from here on.
 
-| # | Where | Ambiguity | Interpretation in `dv/model/ualink/tl` |
+### Spec gaps: the spec does not say, so the model picks
+
+| # | Where | What is missing | Choice in `dv/model/ualink/tl` |
 |---|---|---|---|
-| 7 | 5.1.1 swap rule | When is the lower HF a control slot? | It is a control slot whenever 0 or 1 data HFs are pending. With 1 pending, the final data HF goes to the upper HF (swap). Tx and Rx run the same role state machine (`stream.py`). |
-| 8 | 5.1.1 Table 5-8 | Atomic data order | Operands are `OP0`/`OP1` (one 64 B beat). They are followed by one byte-enable HF, as for Write. AtomicR/AtomicNR are never compressible. |
-| 9 | 5.1.1 | Which writes carry byte enables | Write, WriteMulticast, VDC writes and all atomics do. WriteFull variants and UPLI Write Messages do not. |
-| 10 | 5.3 | Poisoned beats | Both HFs of a 64 B beat are replaced by Data-Poisoned messages. The Rx raises an error if only one of them is. Poisoned payload is modelled as 0. Byte enables can never be poisoned. |
-| 11 | 5.1.2 | Messages vs swap/AuthTags | A TL message may not take the place of a swapped final data HF or an AuthTags HF. The Tx sequencer defers such a message by one HF. |
-| 12 | 5.1.1 auth | AuthTags HF layout | AuthTag *i* (the *i*-th request/response, counted from the low sector) is in bytes [8i+7:8i]. Unused tags must be 0. |
-| 13 | 5.4 efficiency | What counts as data | Only data and atomic-operand HFs count as data. Byte enables, AuthTags, control and NOP HFs count as overhead. This reproduces 88.89 / 92.31 / 94.12 / 95.24 %. |
-| 14 | 5.7 rate limits | Counter semantics | Outstanding counts decrement by one per flit (floor 0) before the current flit issues. This reproduces the Req Cnt columns of Tables 5-24 and 5-25. |
-| 15 | 5.6 | Tx address-cache replacement | The policy is not specified. The model uses round-robin per row. The Rx just follows CLOAD/CWAY. Compressed responses drop SrcAccID. |
+| 10 | 5.3 | 5.3 says poison replaces data HFs "in pairs per 64 B beat". It does not say what a receiver does when only one HF of a beat is poisoned. | The Rx raises a protocol error. Poisoned payload is modelled as 0. |
+| 11 | 5.1.2 | Messages delay sequencing, with two listed exceptions. Nothing covers a message landing where the swapped final data HF or the AuthTags HF must go. Both of those positions are fixed by other rules. | The message may not take that slot. The Tx sequencer defers it by one HF. |
+| 12 | 5.1.1 auth | The AuthTags HF holds up to four 8-byte tags. Neither the byte position of each tag nor the value of unused slots is given. | Tag *i* (the *i*-th request/response, counted from the low sector) is in bytes [8i+7:8i]. Unused slots must be 0. |
+| 15 | 5.6 | CLOAD/CWAY tell the Rx which way was loaded. How the Tx chooses that way is implementation-defined. | Round-robin per row. The Rx just follows CLOAD/CWAY. |
+
+### Implied: derived from the example tables rather than stated
+
+| # | Where | What had to be derived | Rule used (checked against the tables) |
+|---|---|---|---|
+| 7 | 5.1.1 swap rule | The swap rule is described by example. The precise condition is not stated. | The lower HF is a control slot whenever 0 or 1 data HFs are pending. With 1 pending, the final data HF goes to the upper HF. Tx and Rx share this state machine (`stream.py`). |
+| 13 | 5.4 | The text doesn't say what counts as "data" in the efficiency figures. | Only data and atomic-operand HFs count. Byte enables, AuthTags, control and NOP HFs are overhead. This gives 88.89 / 92.31 / 94.12 / 95.24 %. |
+| 14 | 5.7 | Items retire "one per flit", but the text doesn't say whether that happens before or after the current flit issues. | The decrement (floor 0) happens before the current flit issues. Only this order reproduces the Req Cnt columns of Tables 5-24 and 5-25. |
+
+### Model decisions: the spec is clear, recorded for readers of the code
+
+| # | Topic | Note |
+|---|---|---|
+| 8 | Atomics | Operands are labelled `OP0`/`OP1` (one 64 B beat), followed by one byte-enable HF, as in Table 5-8. Atomics are never compressible (Table 5-33). |
+| 9 | Byte enables | Derived from the command class: Write, WriteMulticast, VDC writes and atomics carry byte enables. WriteFull variants and UPLI Write Messages do not. |
+| 16 | Compressed responses | They carry no SrcAccID (Tables 5-34..5-38). The decoded response has `src = 0`. |

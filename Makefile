@@ -3,7 +3,7 @@
 SIM ?= verilator
 PY  ?= python3
 
-.PHONY: help check-env gen gen-check lint test regress clean
+.PHONY: help check-env gen gen-check lint formal test regress clean
 
 help:
 	@echo "make check-env   打印工具版本"
@@ -11,7 +11,8 @@ help:
 	@echo "make gen-check   检查生成物是否最新"
 	@echo "make lint        Verible + Verilator lint"
 	@echo "make test        跑 Python 单元测试 + cocotb 测试 (SIM=$(SIM))"
-	@echo "make regress     gen-check + lint + test"
+	@echo "make formal      SymbiYosys proofs (flows/oss/formal/*.sby)"
+	@echo "make regress     gen-check + lint + formal + test"
 
 check-env:
 	@for t in verilator yosys sby verible-verilog-lint python3; do \
@@ -25,16 +26,30 @@ gen:
 gen-check:
 	$(PY) scripts/gen_fields.py --check
 
-RTL_SV := $(shell find rtl -name '*.sv' 2>/dev/null)
+RTL_SV  := $(shell find rtl -name '*.sv' 2>/dev/null | sort)
+RTL_PKG := rtl/common/ualink_pkg.sv
+RTL_MOD := $(filter-out $(RTL_PKG),$(RTL_SV))
+SVA_SV  := $(shell find dv/sva -name '*.sv' 2>/dev/null | sort)
 
+# Verilator lints each module file as its own top (with the package first).
 lint:
-	verible-verilog-lint --rules_config=flows/oss/lint/verible.rules $(RTL_SV)
-	verilator --lint-only -Wall $(RTL_SV)
+	verible-verilog-lint --rules_config=flows/oss/lint/verible.rules $(RTL_SV) $(SVA_SV)
+	verilator --lint-only -Wall $(RTL_PKG)
+	@for f in $(RTL_MOD) $(SVA_SV); do \
+	  echo "verilator --lint-only -Wall --top-module $$(basename $$f .sv)"; \
+	  out=$$(verilator --lint-only -Wall --top-module $$(basename $$f .sv) \
+	         $(RTL_PKG) $(sort $(RTL_MOD) $(SVA_SV)) 2>&1) || { echo "$$out"; exit 1; }; \
+	done
+
+formal:
+	@mkdir -p build/formal
+	@set -e; for f in flows/oss/formal/*.sby; do \
+	  echo "sby $$f"; sby -f --prefix build/formal/$$(basename $$f .sby) $$f; done
 
 test:
 	$(PY) -m pytest -q dv
 
-regress: gen-check lint test
+regress: gen-check lint formal test
 
 clean:
 	rm -rf build sim_build obj_dir results.xml dv/cocotb/sim_build

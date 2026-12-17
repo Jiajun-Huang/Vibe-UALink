@@ -1,0 +1,40 @@
+# M3: UPLI connection, TDM and credit flow control (RTL)
+
+Spec sections: 2.5 (TDM), 2.6 (credits), 2.7.8 (channel rules), 4.1 (reset), 4.3 (connection handshake).
+
+## Blocks (`rtl/upli/`)
+
+| Module | Side | Function |
+|---|---|---|
+| `upli_conn` | either | One side of the connection handshake (`*ClkReq`/`*ClkAck`). Gives `credit_en` (our outbound interface is connected, so we may send credits) and `beat_en` (both directions are connected, so beats may flow). |
+| `upli_credit_sender` | channel sender | Holds the credits the peer released, per port: one pool counter and one counter per VC. Watches `CreditInitDone` until it has been high for `INIT_HOLD` (>1) consecutive cycles, then ignores it (2.6). Spends one credit per issued beat. |
+| `upli_credit_receiver` | channel receiver | Releases the initial credits (pool + per-VC buffer counts), then raises `CreditInitDone` at least one cycle after the last release. Afterwards it returns a credit for every freed buffer, coalescing up to 4 per return (`Num+1`). It also tracks granted-but-unused credits and flags any beat that arrives without one. |
+| `upli_tdm` | either | TDM phase tracker and checker. The first valid beat locks the phase. From then on, every valid beat must carry the current phase in its PortID. For Req and OrigData, the Req channel locks the phase and OrigData is checked against it. |
+
+All signals are synchronous to `clk`. Reset is active-low and synchronous (`UPLIReset_N`). Credit-return outputs are registered.
+
+## Interface choices
+
+- Credit-return buses use the spec shapes: `vld[3:0]`, `pool[3:0]`, `vc[3:0][1:0]`, `num[3:0][1:0]` and `init_done[3:0]`, with one entry per port. Credit-return signals are not TDM'd (2.6).
+- Pool polarity is the UPLI one: `pool = 1` means a pool credit. This is the opposite of the TL FC field `t` bit (see tl_notes #3).
+- Each port returns at most one (pool or VC) credit group per cycle; this is a limit of the spec signal set. The receiver arbitrates pool first, then VCs round-robin.
+- Coalescing (Num > 0) matters mostly during initial release. After init, a port frees at most one buffer per cycle and returns one group per cycle, so returns normally carry one credit each. Formal `c_return` / `c_coalesce` covers show both cases are reachable.
+- The sender exposes its counts. The caller checks for enough credits before issuing a multi-beat request (a write needs 1 Req credit plus N OrigData credits, per 2.7.8).
+
+## Assertions
+
+Immediate assertions sit in clocked blocks under `ifndef SYNTHESIS`. They are checked in Verilator simulation (`--assert`) and proven with SymbiYosys (`read -formal`).
+
+- The sender never issues a beat without a credit, or before initial credit release is complete.
+- Sender counters never overflow.
+- The receiver never releases a credit before `credit_en`. `CreditInitDone` never deasserts, and is never set in the same cycle as a credit release that is part of the initial set.
+- `*ClkReq`/`*ClkAck` never deassert before reset. An ack is given only for a request. `*ClkReq` is not asserted in the first cycle after reset.
+- TDM: valid beats match the locked phase.
+
+## Formal proof (`flows/oss/formal/upli_credit.sby`)
+
+A sender and a receiver are wired back to back. Beats and buffer frees are unconstrained, except that the harness only lets the sender issue when it reports a credit, and only frees buffers that are occupied. k-induction proves:
+
+1. **No overflow:** buffer occupancy per (port, pool/VC) never exceeds the buffer count.
+2. **Conservation:** sender credits + credits in flight on the return bus + receiver pending returns + occupancy == buffer count.
+3. The receiver's "beat without credit" error never fires.
