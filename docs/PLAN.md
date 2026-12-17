@@ -78,7 +78,7 @@ ualink_switch_top              N 端口 Switch：每口一个 ualink_tl + 交换
 |---|---|---|
 | M0 | 仓库、目录、环境脚本、计划 | ✅ |
 | M1 | Spec 摘录：UPLI 信号表、TL 字段位分配写成 YAML + 生成器 | ✅ SV package / Python 编解码，cocotb 逐位交叉验证一致 |
-| M2 | Python TL 参考模型 | 复现 Spec 第 5.2、5.4 节全部示例表 |
+| M2 | Python TL reference model | ✅ Replays spec Tables 5-5..5-25 (5.2, 5.3, 5.4, 5.6, 5.7) plus randomized packer -> Rx round trips |
 | M3 | UPLI 接口 + credit 流控 RTL + SVA | 单通道随机测试通过，形式化证明 credit 不溢出 |
 | M4 | TL Tx/Rx（非压缩、无认证） | 与模型逐 Flit 一致；Acc↔Acc 回环读写通过 |
 | M5 | TL 流控字段、Catch Buffer、压缩与地址缓存 | 达到 Table 5-17~5-22 的效率示例 |

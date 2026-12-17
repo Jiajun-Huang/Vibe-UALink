@@ -16,3 +16,19 @@
 
 - UPLI 的 `RdRspTypeInfo` / `WrRspTypeInfo` 在生成代码里叫 `rsp_type`，因为 `type_info` 是 C++ 关键字，Verilator 会报 SYMRSVDWORD。
 - 其余 UPLI 信号按 CamelCase 转 snake_case，比如 `SrcPhysAccID` 转成 `src_phys_acc_id`。
+
+## TL reference model (M2) interpretations
+
+These notes are in English from here on.
+
+| # | Where | Ambiguity | Interpretation in `dv/model/ualink/tl` |
+|---|---|---|---|
+| 7 | 5.1.1 swap rule | When is the lower HF a control slot? | It is a control slot whenever 0 or 1 data HFs are pending. With 1 pending, the final data HF goes to the upper HF (swap). Tx and Rx run the same role state machine (`stream.py`). |
+| 8 | 5.1.1 Table 5-8 | Atomic data order | Operands are `OP0`/`OP1` (one 64 B beat). They are followed by one byte-enable HF, as for Write. AtomicR/AtomicNR are never compressible. |
+| 9 | 5.1.1 | Which writes carry byte enables | Write, WriteMulticast, VDC writes and all atomics do. WriteFull variants and UPLI Write Messages do not. |
+| 10 | 5.3 | Poisoned beats | Both HFs of a 64 B beat are replaced by Data-Poisoned messages. The Rx raises an error if only one of them is. Poisoned payload is modelled as 0. Byte enables can never be poisoned. |
+| 11 | 5.1.2 | Messages vs swap/AuthTags | A TL message may not take the place of a swapped final data HF or an AuthTags HF. The Tx sequencer defers such a message by one HF. |
+| 12 | 5.1.1 auth | AuthTags HF layout | AuthTag *i* (the *i*-th request/response, counted from the low sector) is in bytes [8i+7:8i]. Unused tags must be 0. |
+| 13 | 5.4 efficiency | What counts as data | Only data and atomic-operand HFs count as data. Byte enables, AuthTags, control and NOP HFs count as overhead. This reproduces 88.89 / 92.31 / 94.12 / 95.24 %. |
+| 14 | 5.7 rate limits | Counter semantics | Outstanding counts decrement by one per flit (floor 0) before the current flit issues. This reproduces the Req Cnt columns of Tables 5-24 and 5-25. |
+| 15 | 5.6 | Tx address-cache replacement | The policy is not specified. The model uses round-robin per row. The Rx just follows CLOAD/CWAY. Compressed responses drop SrcAccID. |
