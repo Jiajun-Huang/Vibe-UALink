@@ -49,7 +49,11 @@ fi
 echo "==> [4/4] Python venv + cocotb"
 python3 -m venv "$REPO_ROOT/.venv"
 "$REPO_ROOT/.venv/bin/pip" install --upgrade pip
-"$REPO_ROOT/.venv/bin/pip" install -r "$REPO_ROOT/requirements.txt"
+for i in 1 2 3; do  # 网络抖动时重试
+  "$REPO_ROOT/.venv/bin/pip" install -r "$REPO_ROOT/requirements.txt" && break
+  [ "$i" = 3 ] && { echo "pip 安装失败"; exit 1; }
+  echo "    pip 失败，重试 ($i/3)"; sleep 5
+done
 
 cat > "$PREFIX/env.sh" <<EOF
 # source 这个文件以启用 vibe_ualink 工具链

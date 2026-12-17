@@ -11,8 +11,9 @@ help:
 	@echo "make regress     全量回归"
 
 check-env:
-	@for t in verilator yosys sby iverilog verible-verilog-lint python3; do \
+	@for t in verilator yosys sby verible-verilog-lint python3; do \
 	  printf '%-22s' $$t; ($$t --version 2>/dev/null || echo "未安装") | head -1; done
+	@printf '%-22s' iverilog; (iverilog -V 2>/dev/null || echo "未安装") | head -1
 	@python3 -c "import cocotb; print('cocotb               ', cocotb.__version__)" 2>/dev/null || echo "cocotb                未安装"
 
 gen:
