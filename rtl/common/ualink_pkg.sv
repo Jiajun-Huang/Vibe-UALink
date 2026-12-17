@@ -173,6 +173,49 @@ package ualink_pkg;
     endcase
   endfunction
 
+  // ReqCmd -> compressed CMD (Table 5-33); bit 3 = the command has a compressed form
+  function automatic logic [3:0] req_cmd_to_cmp(logic [5:0] cmd);
+    case (cmd)
+      6'h03: return 4'h8;
+      6'h04: return 4'h9;
+      6'h05: return 4'ha;
+      6'h26: return 4'hb;
+      6'h28: return 4'hc;
+      6'h27: return 4'hd;
+      6'h29: return 4'he;
+      6'h23: return 4'hf;
+      default: return 4'h0;
+    endcase
+  endfunction
+
+  // compressed CMD -> ReqCmd (Table 5-33)
+  function automatic logic [5:0] cmp_to_req_cmd(logic [2:0] c);
+    case (c)
+      3'd0: return 6'h03;
+      3'd1: return 6'h04;
+      3'd2: return 6'h05;
+      3'd3: return 6'h26;
+      3'd4: return 6'h28;
+      3'd5: return 6'h27;
+      3'd6: return 6'h29;
+      3'd7: return 6'h23;
+      default: return 6'h0;
+    endcase
+  endfunction
+
+  // ---------------------------------------------------------------- TL credits (5.8)
+  // classes in Table 5-26 order; key 0 = pool credit, key 1+v = VC v credit
+  localparam int unsigned CR_REQ_CMD  = 0;
+  localparam int unsigned CR_RSP_CMD  = 1;
+  localparam int unsigned CR_REQ_DATA = 2;
+  localparam int unsigned CR_RSP_DATA = 3;
+  localparam int unsigned CR_CLASSES  = 4;
+  localparam int unsigned CR_KEYS     = 5;
+  // credits granted by the peer in one control HF (FC fields OR-ed per class/key, <= 31)
+  typedef logic [CR_CLASSES-1:0][CR_KEYS-1:0][4:0] tl_fc_add_t;
+  // credits the local Rx frees in one cycle (<= 3 per class/key)
+  typedef logic [CR_CLASSES-1:0][CR_KEYS-1:0][1:0] tl_cr_ret_t;
+
   // ---------------------------------------------------------------- TL control field structs
   // Table 5-40: Flow Control / NOP field; all zeros = NOP  (1 sector)
   typedef struct packed {

@@ -53,13 +53,13 @@ Runtime environment: **WSL Ubuntu 24.04**. A Linux server can use the same insta
 ```
 ualink_acc_top                 accelerator-side UALink port
  ├─ upli_*                     Req / OrigData / RdRsp / WrRsp + credits (M3)
- ├─ ualink_tl
- │   ├─ tl_tx_arb             channel arbitration between the two UPLI interfaces
- │   ├─ tl_tx                 control half-flit assembly + data half-flit ordering + NOP/swap (M4)
- │   ├─ tl_tx_addr_cache      compressed-address cache (P1)
- │   ├─ tl_rx                 half-flit role tracking + field extraction -> UPLI beats (M4)
- │   ├─ tl_rx_catch_buf       catch buffer (5.7)
- │   └─ tl_fc                 flow-control field generation/parsing, pool/VC credits
+ ├─ tl_tx_arb                 channel arbitration between the two UPLI interfaces (open)
+ ├─ ualink_tl                 one TL: tl_tx + tl_rx, credit paths wired (M5)
+ │   ├─ tl_tx                 packer (Tx address cache, compression, TL credits, FC fields,
+ │   │                        init message) + data HF path, one flit per cycle (M4, M5)
+ │   └─ tl_rx                 one flit per cycle: role tracking, all fields, Rx address cache,
+ │                            multi-write header queues (= catch buffers), data walker,
+ │                            credit returns (M4, M5)
  └─ dl_stub                    ideal DL: 64 B flits straight through, optional delay/error injection
 ualink_switch_top              N-port switch: one ualink_tl per port + switch core + routing table
 ```
@@ -80,8 +80,8 @@ ualink_switch_top              N-port switch: one ualink_tl per port + switch co
 | M1 | Spec extraction: UPLI signal tables and TL field layouts in YAML + generator | ✅ SV package / Python codecs agree bit for bit in a cocotb cross-check |
 | M2 | Python TL reference model | ✅ Replays spec Tables 5-5..5-25 (5.2, 5.3, 5.4, 5.6, 5.7) plus randomized packer -> Rx round trips |
 | M3 | UPLI connection, TDM and credit flow-control RTL + SVA | ✅ Random single-channel cocotb tests against a Python credit model (3 configs). k-induction proof (SymbiYosys) of no buffer overflow and credit conservation. See `docs/design/upli_credit.md` |
-| M4 | TL Tx/Rx (uncompressed, no authentication) | ✅ `tl_tx` matches the model flit for flit (bits and M0/M1); `tl_rx` matches the model decoder on streams from the general M2 packer (FC fields, messages, poison), plus 8 error checks; Acc↔Acc loopback with 300 random reads/writes each way, data checked end to end. One half-flit per cycle; line rate is M5. See `docs/design/tl_txrx.md` |
-| M5 | TL flow-control fields, catch buffer, compression and address caches | Reaches the efficiency examples of Tables 5-17 to 5-22 |
+| M4 | TL Tx/Rx (uncompressed, no authentication) | ✅ `tl_tx` matches the model flit for flit (bits and M0/M1); `tl_rx` matches the model decoder on streams from the general M2 packer (FC fields, messages, poison), plus 8 error checks; Acc↔Acc loopback with 300 random reads/writes each way, data checked end to end. One half-flit per cycle (line rate came in M5). See `docs/design/tl_txrx.md` |
+| M5 | TL flow-control fields, catch buffer, compression and address caches | ✅ `tl_tx` matches the M5 packer flit for flit (compression, cache loads/evictions, credits, FC fields, init message); `tl_rx` matches the model decoder in a closed credit loop, plus 10 error checks; `ualink_tl` loopback with 4-entry Rx buffers; Tables 5-18/5-20/5-22 streams reach 0.954-0.956 efficiency (table 0.952) at 1.000 flit/cycle. See `docs/design/tl_m5.md` |
 | M6 | Switch core + multi-accelerator system simulation | 4 Acc + 1 Switch, random traffic, no loss, no deadlock |
 | M7 | RAS + interface reset/connection | Error-injection scenarios handled as chapter 3 requires |
 | M8 | Security (AES-GCM) / INC collectives | As needed |

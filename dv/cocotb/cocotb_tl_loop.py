@@ -1,7 +1,9 @@
-"""M4 acceptance: accelerator <-> accelerator loopback through tl_tx/tl_rx (tb_tl_loop).
+"""TL acceptance: accelerator <-> accelerator loopback through two ualink_tl (tb_tl_loop).
 
 Both accelerators issue random Reads, Writes (byte enables) and WriteFulls to the other
-at the same time. Each Completer is a memory model that handles requests in arrival
+at the same time; they fall in a few 1 MB regions, so most go compressed after the
+address-cache load, and every OKAY response is compressed. The Rx buffers are small, so
+TL credits throttle the traffic. Each Completer is a memory model that handles requests in arrival
 order and answers through its own tl_tx. Every read must return the data a reference
 memory (updated in issue order) predicts; every write must complete. All UPLI
 streams and the flit links stall randomly.
@@ -16,12 +18,13 @@ from cocotb.triggers import ClockCycles, FallingEdge
 
 from tl_stim import ALL_BE, bits
 from ualink._gen import ReqCmd, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
-from ualink.tl import Flit, RxDecoder
+from ualink.tl import AddrCache, Flit, RxDecoder
 from ualink.tl.m4 import tl_to_upli_req
 
 SEED = int(os.environ.get("SEED", "1"))
 N_REQ = int(os.environ.get("N_REQ", "300"))
-REGION = 0x1_2345_6700_0000          # 8 x 256-byte blocks at the peer
+REGIONS = [0x1_2345_6700_0000 + (i << 20) for i in range(6)]   # 6 x 1 MB, 8 blocks each: cache evictions
+ROWS = 16
 SIDES = ("a", "b")
 PEER = {"a": "b", "b": "a"}
 ISSUED: dict[tuple[str, int], tuple[UpliReq, list[UpliOrigdata]]] = {}   # (originator side, tag)
@@ -54,11 +57,12 @@ def gen_requests(rng: random.Random, n: int):
         cmd = rng.choice([ReqCmd.READ, ReqCmd.READ, ReqCmd.WRITE, ReqCmd.WRITE_FULL])
         nb = rng.randint(1, 4)
         chunk0 = rng.randint(0, 4 - nb)
-        addr = REGION + 256 * rng.randint(0, 7) + 64 * chunk0
+        addr = rng.choice(REGIONS) + 256 * rng.randint(0, 7) + 64 * chunk0
         is_rd = cmd == ReqCmd.READ
         hdr = UpliReq(port_id=0, asi=0, auth_tag=0, src_phys_acc_id=0, dst_phys_acc_id=0, tag=tag,
                       num_beats=0 if is_rd else nb - 1, addr=addr, cmd=cmd, len=16 * nb - 1,
                       attr=0xFF if is_rd else 0, meta_data=0, vc=rng.getrandbits(2), pool=0)
+        hdr.dst_phys_acc_id = rng.choice([3, 19])       # same cache row when rows = 16
         beats = [] if is_rd else [
             UpliOrigdata(port_id=0, data=rng.getrandbits(512),
                          byte_en=rng.getrandbits(64) if cmd == ReqCmd.WRITE else ALL_BE,
@@ -210,14 +214,14 @@ async def test_loopback(dut):
     dut.rst_n.value = 1
 
     flits = {s: 0 for s in SIDES}
-    model_rx = {s: RxDecoder() for s in SIDES}   # decodes the flits that leave side s
+    model_rx = {s: RxDecoder(cache=AddrCache(rows=ROWS)) for s in SIDES}   # decodes the flits that leave side s
     checked = {s: 0 for s in SIDES}
     for cyc in range(200_000):
         await FallingEdge(dut.clk)
         for s in SIDES:
             stall = rng.random() < 0.2
             getattr(dut, f"{s}_tx_stall").value = int(stall)
-            if not stall and bits(getattr(dut, f"{s}_tx_valid")) and bits(getattr(dut, f"{PEER[s]}_rx_ready")):
+            if not stall and bits(getattr(dut, f"{s}_tx_valid")):
                 flits[s] += 1
                 rx = model_rx[s]
                 rx.push(Flit(bits(getattr(dut, f"{s}_tx_flit")), bool(bits(getattr(dut, f"{s}_tx_m0"))),
@@ -241,4 +245,8 @@ async def test_loopback(dut):
         raise AssertionError({s: (o.done, len(o.expect)) for s, o in orig.items()})
     for s in SIDES:
         assert not orig[s].expect and comp[s].handled == N_REQ
-    dut._log.info(f"{N_REQ} requests each way completed in {cyc} cycles; flits a->b {flits['a']}, b->a {flits['b']}")
+        assert bits(getattr(dut, f"{s}_init_done")), f"side {s}: no Initial Credit Release Complete"
+    ncmp = {s: sum(1 for c in model_rx[s].controls for sl in c.ordered() if type(sl.field).__name__.startswith("TlCmp"))
+            for s in SIDES}
+    dut._log.info(f"{N_REQ} requests each way completed in {cyc} cycles; flits a->b {flits['a']}, "
+                  f"b->a {flits['b']}; compressed fields a->b {ncmp['a']}, b->a {ncmp['b']}")

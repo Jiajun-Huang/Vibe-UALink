@@ -9,5 +9,5 @@
 from .halfflit import DataHF, Flit, ControlHF, ProtocolError, Slot, TlMessage  # noqa: F401
 from .items import TlReq, TlRsp, has_byte_enables  # noqa: F401
 from .packer import PackerConfig, TlTxPacker  # noqa: F401
-from .resources import AddrCache, CreditReturn, CreditReturnQueue, RateLimiter  # noqa: F401
+from .resources import AddrCache, CreditReturn, CreditReturnQueue, RateLimiter, TxCredits  # noqa: F401
 from .stream import ListSource, RxDecoder, TxSequencer, efficiency  # noqa: F401

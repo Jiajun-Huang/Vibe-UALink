@@ -8,16 +8,20 @@ Implements the Tx-side rules a real TL must obey:
   * auth mode: <= 4 items per control HF, none in a swap position (5.1.1)
   * flow-control fields obey the one-non-zero-per-credit-class rule (5.8)
   * optional backoff caps (5.10)
+  * optional TL credit gating (5.8) and the Initial Credit Release Complete message
+
+The M5 RTL (rtl/tl/tl_tx.sv) implements this packer with rsp_in_order=True,
+rsp_backlog=8, credits from TxCredits and send_init=True.
 """
 from __future__ import annotations
 
 from collections import deque
 from dataclasses import dataclass
 
-from .._gen import LEGAL_START_SECTORS, REQ_CMD_TO_CMP_CMD
-from .halfflit import HF_SECTORS, ControlHF, Slot
+from .._gen import LEGAL_START_SECTORS, REQ_CMD_TO_CMP_CMD, TlMsg
+from .halfflit import HF_SECTORS, ControlHF, Slot, TlMessage
 from .items import ADDR_HI_SHIFT, TlReq, TlRsp
-from .resources import REQ_LIMIT, RSP_LIMIT, AddrCache, CreditReturnQueue, RateLimiter
+from .resources import REQ_LIMIT, RSP_LIMIT, AddrCache, CreditReturnQueue, RateLimiter, TxCredits
 from .stream import AUTH_MAX_ITEMS
 
 
@@ -33,6 +37,11 @@ class PackerConfig:
     max_cmp_rsp: int = 8
     max_fc: int = 8
     rsp_reserve: int = 2            # sectors kept free for pending responses (avoids starvation)
+    rsp_backlog: int = 0            # > 0: with this many responses waiting, keep one more sector for them
+    rsp_in_order: bool = False      # True: stop at the first response that cannot be placed (no skipping),
+                                    # and keep read responses (data) in ascending sectors, so their data
+                                    # leaves in arrival order (one in-order read-data FIFO in the RTL)
+    send_init: bool = False         # send Initial Credit Release Complete once the credit queue first drains
 
 
 class _Sectors:
@@ -51,9 +60,12 @@ class _Sectors:
 
 
 class TlTxPacker:
-    def __init__(self, cfg: PackerConfig | None = None, cache: AddrCache | None = None):
+    def __init__(self, cfg: PackerConfig | None = None, cache: AddrCache | None = None,
+                 tx_credits: TxCredits | None = None):
         self.cfg = cfg or PackerConfig()
         self.cache = cache or AddrCache()
+        self.tx_credits = tx_credits      # None: unlimited, items keep their POOL bit
+        self.init_pending = self.cfg.send_init
         self.reqs: deque[TlReq] = deque()
         self.rsps: deque[TlRsp] = deque()
         self.credits = CreditReturnQueue()
@@ -71,7 +83,28 @@ class TlTxPacker:
         self.rsps.append(r)
 
     def idle(self) -> bool:
-        return not self.reqs and not self.rsps and not self.credits
+        return not self.reqs and not self.rsps and not self.credits and not self.init_pending
+
+    def take_message(self) -> TlMessage | None:
+        """A TL message for this control slot (the sequencer asks before next_control)."""
+        if self.init_pending and not self.credits:
+            self.init_pending = False
+            return TlMessage(TlMsg.INIT_CREDIT_DONE)   # payload bit 0 = 0: no Shared Data Buffer mode
+        return None
+
+    def _credit(self, item: TlReq | TlRsp) -> int | None:
+        """POOL bit the item will be sent with, or None when the peer has not granted enough credits."""
+        if self.tx_credits is None:
+            return item.pool
+        if isinstance(item, TlReq):
+            return self.tx_credits.choose("req_cmd", "req_data", item.vc, item.beats)
+        return self.tx_credits.choose("rsp_cmd", "rsp_data", item.vc, item.beats)
+
+    def _spend(self, item: TlReq | TlRsp, pool: int) -> None:
+        item.pool = pool
+        if self.tx_credits is not None:
+            cls = ("req_cmd", "req_data") if isinstance(item, TlReq) else ("rsp_cmd", "rsp_data")
+            self.tx_credits.take(*cls, item.vc, item.beats, pool)
 
     # ---- ControlSource
     def _row(self, r: TlReq) -> int:
@@ -106,7 +139,8 @@ class TlTxPacker:
 
         # requests: in order, ascending sectors
         min_start = 0
-        reserve = min(cfg.rsp_reserve, len(self.rsps), allow_rsp)
+        want = cfg.rsp_reserve + (1 if cfg.rsp_backlog and len(self.rsps) >= cfg.rsp_backlog else 0)
+        reserve = min(want, len(self.rsps), allow_rsp)
         while self.reqs and len(slots) < min(allow_req, item_cap - reserve):
             r = self.reqs[0]
             n, make = self._req_slot(r)
@@ -114,10 +148,14 @@ class TlTxPacker:
                 break
             if sec.free() - n < reserve:
                 break
+            pool = self._credit(r)
+            if pool is None:
+                break
             pos = sec.place(n, min_start)
             if pos is None:
                 break
             self.reqs.popleft()
+            self._spend(r, pool)
             slots.append(Slot(pos, make(), r.data_hfs(), r.auth_tag, f"Req{self._n}", r))
             self._n += 1
             min_start = pos + n
@@ -127,19 +165,26 @@ class TlTxPacker:
 
         # responses: any order, any free aligned position; try 1-sector ones into gaps
         skipped: deque[TlRsp] = deque()
+        rd_min = 0                     # rsp_in_order: next read response goes above the previous one
         while self.rsps and (len(slots) - nreq) < allow_rsp and len(slots) < item_cap:
             r = self.rsps.popleft()
             cmp_ = cfg.compress_rsp and r.compressible()
             n = 1 if cmp_ else 2
-            if (cmp_ and n_cmp_rsp >= cfg.max_cmp_rsp) or (not cmp_ and n_unc_rsp >= cfg.max_unc_rsp):
+            pool = self._credit(r)
+            if pool is None or (cmp_ and n_cmp_rsp >= cfg.max_cmp_rsp) or (not cmp_ and n_unc_rsp >= cfg.max_unc_rsp):
                 skipped.append(r)
-                continue
-            pos = sec.place(n)
-            if pos is None:
-                skipped.append(r)
-                if sec.free() == 0:
+                if cfg.rsp_in_order:
                     break
                 continue
+            pos = sec.place(n, rd_min if cfg.rsp_in_order and r.is_read else 0)
+            if pos is None:
+                skipped.append(r)
+                if sec.free() == 0 or cfg.rsp_in_order:
+                    break
+                continue
+            self._spend(r, pool)
+            if r.is_read:
+                rd_min = pos + 1
             f = r.to_cmp_field() if cmp_ else r.to_unc_field()
             slots.append(Slot(pos, f, r.data_hfs(), r.auth_tag, f"Rsp{self._n}", r))
             self._n += 1

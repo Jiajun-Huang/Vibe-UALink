@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 
 from cocotb.triggers import FallingEdge
 
-from ualink._gen import ReqCmd, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
+from ualink._gen import REQ_CMD_TO_CMP_CMD, ReqCmd, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
 from ualink.tl.items import cmd_info, has_byte_enables
 
 ALL_BE = (1 << 64) - 1
@@ -79,6 +79,51 @@ def rand_wrrsp(rng: random.Random) -> UpliWrrsp:
     return UpliWrrsp(port_id=0, auth_tag=0, src_phys_acc_id=rng.getrandbits(10), dst_phys_acc_id=rng.getrandbits(10),
                      tag=rng.getrandbits(11), status=rng.getrandbits(4), rsp_type=rng.choice([0, 2, 3]),
                      vc=rng.getrandbits(2), pool=0)
+
+
+# commands with a compressed form (Table 5-33); READ twice to weight it
+CMP_CMDS = [ReqCmd.READ] + sorted(REQ_CMD_TO_CMP_CMD)
+# accelerator IDs: 5 and 21 share a cache row when the cache has 16 rows
+DSTS = [5, 21, 9]
+REGIONS = [0x1_0000_0000 + (i << 20) for i in range(6)]   # 6 x 1 MB regions: 4 ways -> evictions
+
+
+def rand_req_m5(rng: random.Random, poison_p: float = 0.03, cmp_p: float = 0.8) -> Req:
+    """Mostly compressible requests (Table 5-32) to a few regions / destinations, else rand_req()."""
+    if rng.random() > cmp_p:
+        return rand_req(rng, poison_p)
+    cmd = rng.choice(CMP_CMDS)
+    is_rd = cmd_info(cmd)[0] == "none"
+    nb = rng.randint(1, 4)
+    chunk0 = rng.randint(0, 4 - nb)
+    addr = rng.choice(REGIONS) + 256 * rng.randint(0, 4095) + 64 * chunk0
+    hdr = UpliReq(port_id=0, asi=rng.getrandbits(2), auth_tag=0, src_phys_acc_id=rng.getrandbits(10),
+                  dst_phys_acc_id=rng.choice(DSTS), tag=rng.getrandbits(11), num_beats=0 if is_rd else nb - 1,
+                  addr=addr, cmd=cmd, len=16 * nb - 1, attr=0xFF if is_rd else 0x00,
+                  meta_data=rng.getrandbits(3), vc=rng.getrandbits(2), pool=0)
+    be = has_byte_enables(cmd)
+    beats = [] if is_rd else [
+        UpliOrigdata(port_id=0, data=rng.getrandbits(512), byte_en=rng.getrandbits(64) if be else ALL_BE,
+                     offset=i, last=int(i == nb - 1), error=int(rng.random() < poison_p), vc=hdr.vc, pool=0)
+        for i in range(nb)]
+    for b in beats:
+        if b.error:
+            b.data = 0
+    return Req(hdr, beats)
+
+
+def rand_rsp_m5(rng: random.Random, okay_p: float = 0.7, poison_p: float = 0.03):
+    """("rd", [UpliRdrsp]) or ("wr", UpliWrrsp), mostly with OKAY status (compressible)."""
+    if rng.random() < 0.5:
+        beats = rand_rdrsp(rng, poison_p)
+        if rng.random() < okay_p:
+            for b in beats:
+                b.status = 0
+        return "rd", beats
+    w = rand_wrrsp(rng)
+    if rng.random() < okay_p:
+        w.status = 0
+    return "wr", w
 
 
 # ----------------------------------------------------------------------------- cocotb helpers

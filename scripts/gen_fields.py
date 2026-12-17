@@ -198,6 +198,43 @@ def gen_sv(tl, upli, en) -> str:
     o.append("  endfunction")
     o.append("")
 
+    # compressed request commands (Table 5-33)
+    cc = next(e for e in en["enums"] if e["name"] == "cmp_cmd")
+    rcv = {v["name"]: v["value"] for v in rc["values"]}
+    o.append("  // ReqCmd -> compressed CMD (Table 5-33); bit 3 = the command has a compressed form")
+    o.append("  function automatic logic [3:0] req_cmd_to_cmp(logic [5:0] cmd);")
+    o.append("    case (cmd)")
+    for v in cc["values"]:
+        o.append(f"      6'h{rcv[v['req_cmd']]:02x}: return 4'h{8 | v['value']:x};")
+    o.append("      default: return 4'h0;")
+    o.append("    endcase")
+    o.append("  endfunction")
+    o.append("")
+    o.append("  // compressed CMD -> ReqCmd (Table 5-33)")
+    o.append("  function automatic logic [5:0] cmp_to_req_cmd(logic [2:0] c);")
+    o.append("    case (c)")
+    for v in cc["values"]:
+        o.append(f"      3'd{v['value']}: return 6'h{rcv[v['req_cmd']]:02x};")
+    o.append("      default: return 6'h0;")
+    o.append("    endcase")
+    o.append("  endfunction")
+    o.append("")
+
+    # TL credits (5.8, Tables 5-26 / 5-40)
+    o += ["  // ---------------------------------------------------------------- TL credits (5.8)",
+          "  // classes in Table 5-26 order; key 0 = pool credit, key 1+v = VC v credit",
+          "  localparam int unsigned CR_REQ_CMD  = 0;",
+          "  localparam int unsigned CR_RSP_CMD  = 1;",
+          "  localparam int unsigned CR_REQ_DATA = 2;",
+          "  localparam int unsigned CR_RSP_DATA = 3;",
+          "  localparam int unsigned CR_CLASSES  = 4;",
+          "  localparam int unsigned CR_KEYS     = 5;",
+          "  // credits granted by the peer in one control HF (FC fields OR-ed per class/key, <= 31)",
+          "  typedef logic [CR_CLASSES-1:0][CR_KEYS-1:0][4:0] tl_fc_add_t;",
+          "  // credits the local Rx frees in one cycle (<= 3 per class/key)",
+          "  typedef logic [CR_CLASSES-1:0][CR_KEYS-1:0][1:0] tl_cr_ret_t;",
+          ""]
+
     o += ["  // ---------------------------------------------------------------- TL control field structs"]
     for f in tl["fields"]:
         o.append(f"  // {f['ref']}: {f['desc']}  ({f['sectors']} sector)")

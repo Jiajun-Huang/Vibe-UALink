@@ -1,19 +1,34 @@
-// TL transmit (M4): UPLI beats -> 64-byte TL flits (spec 5.1, 5.3, 5.7, 5.9).
+// TL transmit: UPLI beats -> 64-byte TL flits (spec 5.1-5.9), no authentication.
 //
-// Policy (docs/design/tl_txrx.md): each control HF holds at most one uncompressed
-// request (sectors 7:4) and two uncompressed responses (sectors 1:0, 3:2); read and
-// write responses are picked round-robin. Sequencing follows spec 5.1.1: the lower
-// HF is a control slot when <= 1 data HF is pending (swap rule), and a control HF
-// without data is followed by a MANDATORY NOP. One half-flit is produced per cycle.
-// Python model: ualink.tl.m4.M4Packer + ualink.tl.stream.TxSequencer.
+// Control HFs are packed like the Python TlTxPacker with
+// PackerConfig(rsp_in_order=True, send_init=True) and TxCredits gating
+// (docs/design/tl_m5.md):
+//   1. Initial-Credit-Release-Complete message at the first control slot after the
+//      initial credit returns have all been sent;
+//   2. requests in order at ascending sectors, compressed on a Tx address-cache hit,
+//      otherwise uncompressed (CLOAD=1 into the round-robin way for commands that
+//      have a compressed form);
+//   3. responses in arrival order at the first free legal position (read responses
+//      above the previous read response), compressed when the status is OKAY;
+//   4. FC fields in the sectors left over.
+// The swap rule and MANDATORY NOP follow 5.1.1. Data HFs are prepared ahead in a
+// small HF queue, so a steady stream leaves at one flit per cycle.
 module tl_tx
   import ualink_pkg::*;
 #(
-    parameter int REQ_DEPTH  = 8,    // request headers
-    parameter int ORIG_DEPTH = 16,   // OrigData beats
-    parameter int RSP_DEPTH  = 8,    // read-response headers
-    parameter int RD_DEPTH   = 16,   // read-response data beats
-    parameter int WR_DEPTH   = 8     // write responses
+    parameter int REQ_DEPTH     = 8,    // request headers (>= 4)
+    parameter int ORIG_DEPTH    = 16,   // OrigData beats
+    parameter int RSP_DEPTH     = 16,   // responses (>= 8)
+    parameter int RD_DEPTH      = 16,   // read-response data beats
+    parameter int ROW_BITS      = 4,    // address cache rows = 2**ROW_BITS (DSTACCID mod rows)
+    parameter int CNT_W         = 10,   // credit counter width
+    // credits this TL's Rx advertises at reset (returned as pool credits)
+    parameter int INIT_REQ_CMD  = 8,
+    parameter int INIT_RSP_CMD  = 8,
+    parameter int INIT_REQ_DATA = 16,
+    parameter int INIT_RSP_DATA = 16,
+    parameter bit SEND_INIT     = 1'b1, // send Initial Credit Release Complete
+    parameter int RSP_BACKLOG   = 8     // this many responses waiting: keep 3 sectors for them, not 2
 ) (
     input  logic           clk,
     input  logic           rst_n,
@@ -31,26 +46,41 @@ module tl_tx
     input  logic           wrrsp_valid,
     output logic           wrrsp_ready,
     input  upli_wrrsp_t    wrrsp,
-    // TL flits to the DL (flit_ready also gates the start of the next flit)
+    // credits granted by the peer (decoded by the local tl_rx) / freed by the local tl_rx
+    input  tl_fc_add_t     fc_add,
+    input  tl_cr_ret_t     cr_ret,
+    // TL flits to the DL (flit_ready also gates the start of the next control slot)
     output logic           flit_valid,
     input  logic           flit_ready,
     output logic [511:0]   flit,
     output logic           flit_m0,
     output logic           flit_m1
 );
+  localparam int ROWS = 1 << ROW_BITS;
   localparam logic [255:0] POISON_HF = {248'b0, MSG_DATA_POISONED};
-  localparam int SEGQ = 8;
+  localparam logic [255:0] INIT_HF   = {248'b0, MSG_INIT_CREDIT_DONE};
 
+  // ------------------------------------------------------------------ queue entries
   typedef struct packed {
-    tl_unc_req_t f;
-    logic [2:0]  nbeats;  // OrigData beats that follow (0 = none)
-    logic        be;      // a byte-enable HF follows the data
-    logic [1:0]  chunk0;  // ReqAddr[7:6]: BE-HF chunk of beat 0
+    tl_unc_req_t         unc;      // POOL / CLOAD / CWAY filled in when placed
+    tl_cmp_req_t         cmp;      // POOL / CWAY filled in when placed
+    logic                cmp_cmd;  // the command has a compressed form (Table 5-33)
+    logic                cmp_ok;   // compressible apart from the cache hit (Table 5-32)
+    logic [36:0]         hi;       // ReqAddr[56:20]
+    logic [ROW_BITS-1:0] row;      // DSTACCID mod rows
+    logic [2:0]          nbeats;   // OrigData beats (0 = none)
+    logic                be;       // a byte-enable HF follows the data
+    logic [1:0]          chunk0;   // ReqAddr[7:6]
+    logic [1:0]          vc;
   } txq_req_t;
 
   typedef struct packed {
-    tl_unc_rsp_t f;
+    tl_unc_rsp_t unc;     // POOL filled in when placed
+    logic [31:0] cmp;     // compressed form; POOL ([14] in every layout) filled in when placed
+    logic        cmp_ok;  // OKAY status: compressible (Tables 5-36 / 5-39)
+    logic        is_rd;
     logic [2:0]  nbeats;  // read data beats (0 for write responses)
+    logic [1:0]  vc;
   } txq_rsp_t;
 
   typedef struct packed {
@@ -66,362 +96,713 @@ module tl_tx
     logic [1:0] chunk0;
   } seg_t;
 
-  // ------------------------------------------------------------------ UPLI -> TL field conversion
-  // (each function reads only the UPLI fields the TL field carries)
+  typedef struct packed {
+    logic [255:0] hf;
+    logic         m;
+  } dhf_t;
+
+  // ------------------------------------------------------------------ UPLI -> queue entries
   /* verilator lint_off UNUSEDSIGNAL */
   function automatic txq_req_t mk_req(upli_req_t r);
-    txq_req_t  q;
-    req_data_e kind;
-    kind       = req_cmd_data_kind(r.cmd);
-    q          = '0;
-    q.f.ftype    = FTYPE_UNC_REQ;
-    q.f.cmd      = r.cmd;
-    q.f.vchan    = r.vc;
-    q.f.asi      = r.asi;
-    q.f.tag      = r.tag;
-    q.f.pool     = 1'b1;
-    q.f.attr     = r.attr;
-    q.f.len      = r.len;
-    q.f.metadata = r.meta_data;
-    q.f.addr     = r.addr[56:2];
-    q.f.srcaccid = r.src_phys_acc_id;
-    q.f.dstaccid = r.dst_phys_acc_id;
-    q.f.numbeats = r.num_beats;
-    q.nbeats     = (kind == REQ_DATA_WRITE || kind == REQ_DATA_ATOMIC) ? {1'b0, r.num_beats} + 3'd1 : 3'd0;
-    q.be         = req_cmd_has_be(r.cmd);
-    q.chunk0     = r.addr[7:6];
+    txq_req_t   q;
+    req_data_e  kind;
+    logic [3:0] c;
+    logic       is_rd;
+    kind  = req_cmd_data_kind(r.cmd);
+    c     = req_cmd_to_cmp(r.cmd);
+    is_rd = (kind == REQ_DATA_NONE);
+    q              = '0;
+    q.unc.ftype    = FTYPE_UNC_REQ;
+    q.unc.cmd      = r.cmd;
+    q.unc.vchan    = r.vc;
+    q.unc.asi      = r.asi;
+    q.unc.tag      = r.tag;
+    q.unc.attr     = r.attr;
+    q.unc.len      = r.len;
+    q.unc.metadata = r.meta_data;
+    q.unc.addr     = r.addr[56:2];
+    q.unc.srcaccid = r.src_phys_acc_id;
+    q.unc.dstaccid = r.dst_phys_acc_id;
+    q.unc.numbeats = r.num_beats;
+    q.cmp.ftype    = FTYPE_CMP_REQ;
+    q.cmp.cmd      = c[2:0];
+    q.cmp.vchan    = r.vc;
+    q.cmp.asi      = r.asi;
+    q.cmp.tag      = r.tag;
+    q.cmp.len      = r.len[5:4];
+    q.cmp.metadata = r.meta_data[2:0];
+    q.cmp.addr     = r.addr[19:6];
+    q.cmp.srcaccid = r.src_phys_acc_id;
+    q.cmp.dstaccid = r.dst_phys_acc_id;
+    q.cmp_cmd      = c[3];
+    // Table 5-32: 64..256 bytes, 64-byte aligned within one 256-byte block, default
+    // ATTR, 3-bit metadata, writes carrying exactly the beats the length implies
+    q.cmp_ok       = c[3] && (r.len[3:0] == 4'hF) && (r.addr[5:0] == 6'd0)
+                     && ({1'b0, r.addr[7:6]} + {1'b0, r.len[5:4]} <= 3'd3)
+                     && (r.attr == (is_rd ? 8'hFF : 8'h00)) && (r.meta_data[7:3] == 5'd0)
+                     && (is_rd || r.num_beats == r.len[5:4]);
+    q.hi           = r.addr[56:20];
+    q.row          = r.dst_phys_acc_id[ROW_BITS-1:0];
+    q.nbeats       = (kind == REQ_DATA_WRITE || kind == REQ_DATA_ATOMIC) ? {1'b0, r.num_beats} + 3'd1 : 3'd0;
+    q.be           = req_cmd_has_be(r.cmd);
+    q.chunk0       = r.addr[7:6];
+    q.vc           = r.vc;
     return q;
+  endfunction
+
+  function automatic logic [31:0] cmp_rsp(logic is_rd, logic single, logic [1:0] rsptype, logic [1:0] vc,
+                                          logic [10:0] tag, logic [9:0] dst, logic [1:0] len,
+                                          logic [1:0] offset, logic last);
+    logic blk;
+    logic inc;
+    blk = (rsptype == RSP_TYPE_INFO_BLOCK);
+    inc = (rsptype == RSP_TYPE_INFO_COLLECTIVE);
+    if (is_rd && single) begin
+      if (blk) return tl_cmp_rsp_sb_blk_t'{ftype: FTYPE_CMP_RSP_SB_BLK, vchan: vc, tag: tag, pool: 1'b0,
+                                           dstaccid: dst, offset: offset, last: last, spare: 1'b0};
+      return tl_cmp_rsp_sb_t'{ftype: FTYPE_CMP_RSP_SB, vchan: vc, tag: tag, pool: 1'b0, dstaccid: dst,
+                              offset: offset, last: last, inc: inc};
+    end
+    if (blk) return tl_cmp_rsp_mb_blk_t'{ftype: FTYPE_CMP_RSP_MB_BLK, vchan: vc, tag: tag, pool: 1'b0,
+                                         dstaccid: dst, len: len, rd_wr: is_rd, spare: 1'b0};
+    return tl_cmp_rsp_mb_t'{ftype: FTYPE_CMP_RSP_MB, vchan: vc, tag: tag, pool: 1'b0, dstaccid: dst,
+                            len: len, rd_wr: is_rd, inc: inc};
   endfunction
 
   function automatic txq_rsp_t mk_rdrsp(upli_rdrsp_t b);
     txq_rsp_t q;
-    q            = '0;
-    q.f.ftype    = FTYPE_UNC_RSP;
-    q.f.vchan    = b.vc;
-    q.f.tag      = b.tag;
-    q.f.pool     = 1'b1;
-    q.f.len      = b.num_beats;
-    q.f.offset   = (b.num_beats == 2'd0) ? b.offset : 2'd0;   // single-beat mode keeps its offset
-    q.f.status   = b.status;
-    q.f.rd_wr    = 1'b1;
-    q.f.last     = (b.num_beats == 2'd0) ? b.last : 1'b1;
-    q.f.srcaccid = b.src_phys_acc_id;
-    q.f.dstaccid = b.dst_phys_acc_id;
-    q.f.rsptype  = b.rsp_type;
-    q.nbeats     = {1'b0, b.num_beats} + 3'd1;
+    logic     single;
+    single = (b.num_beats == 2'd0) && (b.offset != 2'd0 || !b.last);
+    q              = '0;
+    q.unc.ftype    = FTYPE_UNC_RSP;
+    q.unc.vchan    = b.vc;
+    q.unc.tag      = b.tag;
+    q.unc.len      = b.num_beats;
+    q.unc.offset   = single ? b.offset : 2'd0;
+    q.unc.status   = b.status;
+    q.unc.rd_wr    = 1'b1;
+    q.unc.last     = single ? b.last : 1'b1;
+    q.unc.srcaccid = b.src_phys_acc_id;
+    q.unc.dstaccid = b.dst_phys_acc_id;
+    q.unc.rsptype  = b.rsp_type;
+    q.cmp    = cmp_rsp(1'b1, single, b.rsp_type, b.vc, b.tag, b.dst_phys_acc_id, b.num_beats, b.offset, b.last);
+    q.cmp_ok = (b.status == 4'd0);
+    q.is_rd  = 1'b1;
+    q.nbeats = {1'b0, b.num_beats} + 3'd1;
+    q.vc     = b.vc;
     return q;
   endfunction
 
   function automatic txq_rsp_t mk_wrrsp(upli_wrrsp_t w);
     txq_rsp_t q;
-    q            = '0;
-    q.f.ftype    = FTYPE_UNC_RSP;
-    q.f.vchan    = w.vc;
-    q.f.tag      = w.tag;
-    q.f.pool     = 1'b1;
-    q.f.status   = w.status;
-    q.f.srcaccid = w.src_phys_acc_id;
-    q.f.dstaccid = w.dst_phys_acc_id;
-    q.f.rsptype  = w.rsp_type;
+    q              = '0;
+    q.unc.ftype    = FTYPE_UNC_RSP;
+    q.unc.vchan    = w.vc;
+    q.unc.tag      = w.tag;
+    q.unc.status   = w.status;
+    q.unc.srcaccid = w.src_phys_acc_id;
+    q.unc.dstaccid = w.dst_phys_acc_id;
+    q.unc.rsptype  = w.rsp_type;
+    q.cmp    = cmp_rsp(1'b0, 1'b0, w.rsp_type, w.vc, w.tag, w.dst_phys_acc_id, 2'd0, 2'd0, 1'b0);
+    q.cmp_ok = (w.status == 4'd0);
+    q.vc     = w.vc;
     return q;
   endfunction
-
   /* verilator lint_on UNUSEDSIGNAL */
 
-  // UPLI fields the TL does not carry in M4 (PortID: one port; AuthTag: no auth; Pool: UPLI-local)
+  // UPLI fields the TL does not carry (one port, no auth, UPLI pool is UPLI-local)
   logic unused;
   assign unused = ^{req.port_id, req.auth_tag, req.pool, orig.port_id, orig.offset, orig.last, orig.vc,
                     orig.pool, rdrsp.port_id, rdrsp.auth_tag, rdrsp.pool, wrrsp.port_id, wrrsp.auth_tag,
                     wrrsp.pool};
 
   // ------------------------------------------------------------------ input queues
-  txq_req_t  reqf_out;
-  txq_req_t  reqf_out1;
-  logic      reqf_v;
-  logic      reqf_v1;
-  logic [1:0] reqf_pop;
+  localparam int RQ_CW = $clog2(REQ_DEPTH + 1);
+  localparam int SQ_CW = $clog2(RSP_DEPTH + 1);
+
+  txq_req_t [3:0]   reqw;
+  logic [RQ_CW-1:0] req_cnt;
+  logic [RQ_CW-1:0] req_space;
+  logic [2:0]       req_pop;
+  txq_rsp_t [7:0]   rspw;
+  logic [SQ_CW-1:0] rsp_cnt;
+  logic [SQ_CW-1:0] rsp_space;
+  logic [3:0]       rsp_pop;
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  ualink_mfifo #(.W($bits(txq_req_t)), .DEPTH(REQ_DEPTH), .NIN(1), .NOUT(4)) u_reqq (
+      .clk, .rst_n, .in_valid(req_valid && req_ready), .in_data(mk_req(req)), .space(req_space),
+      .overflow(), .out_data(reqw), .count(req_cnt), .pop(req_pop)
+  );
+  assign req_ready = (req_space != '0);
+
   txq_beat_t origf_out;
   txq_beat_t origf_out1;
   logic      origf_v;
   logic      origf_v1;
-  logic [1:0] origf_pop;
-  txq_rsp_t  rdhf_out;
-  txq_rsp_t  rdhf_out1;
-  logic      rdhf_v;
-  logic      rdhf_v1;
-  logic      rdhf_in_ready;
-  logic [1:0] rdhf_pop;
-  txq_beat_t rddf_out;
-  txq_beat_t rddf_out1;
-  logic      rddf_v;
-  logic      rddf_v1;
-  logic      rddf_in_ready;
-  logic [1:0] rddf_pop;
-  txq_rsp_t  wrf_out;
-  txq_rsp_t  wrf_out1;
-  logic      wrf_v;
-  logic      wrf_v1;
-  logic [1:0] wrf_pop;
-
-  /* verilator lint_off PINCONNECTEMPTY */
-  ualink_fifo #(.W($bits(txq_req_t)), .DEPTH(REQ_DEPTH)) u_reqf (
-      .clk, .rst_n, .in_valid(req_valid), .in_ready(req_ready), .in_data(mk_req(req)),
-      .out_valid(reqf_v), .out_data(reqf_out), .out_valid1(reqf_v1), .out_data1(reqf_out1),
-      .pop(reqf_pop), .count()
-  );
+  logic [1:0] orig_pop;
   ualink_fifo #(.W($bits(txq_beat_t)), .DEPTH(ORIG_DEPTH)) u_origf (
       .clk, .rst_n, .in_valid(orig_valid), .in_ready(orig_ready), .in_data({orig.data, orig.byte_en, orig.error}),
       .out_valid(origf_v), .out_data(origf_out), .out_valid1(origf_v1), .out_data1(origf_out1),
-      .pop(origf_pop), .count()
+      .pop(orig_pop), .count()
   );
 
-  // read responses: every beat goes to the data queue; the first beat of a response also
-  // goes to the header queue (multi-beat: offset 0 of NumBeats+1; single-beat: every beat)
+  // Responses: the first beat of each read response and each write response share one
+  // queue in arrival order (a read and a write arriving together: read first).
   logic [1:0] rd_rem_q;
   logic       rd_is_hdr;
   logic       rd_take;
+  logic       wr_take;
+  logic       rddf_in_ready;
   assign rd_is_hdr   = (rd_rem_q == 2'd0);
-  assign rdrsp_ready = rddf_in_ready && (!rd_is_hdr || rdhf_in_ready);
+  assign rdrsp_ready = rddf_in_ready && (!rd_is_hdr || rsp_space >= SQ_CW'(2));
+  assign wrrsp_ready = (rsp_space >= SQ_CW'(2));
   assign rd_take     = rdrsp_valid && rdrsp_ready;
+  assign wr_take     = wrrsp_valid && wrrsp_ready;
   always_ff @(posedge clk) begin
     if (!rst_n) rd_rem_q <= '0;
     else if (rd_take) rd_rem_q <= rd_is_hdr ? rdrsp.num_beats : rd_rem_q - 2'd1;
   end
 
-  ualink_fifo #(.W($bits(txq_rsp_t)), .DEPTH(RSP_DEPTH)) u_rdhf (
-      .clk, .rst_n, .in_valid(rd_take && rd_is_hdr), .in_ready(rdhf_in_ready), .in_data(mk_rdrsp(rdrsp)),
-      .out_valid(rdhf_v), .out_data(rdhf_out), .out_valid1(rdhf_v1), .out_data1(rdhf_out1),
-      .pop(rdhf_pop), .count()
+  ualink_mfifo #(.W($bits(txq_rsp_t)), .DEPTH(RSP_DEPTH), .NIN(2), .NOUT(8)) u_rspq (
+      .clk, .rst_n, .in_valid({wr_take, rd_take && rd_is_hdr}), .in_data({mk_wrrsp(wrrsp), mk_rdrsp(rdrsp)}),
+      .space(rsp_space), .overflow(), .out_data(rspw), .count(rsp_cnt), .pop(rsp_pop)
   );
+
+  txq_beat_t rddf_out;
+  txq_beat_t rddf_out1;
+  logic      rddf_v;
+  logic      rddf_v1;
+  logic [1:0] rdd_pop;
   ualink_fifo #(.W($bits(txq_beat_t)), .DEPTH(RD_DEPTH)) u_rddf (
       .clk, .rst_n, .in_valid(rd_take), .in_ready(rddf_in_ready), .in_data({rdrsp.data, 64'b0, rdrsp.data_error}),
       .out_valid(rddf_v), .out_data(rddf_out), .out_valid1(rddf_v1), .out_data1(rddf_out1),
-      .pop(rddf_pop), .count()
-  );
-  ualink_fifo #(.W($bits(txq_rsp_t)), .DEPTH(WR_DEPTH)) u_wrf (
-      .clk, .rst_n, .in_valid(wrrsp_valid), .in_ready(wrrsp_ready), .in_data(mk_wrrsp(wrrsp)),
-      .out_valid(wrf_v), .out_data(wrf_out), .out_valid1(wrf_v1), .out_data1(wrf_out1),
-      .pop(wrf_pop), .count()
+      .pop(rdd_pop), .count()
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
-  // look-ahead ports used only by the response picker
-  logic unused_peek;
-  assign unused_peek = ^{reqf_out1, reqf_v1, origf_out1, origf_v1, rddf_out1, rddf_v1, rddf_out.byte_en};
-
   // ------------------------------------------------------------------ state
-  logic                     slot_hi_q;   // 0: building the lower HF, 1: the upper HF
-  logic [255:0]             lo_q;
-  logic                     m0_q;
-  logic [7:0]               pend_q;      // data HFs still to send
-  seg_t [SEGQ-1:0]          seg_q;
-  logic [3:0]               seg_cnt_q;
-  logic [2:0]               bidx_q;      // beat index within the head segment
-  logic                     half_q;      // 1: upper half of the current beat is latched
-  logic [255:0]             hi_q;
-  logic                     hi_err_q;
-  logic [255:0]             be_acc_q;
-  logic                     ptr_q;       // response round-robin: 0 prefer read, 1 prefer write
-  logic [3:0]               req_out_q;   // 5.7 source rate limits: outstanding items
-  logic [3:0]               rsp_out_q;
-  logic                     fv_q;
+  typedef logic [CR_CLASSES-1:0][CR_KEYS-1:0][CNT_W-1:0] cr_arr_t;
+  cr_arr_t                    cr_q;     // credits granted by the peer
+  cr_arr_t                    ret_q;    // credits still to return
+  logic                       init_q;   // Init-Credit-Done still to send
+  logic [ROWS-1:0][3:0][36:0] tag_q;    // Tx address cache
+  logic [ROWS-1:0][3:0]       val_q;
+  logic [ROWS-1:0][1:0]       ptr_q;    // round-robin victim per row
+  logic [3:0]                 req_out_q;  // 5.7 rate limits: outstanding items
+  logic [3:0]                 rsp_out_q;
+  logic [7:0]                 pend_q;   // data HFs decided but not yet sent
+  logic                       hold_q;   // control HF latched, waiting for its first data HF
+  logic [255:0]               lo_q;
+  logic                       fv_q;
 
-  // ------------------------------------------------------------------ next data HF
-  seg_t       seg;
-  txq_beat_t  src_head;
-  logic       src_v;
-  logic       in_beats;
-  logic       dv;
-  logic [255:0] dhf;
-  logic       dm;
-  logic [1:0] chunk;
+  // flit sequencing decisions (driven below)
+  logic out_free;
+  logic ctrl_slot;
+  logic emit_hold;
+  logic emit_data;
+  logic can_decide;
+  logic decide_msg;
+  logic decide_ctrl;
+  logic swap;
+  logic fast_first;
 
-  assign seg      = seg_q[0];
-  assign src_head = seg.is_req ? origf_out : rddf_out;
-  assign src_v    = seg.is_req ? origf_v : rddf_v;
-  assign in_beats = (bidx_q < seg.nbeats);
-  assign chunk    = seg.chunk0 + bidx_q[1:0];
-
-  always_comb begin
-    dv  = 1'b0;
-    dhf = '0;
-    dm  = 1'b0;
-    if (seg_cnt_q != '0) begin
-      if (half_q) begin
-        dv  = 1'b1;
-        dhf = hi_err_q ? POISON_HF : hi_q;
-        dm  = hi_err_q;
-      end else if (in_beats) begin
-        dv  = src_v;
-        dhf = src_head.err ? POISON_HF : src_head.data[255:0];
-        dm  = src_head.err;
-      end else begin
-        dv  = 1'b1;  // byte-enable HF
-        dhf = be_acc_q;
-      end
-    end
-  end
-
-  // ------------------------------------------------------------------ control HF builder
   logic [3:0] cur_req;
   logic [3:0] cur_rsp;
   logic [3:0] allow_req;
   logic [3:0] allow_rsp;
-  logic       s0;
-  logic       s1;
-  logic       p0;
-  logic       p1;
-  logic       rd_av1;
-  logic       wr_av1;
-  logic       rq;
-  txq_rsp_t   rsp0;
-  txq_rsp_t   rsp1;
-  logic [255:0] ctrl_hf;
-  seg_t [2:0] new_seg;
-  logic [1:0] new_n;
-  logic [7:0] new_hfs;
-
   assign cur_req   = (req_out_q == '0) ? '0 : req_out_q - 4'd1;
   assign cur_rsp   = (rsp_out_q == '0) ? '0 : rsp_out_q - 4'd1;
   assign allow_req = 4'd4 - cur_req;
   assign allow_rsp = 4'd8 - cur_rsp;
 
+  // ------------------------------------------------------------------ control HF builder
+  logic [255:0]              ctrl;
+  logic                      ctrl_any;   // any field placed (items or FC)
+  logic [2:0]                c_nreq;
+  logic [3:0]                c_nrsp;
+  logic [7:0]                c_hfs;      // data HFs implied
+  logic [7:0]                seg_v;      // data segment, indexed by start sector
+  seg_t [7:0]                seg_d;
+  cr_arr_t                   cr_use;
+  cr_arr_t                   ret_use;
+  logic [3:0]                ld_v;
+  logic [3:0][ROW_BITS-1:0]  ld_row;
+  logic [3:0][1:0]           ld_way;
+  logic [3:0][36:0]          ld_hi;
+  logic                      msg_due;
+
   always_comb begin
-    // 0 = read queue, 1 = write queue: take the preferred queue if it has an entry
-    s0     = ptr_q ? wrf_v : !rdhf_v;
-    p0     = (allow_rsp >= 4'd1) && (s0 ? wrf_v : rdhf_v);
-    rd_av1 = (p0 && !s0) ? rdhf_v1 : rdhf_v;
-    wr_av1 = (p0 && s0) ? wrf_v1 : wrf_v;
-    s1     = s0 ? (rd_av1 ? 1'b0 : 1'b1) : (wr_av1 ? 1'b1 : 1'b0);   // prefer the other queue
-    p1     = p0 && (allow_rsp >= 4'd2) && (s1 ? wr_av1 : rd_av1);
-    rsp0   = s0 ? wrf_out : rdhf_out;
-    rsp1   = s1 ? ((p0 && s0) ? wrf_out1 : wrf_out) : ((p0 && !s0) ? rdhf_out1 : rdhf_out);
-    rq     = reqf_v && (allow_req >= 4'd1);
+    logic [7:0]   used;
+    logic         stop;
+    int           n_unc_req;
+    int           n_cmp_req;
+    int           n_unc_rsp;
+    int           n_cmp_rsp;
+    int           min_start;
+    int           rd_min;
+    int           reserve;
+    int           start;
+    int           n;
+    int           k;
+    int           nf;
+    int           nz;
+    int           idx;
+    logic [4:0]   take;
+    logic         hitv;
+    logic [1:0]   hitw;
+    logic [1:0]   vict;
+    logic [36:0]  tg;
+    logic         vv;
+    logic         iscmp;
+    logic         cload;
+    logic         pool;
+    cr_arr_t      cr;
+    tl_unc_req_t  ur;
+    tl_cmp_req_t  cq;
+    tl_unc_rsp_t  us;
+    logic [31:0]  cs;
+    tl_fc_nop_t   fc;
+    logic [7:0]   enc;
 
-    ctrl_hf          = '0;
-    ctrl_hf[63:0]    = p0 ? rsp0.f : '0;
-    ctrl_hf[127:64]  = p1 ? rsp1.f : '0;
-    ctrl_hf[255:128] = rq ? reqf_out.f : '0;
+    ctrl      = '0;
+    used      = '0;
+    c_nreq    = '0;
+    c_nrsp    = '0;
+    c_hfs     = '0;
+    seg_v     = '0;
+    seg_d     = '0;
+    cr        = cr_q;
+    ret_use   = '0;
+    ld_v      = '0;
+    ld_row    = '0;
+    ld_way    = '0;
+    ld_hi     = '0;
+    n_unc_req = 0;
+    n_cmp_req = 0;
+    n_unc_rsp = 0;
+    n_cmp_rsp = 0;
+    min_start = 0;
+    rd_min    = 0;
 
-    new_seg = '0;
-    new_n   = '0;
-    new_hfs = '0;
-    if (p0 && !s0) begin
-      new_seg[new_n] = '{is_req: 1'b0, nbeats: rsp0.nbeats, be: 1'b0, chunk0: 2'd0};
-      new_n          = new_n + 2'd1;
-      new_hfs        = new_hfs + {4'b0, rsp0.nbeats, 1'b0};
+    // ---- requests: in order, ascending sectors, stop at the first that cannot go
+    reserve = (int'(rsp_cnt) >= RSP_BACKLOG) ? 3 : 2;     // sectors kept for waiting responses
+    if (int'(rsp_cnt) < reserve) reserve = int'(rsp_cnt);
+    if (int'(allow_rsp) < reserve) reserve = int'(allow_rsp);
+    stop = 1'b0;
+    for (int i = 0; i < 4; i++) begin
+      if (!stop && i < int'(req_cnt) && i < int'(allow_req)) begin
+        // Tx cache lookup; loads by earlier requests of this control HF are visible
+        hitv = 1'b0;
+        hitw = '0;
+        vict = ptr_q[reqw[i].row];
+        for (int w = 0; w < 4; w++) begin
+          tg = tag_q[reqw[i].row][w];
+          vv = val_q[reqw[i].row][w];
+          for (int j = 0; j < i; j++) begin
+            if (ld_v[j] && ld_row[j] == reqw[i].row && ld_way[j] == 2'(w)) begin
+              tg = ld_hi[j];
+              vv = 1'b1;
+            end
+          end
+          if (vv && tg == reqw[i].hi && !hitv) begin
+            hitv = 1'b1;
+            hitw = 2'(w);
+          end
+        end
+        for (int j = 0; j < i; j++) begin
+          if (ld_v[j] && ld_row[j] == reqw[i].row) vict = vict + 2'd1;
+        end
+        iscmp = reqw[i].cmp_ok && hitv;
+        cload = !iscmp && reqw[i].cmp_cmd;
+        n     = iscmp ? 2 : 4;
+        // credits: the request's VC first, then pool
+        k    = 1 + int'(reqw[i].vc);
+        pool = !(cr[CR_REQ_CMD][k] >= 1 && cr[CR_REQ_DATA][k] >= CNT_W'(reqw[i].nbeats));
+        if (pool) k = 0;
+        start = (n == 4) ? ((min_start == 0) ? 0 : (min_start <= 4) ? 4 : -1)
+                         : ((min_start <= 6) ? min_start : -1);
+        if ((n == 4 && n_unc_req >= 2) || (n == 2 && n_cmp_req >= 4)) stop = 1'b1;
+        else if (8 - $countones(used) - n < reserve) stop = 1'b1;
+        else if (!(cr[CR_REQ_CMD][k] >= 1 && cr[CR_REQ_DATA][k] >= CNT_W'(reqw[i].nbeats))) stop = 1'b1;
+        else if (start < 0) stop = 1'b1;
+        else begin
+          if (iscmp) begin
+            cq      = reqw[i].cmp;
+            cq.pool = pool;
+            cq.cway = hitw;
+            ctrl[32*start +: 64] = cq;
+            n_cmp_req++;
+          end else begin
+            ur       = reqw[i].unc;
+            ur.pool  = pool;
+            ur.cload = cload;
+            ur.cway  = cload ? vict : 2'd0;
+            ctrl[32*start +: 128] = ur;
+            n_unc_req++;
+          end
+          for (int q = 0; q < 8; q++) if (q >= start && q < start + n) used[q] = 1'b1;
+          cr[CR_REQ_CMD][k]  = cr[CR_REQ_CMD][k] - CNT_W'(1);
+          cr[CR_REQ_DATA][k] = cr[CR_REQ_DATA][k] - CNT_W'(reqw[i].nbeats);
+          if (cload) begin
+            ld_v[i]   = 1'b1;
+            ld_row[i] = reqw[i].row;
+            ld_way[i] = vict;
+            ld_hi[i]  = reqw[i].hi;
+          end
+          if (reqw[i].nbeats != '0) begin
+            seg_v[start] = 1'b1;
+            seg_d[start] = '{is_req: 1'b1, nbeats: reqw[i].nbeats, be: reqw[i].be, chunk0: reqw[i].chunk0};
+            c_hfs = c_hfs + {4'b0, reqw[i].nbeats, 1'b0} + {7'b0, reqw[i].be};
+          end
+          c_nreq    = c_nreq + 3'd1;
+          min_start = start + n;
+        end
+      end
     end
-    if (p1 && !s1) begin
-      new_seg[new_n] = '{is_req: 1'b0, nbeats: rsp1.nbeats, be: 1'b0, chunk0: 2'd0};
-      new_n          = new_n + 2'd1;
-      new_hfs        = new_hfs + {4'b0, rsp1.nbeats, 1'b0};
+
+    // ---- responses: arrival order, first free legal position, stop at the first misfit
+    stop = 1'b0;
+    for (int i = 0; i < 8; i++) begin
+      if (!stop && i < int'(rsp_cnt) && i < int'(allow_rsp)) begin
+        n    = rspw[i].cmp_ok ? 1 : 2;
+        k    = 1 + int'(rspw[i].vc);
+        pool = !(cr[CR_RSP_CMD][k] >= 1 && cr[CR_RSP_DATA][k] >= CNT_W'(rspw[i].nbeats));
+        if (pool) k = 0;
+        // read responses stay in ascending sectors: their data leaves rddf in arrival order
+        start = -1;
+        for (int q = 7; q >= 0; q--) begin
+          if (!rspw[i].is_rd || q >= rd_min) begin
+            if (n == 1 && !used[q]) start = q;
+            if (n == 2 && (q % 2) == 0 && !used[q] && !used[q+1]) start = q;
+          end
+        end
+        if (!(cr[CR_RSP_CMD][k] >= 1 && cr[CR_RSP_DATA][k] >= CNT_W'(rspw[i].nbeats))) stop = 1'b1;
+        else if ((n == 1 && n_cmp_rsp >= 8) || (n == 2 && n_unc_rsp >= 4)) stop = 1'b1;
+        else if (start < 0) stop = 1'b1;
+        else begin
+          if (n == 1) begin
+            cs     = rspw[i].cmp;
+            cs[14] = pool;
+            ctrl[32*start +: 32] = cs;
+            used[start] = 1'b1;
+            n_cmp_rsp++;
+          end else begin
+            us      = rspw[i].unc;
+            us.pool = pool;
+            ctrl[32*start +: 64] = us;
+            used[start]   = 1'b1;
+            used[start+1] = 1'b1;
+            n_unc_rsp++;
+          end
+          cr[CR_RSP_CMD][k]  = cr[CR_RSP_CMD][k] - CNT_W'(1);
+          cr[CR_RSP_DATA][k] = cr[CR_RSP_DATA][k] - CNT_W'(rspw[i].nbeats);
+          if (rspw[i].is_rd) begin
+            rd_min       = start + 1;
+            seg_v[start] = 1'b1;
+            seg_d[start] = '{is_req: 1'b0, nbeats: rspw[i].nbeats, be: 1'b0, chunk0: 2'd0};
+            c_hfs = c_hfs + {4'b0, rspw[i].nbeats, 1'b0};
+          end
+          c_nrsp = c_nrsp + 4'd1;
+        end
+      end
     end
-    if (rq && reqf_out.nbeats != '0) begin
-      new_seg[new_n] = '{is_req: 1'b1, nbeats: reqf_out.nbeats, be: reqf_out.be, chunk0: reqf_out.chunk0};
-      new_n          = new_n + 2'd1;
-      new_hfs        = new_hfs + {4'b0, reqf_out.nbeats, 1'b0} + {7'b0, reqf_out.be};
+
+    // ---- FC fields in the free sectors: field f carries each class's f-th non-zero key
+    nf = 0;
+    for (int c = 0; c < CR_CLASSES; c++) begin
+      nz = 0;
+      for (int kk = 0; kk < CR_KEYS; kk++) if (ret_q[c][kk] != '0) nz++;
+      if (nz > nf) nf = nz;
+    end
+    if (nf > 8 - $countones(used)) nf = 8 - $countones(used);
+    idx = 0;
+    for (int s = 0; s < 8; s++) begin
+      if (!used[s] && idx < nf) begin
+        fc       = '0;
+        fc.ftype = FTYPE_FC_NOP;
+        for (int c = 0; c < CR_CLASSES; c++) begin
+          nz = 0;
+          for (int kk = 0; kk < CR_KEYS; kk++) begin
+            if (ret_q[c][kk] != '0) begin
+              if (nz == idx) begin
+                take = (c < 2) ? ((ret_q[c][kk] > CNT_W'(7)) ? 5'd7 : 5'(ret_q[c][kk]))
+                               : ((ret_q[c][kk] > CNT_W'(31)) ? 5'd31 : 5'(ret_q[c][kk]));
+                ret_use[c][kk] = CNT_W'(take);
+                // Table 5-40: t = 0 pool, 1 VC
+                enc = (c < 2) ? {2'b0, kk != 0, 2'(kk == 0 ? 0 : kk - 1), 3'(take)}
+                              : {kk != 0, 2'(kk == 0 ? 0 : kk - 1), 5'(take)};
+                case (c)
+                  0:       fc.req_cmd  = enc[5:0];
+                  1:       fc.rsp_cmd  = enc[5:0];
+                  2:       fc.req_data = enc;
+                  default: fc.rsp_data = enc;
+                endcase
+              end
+              nz++;
+            end
+          end
+        end
+        ctrl[32*s +: 32] = fc;
+        used[s] = 1'b1;
+        idx++;
+      end
+    end
+
+    for (int c = 0; c < CR_CLASSES; c++)
+      for (int kk = 0; kk < CR_KEYS; kk++) cr_use[c][kk] = cr_q[c][kk] - cr[c][kk];
+
+    ctrl_any = (used != '0);
+    msg_due  = SEND_INIT && init_q && (ret_q == '0);
+  end
+
+  // ------------------------------------------------------------------ data HFs, prepared ahead
+  localparam int DQ_CW = $clog2(8 + 1);
+  seg_t           seg;
+  logic [4:0]     seg_cnt;
+  logic           seg_pop;
+  dhf_t [1:0]     dq_out;
+  logic [DQ_CW-1:0] dq_cnt;
+  logic [DQ_CW-1:0] dq_space;
+  logic [3:0]     dq_push;
+  dhf_t [3:0]     dq_in;
+  logic [1:0]     dq_pop;
+  logic [3:0]     cv_v;       // HFs the converter makes this cycle (lane 0 first)
+  dhf_t [1:0]     dv;         // next two data HFs: queued ones, then the converter's (bypass)
+  logic [DQ_CW:0] avail;      // data HFs available to a flit this cycle
+  logic [1:0]     take;       // data HFs the flit built this cycle uses
+
+  /* verilator lint_off PINCONNECTEMPTY */
+  ualink_mfifo #(.W($bits(seg_t)), .DEPTH(16), .NIN(8), .NOUT(1)) u_segq (
+      .clk, .rst_n, .in_valid(seg_v & {8{decide_ctrl}}), .in_data(seg_d), .space(), .overflow(),
+      .out_data(seg), .count(seg_cnt), .pop(seg_pop)
+  );
+  ualink_mfifo #(.W($bits(dhf_t)), .DEPTH(8), .NIN(4), .NOUT(2)) u_dq (
+      .clk, .rst_n, .in_valid(dq_push), .in_data(dq_in), .space(dq_space), .overflow(),
+      .out_data(dq_out), .count(dq_cnt), .pop(dq_pop)
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
+
+  logic [2:0]   bidx_q;      // beat index within the head segment
+  logic         half_q;      // the lower half of the head beat already left (fast first HF)
+  logic [255:0] be_acc_q;    // byte-enable HF being assembled
+  txq_beat_t    src;
+  /* verilator lint_off UNUSEDSIGNAL */  // byte_en: two-beat conversion skips byte-enable segments
+  txq_beat_t    src1;        // the beat after src (FIFO look-ahead)
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic         src_v;
+  logic         src_v1;
+  logic         in_beats;
+  logic         conv_beat;   // convert the head beat ...
+  logic         conv_two;    // ... and the next beat of the same segment
+  logic         conv_be;
+  logic [1:0]   chunk;
+  logic [2:0]   bnext;
+
+  // One or two beats per cycle (two only within a segment without byte enables), so the
+  // HF queue builds slack while a control HF is sent and line rate survives half-beat
+  // realignments.
+  assign src       = seg.is_req ? origf_out : rddf_out;
+  assign src1      = seg.is_req ? origf_out1 : rddf_out1;
+  assign src_v     = seg.is_req ? origf_v : rddf_v;
+  assign src_v1    = seg.is_req ? origf_v1 : rddf_v1;
+  assign in_beats  = (bidx_q < seg.nbeats);
+  assign conv_beat = (seg_cnt != '0) && in_beats && src_v && dq_space >= DQ_CW'(2);
+  assign conv_two  = conv_beat && !seg.be && (bidx_q + 3'd1 < seg.nbeats) && src_v1 && dq_space >= DQ_CW'(4);
+  assign conv_be   = (seg_cnt != '0) && !in_beats && dq_space >= DQ_CW'(1);
+  assign chunk     = seg.chunk0 + bidx_q[1:0];
+  assign bnext     = bidx_q + (conv_two ? 3'd2 : 3'd1);
+  assign seg_pop   = (conv_beat && bnext == seg.nbeats && !seg.be) || conv_be;
+  assign orig_pop  = (conv_beat && seg.is_req) ? (conv_two ? 2'd2 : 2'd1) : 2'd0;
+  assign rdd_pop   = (conv_beat && !seg.is_req) ? (conv_two ? 2'd2 : 2'd1) : 2'd0;
+
+  always_comb begin
+    dhf_t lo0;
+    dhf_t hi0;
+    dhf_t lo1;
+    dhf_t hi1;
+    lo0   = '{hf: src.err ? POISON_HF : src.data[255:0], m: src.err};
+    hi0   = '{hf: src.err ? POISON_HF : src.data[511:256], m: src.err};
+    lo1   = '{hf: src1.err ? POISON_HF : src1.data[255:0], m: src1.err};
+    hi1   = '{hf: src1.err ? POISON_HF : src1.data[511:256], m: src1.err};
+    dq_in = '0;
+    cv_v  = '0;
+    if (conv_be) begin
+      dq_in[0] = '{hf: be_acc_q, m: 1'b0};
+      cv_v     = 4'b0001;
+    end else if (conv_beat) begin
+      if (half_q) begin
+        dq_in = {dhf_t'('0), hi1, lo1, hi0};
+        cv_v  = conv_two ? 4'b0111 : 4'b0001;
+      end else begin
+        dq_in = {hi1, lo1, hi0, lo0};
+        cv_v  = conv_two ? 4'b1111 : 4'b0011;
+      end
     end
   end
 
-  // ------------------------------------------------------------------ sequencing
-  logic ctrl_slot;
-  logic do_ctrl;
-  logic do_lo_data;
-  logic out_free;
-  logic do_hi;
-  logic d_adv;
-  logic seg_done;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      bidx_q   <= '0;
+      be_acc_q <= '0;
+      half_q   <= 1'b0;
+    end else begin
+      if (conv_beat) half_q <= 1'b0;
+      if (fast_first) half_q <= 1'b1;
+      if (seg_pop) bidx_q <= '0;
+      else if (conv_beat) bidx_q <= bnext;
+      if (conv_beat && seg.is_req && seg.be) begin
+        for (int c = 0; c < 4; c++) begin
+          if (2'(c) == chunk) be_acc_q[64*c +: 64] <= src.byte_en;
+          else if (bidx_q == '0) be_acc_q[64*c +: 64] <= '0;
+        end
+      end
+    end
+  end
 
-  assign ctrl_slot  = !slot_hi_q && (pend_q <= 8'd1);
-  // a new flit is started (its lower HF decided) only while the DL asserts flit_ready,
-  // so the DL can hold the TL off without the TL committing queued items to a flit
-  assign do_ctrl    = flit_ready && ctrl_slot && (pend_q != '0 || p0 || rq);
-  assign do_lo_data = flit_ready && !slot_hi_q && !ctrl_slot && dv;
-  assign out_free   = !fv_q || flit_ready;
-  assign do_hi      = slot_hi_q && out_free && (pend_q == '0 || dv);
-  assign d_adv      = do_lo_data || (do_hi && pend_q != '0);
-  assign seg_done   = d_adv && (half_q ? (bidx_q + 3'd1 == seg.nbeats && !seg.be) : !in_beats);
+  // Bypass: a flit may use the converter's HFs in the cycle they are made; the HF queue
+  // keeps only what is left over.
+  assign avail = {1'b0, dq_cnt} + (DQ_CW + 1)'($countones(cv_v));
+  always_comb begin
+    dv[0] = (dq_cnt != '0) ? dq_out[0] : dq_in[0];
+    dv[1] = (dq_cnt >= DQ_CW'(2)) ? dq_out[1] : (dq_cnt == DQ_CW'(1)) ? dq_in[0] : dq_in[1];
+  end
+  always_comb begin
+    logic [1:0] from_q;
+    logic [1:0] from_cv;
+    from_q  = (dq_cnt >= DQ_CW'(take)) ? take : 2'(dq_cnt);
+    from_cv = take - from_q;
+    dq_pop  = from_q;
+    // converter lanes not used by the flit go to the queue
+    dq_push = cv_v & ~((from_cv == 2'd2) ? 4'b0011 : (from_cv == 2'd1) ? 4'b0001 : 4'b0000);
+  end
 
-  assign reqf_pop  = {1'b0, do_ctrl && rq};
-  assign rdhf_pop  = do_ctrl ? 2'({1'b0, p0 && !s0} + {1'b0, p1 && !s1}) : 2'd0;
-  assign wrf_pop   = do_ctrl ? 2'({1'b0, p0 && s0} + {1'b0, p1 && s1}) : 2'd0;
-  assign origf_pop = {1'b0, d_adv && !half_q && in_beats && seg.is_req};
-  assign rddf_pop  = {1'b0, d_adv && !half_q && in_beats && !seg.is_req};
+  // Fast first HF: a control HF decided with nothing pending takes its first data HF
+  // (the lower half of its first segment's first beat) straight from the source FIFO;
+  // the converter is idle then, and later sends only the upper half of that beat.
+  /* verilator lint_off UNUSEDSIGNAL */  // only the source / first-beat fields are used
+  seg_t      f_seg;
+  txq_beat_t f_src;
+  /* verilator lint_on UNUSEDSIGNAL */
+  logic      f_src_v;
+  always_comb begin
+    f_seg = '0;
+    for (int q = 7; q >= 0; q--) if (seg_v[q]) f_seg = seg_d[q];
+  end
+  assign f_src      = f_seg.is_req ? origf_out : rddf_out;
+  assign f_src_v    = f_seg.is_req ? origf_v : rddf_v;
+  assign fast_first = decide_ctrl && !swap && c_hfs != '0 && f_src_v;
+
+  // ------------------------------------------------------------------ flit sequencing
+  assign out_free    = !fv_q || flit_ready;
+  assign ctrl_slot   = !hold_q && pend_q <= 8'd1;
+  assign swap        = (pend_q == 8'd1);
+  assign emit_hold   = out_free && hold_q && avail >= (DQ_CW + 1)'(1);
+  assign emit_data   = out_free && !hold_q && pend_q >= 8'd2 && avail >= (DQ_CW + 1)'(2);
+  assign can_decide  = out_free && flit_ready && ctrl_slot && (!swap || avail >= (DQ_CW + 1)'(1));
+  assign decide_msg  = can_decide && msg_due;
+  assign decide_ctrl = can_decide && !msg_due && (ctrl_any || swap);
+
+  assign req_pop = decide_ctrl ? c_nreq : 3'd0;
+  assign rsp_pop = decide_ctrl ? c_nrsp : 4'd0;
+  assign take    = emit_data ? 2'd2 : (emit_hold || ((decide_msg || decide_ctrl) && swap)) ? 2'd1 : 2'd0;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      slot_hi_q <= 1'b0;
-      lo_q      <= '0;
-      m0_q      <= 1'b0;
-      pend_q    <= '0;
-      seg_cnt_q <= '0;
-      bidx_q    <= '0;
-      half_q    <= 1'b0;
-      hi_q      <= '0;
-      hi_err_q  <= 1'b0;
-      be_acc_q  <= '0;
-      ptr_q     <= 1'b0;
+      for (int c = 0; c < CR_CLASSES; c++) begin
+        for (int kk = 0; kk < CR_KEYS; kk++) begin
+          cr_q[c][kk]  <= '0;
+          ret_q[c][kk] <= '0;
+        end
+      end
+      ret_q[CR_REQ_CMD][0]  <= CNT_W'(INIT_REQ_CMD);
+      ret_q[CR_RSP_CMD][0]  <= CNT_W'(INIT_RSP_CMD);
+      ret_q[CR_REQ_DATA][0] <= CNT_W'(INIT_REQ_DATA);
+      ret_q[CR_RSP_DATA][0] <= CNT_W'(INIT_RSP_DATA);
+      init_q    <= SEND_INIT;
+      val_q     <= '0;
+      ptr_q     <= '0;
       req_out_q <= '0;
       rsp_out_q <= '0;
+      pend_q    <= '0;
+      hold_q    <= 1'b0;
+      lo_q      <= '0;
       fv_q      <= 1'b0;
       flit      <= '0;
       flit_m0   <= 1'b0;
       flit_m1   <= 1'b0;
     end else begin
+      // credits: granted by the peer / to be returned
+      for (int c = 0; c < CR_CLASSES; c++) begin
+        for (int kk = 0; kk < CR_KEYS; kk++) begin
+          cr_q[c][kk]  <= cr_q[c][kk] + CNT_W'(fc_add[c][kk]) - (decide_ctrl ? cr_use[c][kk] : '0);
+          ret_q[c][kk] <= ret_q[c][kk] + CNT_W'(cr_ret[c][kk]) - (decide_ctrl ? ret_use[c][kk] : '0);
+        end
+      end
+
       if (fv_q && flit_ready) fv_q <= 1'b0;
 
-      // lower HF: control slot or data
-      if (do_ctrl) begin
-        lo_q      <= ctrl_hf;
-        m0_q      <= 1'b0;
-        slot_hi_q <= 1'b1;
-        pend_q    <= pend_q + new_hfs;
-        for (int i = 0; i < 3; i++) begin
-          if (2'(i) < new_n) seg_q[seg_cnt_q + 4'(i)] <= new_seg[i];
-        end
-        seg_cnt_q <= seg_cnt_q + {2'b0, new_n};
-        ptr_q     <= p1 ? !s1 : p0 ? !s0 : ptr_q;
-        req_out_q <= cur_req + {3'b0, rq};
-        rsp_out_q <= cur_rsp + {3'b0, p0} + {3'b0, p1};
-      end else if (do_lo_data) begin
-        lo_q      <= dhf;
-        m0_q      <= dm;
-        slot_hi_q <= 1'b1;
+      if (emit_hold) begin
+        flit    <= {dv[0].hf, lo_q};
+        flit_m0 <= 1'b0;
+        flit_m1 <= dv[0].m;
+        fv_q    <= 1'b1;
+        hold_q  <= 1'b0;
+        pend_q  <= pend_q - 8'd1;
+      end
+
+      if (emit_data) begin
+        flit      <= {dv[1].hf, dv[0].hf};
+        flit_m0   <= dv[0].m;
+        flit_m1   <= dv[1].m;
+        fv_q      <= 1'b1;
+        pend_q    <= pend_q - 8'd2;
         req_out_q <= cur_req;
         rsp_out_q <= cur_rsp;
       end
 
-      // upper HF: data, or the MANDATORY NOP when the control HF implied no data
-      if (do_hi) begin
-        flit      <= {(pend_q != '0) ? dhf : 256'b0, lo_q};
-        flit_m0   <= m0_q;
-        flit_m1   <= (pend_q != '0) && dm;
+      if (decide_msg) begin
+        flit      <= {swap ? dv[0].hf : 256'b0, INIT_HF};
+        flit_m0   <= 1'b1;
+        flit_m1   <= swap && dv[0].m;
         fv_q      <= 1'b1;
-        slot_hi_q <= 1'b0;
+        pend_q    <= swap ? 8'd0 : pend_q;
+        init_q    <= 1'b0;
+        req_out_q <= cur_req;
+        rsp_out_q <= cur_rsp;
       end
 
-      // data HF bookkeeping
-      if (d_adv) begin
-        pend_q <= pend_q - 8'd1;
-        if (half_q) begin
-          half_q <= 1'b0;
-          bidx_q <= bidx_q + 3'd1;
-        end else if (in_beats) begin
-          half_q   <= 1'b1;
-          hi_q     <= src_head.data[511:256];
-          hi_err_q <= src_head.err;
-          if (seg.is_req && seg.be) begin
-            for (int k = 0; k < 4; k++) begin
-              if (2'(k) == chunk) be_acc_q[64*k +: 64] <= src_head.byte_en;
-              else if (bidx_q == '0) be_acc_q[64*k +: 64] <= '0;
-            end
+      if (decide_ctrl) begin
+        req_out_q <= cur_req + {1'b0, c_nreq};
+        rsp_out_q <= cur_rsp + c_nrsp;
+        for (int i = 0; i < 4; i++) begin
+          if (ld_v[i]) begin
+            tag_q[ld_row[i]][ld_way[i]] <= ld_hi[i];
+            val_q[ld_row[i]][ld_way[i]] <= 1'b1;
+            ptr_q[ld_row[i]]            <= ld_way[i] + 2'd1;
           end
         end
-        if (seg_done) begin
-          for (int i = 0; i < SEGQ - 1; i++) seg_q[i] <= seg_q[i+1];
-          seg_cnt_q <= seg_cnt_q - 4'd1;
-          bidx_q    <= '0;
-          half_q    <= 1'b0;
+        if (swap) begin
+          flit    <= {dv[0].hf, ctrl};
+          flit_m0 <= 1'b0;
+          flit_m1 <= dv[0].m;
+          fv_q    <= 1'b1;
+          pend_q  <= c_hfs;
+        end else if (fast_first) begin
+          flit    <= {f_src.err ? POISON_HF : f_src.data[255:0], ctrl};
+          flit_m0 <= 1'b0;
+          flit_m1 <= f_src.err;
+          fv_q    <= 1'b1;
+          pend_q  <= c_hfs - 8'd1;
+        end else if (c_hfs != '0) begin
+          lo_q   <= ctrl;           // the upper HF is the first data HF of this control HF
+          hold_q <= 1'b1;
+          pend_q <= c_hfs;
+        end else begin
+          flit    <= {256'b0, ctrl};  // MANDATORY NOP
+          flit_m0 <= 1'b0;
+          flit_m1 <= 1'b0;
+          fv_q    <= 1'b1;
         end
       end
     end
@@ -432,9 +813,9 @@ module tl_tx
 `ifndef SYNTHESIS
   always_ff @(posedge clk) begin
     if (rst_n) begin
-      a_one_hf_per_cycle : assert (!(do_ctrl && d_adv));
-      a_segq_room : assert (!do_ctrl || seg_cnt_q + {2'b0, new_n} <= 4'(SEGQ));
-      a_pend_consistent : assert ((pend_q == '0) == (seg_cnt_q == '0));
+      a_one_action : assert ($onehot0({emit_hold, emit_data, decide_msg, decide_ctrl}));
+      a_dq_has_decided : assert (8'(dq_cnt) <= pend_q);
+      a_fast_idle : assert (!fast_first || (seg_cnt == '0 && dq_cnt == '0 && !half_q));
     end
   end
 `endif

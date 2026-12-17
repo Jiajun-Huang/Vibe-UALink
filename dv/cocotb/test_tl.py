@@ -1,4 +1,4 @@
-"""pytest entry for the M4 TL RTL: tl_tx vs the model, tl_rx, and accelerator loopback."""
+"""pytest entry for the TL RTL: tl_tx vs the model, tl_rx, and accelerator loopback."""
 import os
 from pathlib import Path
 
@@ -8,8 +8,9 @@ ROOT = Path(__file__).resolve().parents[2]
 SIM = os.environ.get("SIM", "verilator")
 HERE = Path(__file__).parent
 
-COMMON = [ROOT / "rtl/common/ualink_pkg.sv", ROOT / "rtl/common/ualink_fifo.sv"]
-TB_DEPTHS = dict(REQ_DEPTH=32, ORIG_DEPTH=64, RSP_DEPTH=32, RD_DEPTH=64, WR_DEPTH=32)
+COMMON = [ROOT / "rtl/common/ualink_pkg.sv", ROOT / "rtl/common/ualink_fifo.sv",
+          ROOT / "rtl/common/ualink_mfifo.sv"]
+TB_DEPTHS = dict(REQ_DEPTH=32, ORIG_DEPTH=64, RSP_DEPTH=32, RD_DEPTH=64)
 
 
 def run(top, sources, module, params, name):
@@ -31,5 +32,6 @@ def test_tl_rx():
 
 
 def test_tl_loopback():
-    run("tb_tl_loop", [ROOT / "rtl/tl/tl_tx.sv", ROOT / "rtl/tl/tl_rx.sv", HERE / "tb/tb_tl_loop.sv"],
+    run("tb_tl_loop", [ROOT / "rtl/tl/tl_tx.sv", ROOT / "rtl/tl/tl_rx.sv", ROOT / "rtl/tl/ualink_tl.sv",
+                       HERE / "tb/tb_tl_loop.sv"],
         "cocotb_tl_loop", {}, "tl_loop")

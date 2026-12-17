@@ -116,8 +116,10 @@ class TxSequencer:
         if len(self.pending) <= 1:                                  # lower = control slot
             swap = len(self.pending) == 1
             ctrl = None
-            if lo_i in self.msgs:                                   # message takes the control slot
-                m = self.msgs.pop(lo_i)
+            take = getattr(self.src, "take_message", None)
+            src_msg = take() if take is not None and lo_i not in self.msgs else None
+            if lo_i in self.msgs or src_msg is not None:            # message takes the control slot
+                m = self.msgs.pop(lo_i) if src_msg is None else src_msg
                 lower, m0, l_lab = m.pack(), True, f"MSG{m.mtype:#04x}"
             else:
                 ctrl = self.src.next_control(self.flit, swap) or ControlHF()
