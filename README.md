@@ -1,9 +1,9 @@
 # vibe_ualink
 
-A SystemVerilog implementation of the UALink Common Specification Rev 2.0: UPLI + Transaction Layer + switch, extended step by step to RAS, security and collectives.
+Vibe coded implementation of the UALink protocol with cocotb verification, coded with Claude Opus5.5.
 
-- Implementation plan, language and tool choices: [docs/PLAN.md](docs/PLAN.md)
-- Environment setup (all free tools): [docs/ENV_SETUP.md](docs/ENV_SETUP.md)
+
+
 
 ## Layout
 
