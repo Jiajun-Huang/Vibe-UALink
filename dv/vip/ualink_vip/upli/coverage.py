@@ -4,11 +4,11 @@ Goals come from the spec, not from what the stimulus can do: bins nobody can hit
 responses, poisoned data, ...) show up as holes, and the hole list is the to-do list.
 
 Coverage tree: upli_<prefix>.<group>.<point>, groups (spec sections in GROUP_SPEC):
-  req     command, beats, start chunk, port, VC, credit class, crosses
+  req     command, beats, start chunk, alignment, port, VC, credit class, atomic OpType / OpSize, crosses
   wdata   ByteEnable pattern, poisoned beats
-  rsp     status, RspType, DataError, beats, latency, ordering
+  rsp     status, RspType, DataError, beats, multi- / single-beat mode, latency, ordering
   credit  credit class used / return size / exhaustion per channel
-  flow    outstanding depth, Tag range (wrap), TDM busy runs
+  flow    outstanding depth, Tag range (wrap), TDM busy runs, Isolation Mode
 
 The monitor calls sample_*(); at the end of the test the component exports its tree to
 $COV_DIR/<tag>_<prefix>.yml (tag from ConfigDB "cov_tag"; no tag or no COV_DIR: no export) and removes it
@@ -25,14 +25,16 @@ from pyuvm import ConfigDB, uvm_component
 
 from ualink._gen import REQ_CMD_HAS_BE, REQ_CMD_INFO, REQ_CMD_VDC_RANGES, ReqCmd, RdrspStatus, RspTypeInfo, WrrspStatus
 
+from . import rules
+
 ALL_BE = (1 << 64) - 1
 
 GROUP_SPEC = {
-    "req": "2.7, Tables 2-2, 2-12",
+    "req": "2.7, 2.8, Tables 2-2, 2-10 to 2-12",
     "wdata": "2.7, Table 2-21",
     "rsp": "2.7, Tables 2-15 to 2-19",
     "credit": "2.6",
-    "flow": "2.5, 2.7",
+    "flow": "2.5, 2.7, 3.1.3",
 }
 
 
@@ -56,6 +58,10 @@ LAT_BINS = ["<16", "16-63", "64-255", ">=256"]
 DEPTH_BINS = ["1", "2-4", "5-16", "17-64", ">64"]
 TAG_BINS = ["0", "1-1023", "1024-2046", "2047"]
 RUN_BINS = ["1", "2+", "sustained"]
+ALIGN_BINS = ["line", "dw"]             # whole 64 B beats / doubleword-granular start or length
+ATOMIC_OPS = {0: "add", 1: "swap", 2: "cas"}
+ATOMIC_OP_BINS = ["add", "swap", "cas", "other"]
+ATOMIC_SIZE_BINS = ["1", "2", "4", "8"]
 CHANNELS = ("req", "orig", "rd", "wr")
 
 
@@ -105,7 +111,11 @@ class UpliCoverage(uvm_component):
             pt("req.port", "port", ports),
             pt("req.vc", "vc", vcs),
             pt("req.cls", "cls", ["vc", "pool"]),
+            pt("req.align", "align", ALIGN_BINS),
+            pt("req.atomic_op", "atomic_op", ATOMIC_OP_BINS),
+            pt("req.atomic_size", "atomic_size", ATOMIC_SIZE_BINS),
             CoverCross(f"{r}.req.rw_cmd_x_beats", items=[f"{r}.req.rw_cmd", f"{r}.req.beats"]),
+            CoverCross(f"{r}.req.rw_cmd_x_align", items=[f"{r}.req.rw_cmd", f"{r}.req.align"]),
             CoverCross(f"{r}.req.port_x_vc_x_cls", items=[f"{r}.req.port", f"{r}.req.vc", f"{r}.req.cls"]),
         )(_sink)
         self._wdata = coverage_section(
@@ -118,6 +128,7 @@ class UpliCoverage(uvm_component):
             pt("rsp.rsp_type", "rsp_type", RSP_TYPE),
             pt("rsp.data_error", "data_error", ["clean", "error"]),
             pt("rsp.rd_beats", "rd_beats", ["1", "2", "3", "4"]),
+            pt("rsp.rd_mode", "rd_mode", ["multi", "single"]),
             pt("rsp.latency", "latency", LAT_BINS),
             pt("rsp.order", "order", ["in_order", "out_of_order"]),
             pt("rsp.kind", "kind", ["read", "write"]),
@@ -133,13 +144,19 @@ class UpliCoverage(uvm_component):
             pt("flow.depth", "depth", DEPTH_BINS),
             pt("flow.tag", "tag", TAG_BINS),
             pt("flow.req_run", "req_run", RUN_BINS),
+            pt("flow.iso", "iso", ["isolated"]),
         )(_sink)
 
     # ------------------------------------------------------------------ sampling (called by the monitor)
     def sample_req(self, it, cls, depth):
         name = cmd_name(it.cmd)
-        self._req({"cmd": name, "beats": str(it.nb), "chunk": str((it.addr >> 6) & 3), "port": str(it.port),
-                   "vc": str(it.vc), "cls": cls})
+        s = {"cmd": name, "beats": str(it.nb), "chunk": str((it.addr >> 6) & 3), "port": str(it.port),
+             "vc": str(it.vc), "cls": cls,
+             "align": "line" if it.addr % 64 == 0 and (it.ln + 1) % 16 == 0 else "dw"}
+        if rules.data_kind(it.cmd) == "atomic":
+            s["atomic_op"] = ATOMIC_OPS.get(rules.op_type(it.attr), "other")
+            s["atomic_size"] = str(rules.op_size(it.attr))
+        self._req(s)
         self._flow({"depth": bucket(depth + 1, (2, 5, 17, 65), DEPTH_BINS),
                     "tag": bucket(it.tag, (1, 1024, 2047, 2048), TAG_BINS)})
 
@@ -154,8 +171,8 @@ class UpliCoverage(uvm_component):
              "latency": bucket(r.cycle - r.req.cycle, (16, 64, 256), LAT_BINS)}
         if r.wr is not None:
             s.update(kind="write", wr_status=_name(WrrspStatus, r.wr.status), rsp_type=_name(RspTypeInfo, r.wr.rsp_type))
-        else:
-            s.update(kind="read", rd_status=_name(RdrspStatus, max(b.status for b in r.rd)),
+        elif r.rd:
+            s.update(kind="read", rd_mode="single" if r.single else "multi", rd_status=_name(RdrspStatus, max(b.status for b in r.rd)),
                      rsp_type=_name(RspTypeInfo, r.rd[0].rsp_type), rd_beats=str(len(r.rd)),
                      data_error="error" if any(b.data_error for b in r.rd) else "clean")
         self._rsp(s)
@@ -167,6 +184,9 @@ class UpliCoverage(uvm_component):
             self._credit({f"{ch}_ret": str(n)})
         if exhausted is not None:
             self._credit({f"{ch}_exhaust": exhausted})
+
+    def sample_iso(self):
+        self._flow({"iso": "isolated"})
 
     def sample_run(self, n):
         self._flow({"req_run": "sustained" if n >= 2 * self.cfg.num_ports and n >= 4 else ("1" if n == 1 else "2+")})

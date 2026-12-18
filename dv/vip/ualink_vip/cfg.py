@@ -29,15 +29,28 @@ class UpliCfg:
     credit_delay: tuple = (0, 6)      # random delay (cycles) before a freed buffer's credit is returned
     gap: float = 0.2                  # chance of leaving an available beat slot idle
     seed: int = 1
+    parity: bool = False              # drive / check the parity signals <prefix>_*_par (CS 3.1.1)
+    auth: bool = False                # UALinkSec authentication active (ReqAuthTag may be non-zero)
+    # Originator behaviour
+    isolation: bool = True            # Isolation Mode on ISOLATE / watchdog (CS 3.1.3)
+    watchdog: int | None = None       # cycles a request may wait before the Originator isolates
     # Completer behaviour
     rsp_latency: tuple = (0, 0)       # cycles from a complete request to its response being ready
     rsp_in_order: bool = True         # False: any ready response may go first (out of order per port)
-    rsp_err: float = 0.0              # chance of an error status (writes still land; see README)
+    rsp_err: float = 0.0              # chance of an error status (the request then has no effect)
     rd_data_err: float = 0.0          # chance of a RdRsp beat with DataError
+    rd_single_beat: float = 0.0       # chance of answering a read in single-beat mode (CS 2.7.8)
+    isolate_at: int | None = None     # cycle at which the Completer sends an ISOLATE Write Response
+    atomic_double: tuple = (2,)       # OpTypes the VIP Completer treats as double-operand (CAS)
     # monitor
     checks: bool = True
     chk_init_hold: int = 2            # minimum CreditInitDone cycles before a beat the monitor accepts
     coverage: bool | None = None      # None: the env collects on the first agent of each interface
+    region_port: bool = True          # check UPLI-PORT-1 (one port per 256 B region)
+    isolate_ok: bool = True           # ISOLATE responses legal here (TL -> accelerator Originator)
+    iso_latency: int = 16             # cycles the Originator may still issue requests after ISOLATE
+    rsp_timeout: int | None = None    # UPLI-TO-1: cycles a request may wait for its response
+    end_checks: bool = True           # UPLI-CR-4 at the end of the test
     clk: str = "clk"
     rst_n: str = "rst_n"
 

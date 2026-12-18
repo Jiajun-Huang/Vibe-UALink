@@ -12,7 +12,8 @@ from cocotb.triggers import ClockCycles
 import cocotb
 from pyuvm import ConfigDB, uvm_env
 
-from ..cfg import ORIGINATOR
+from ..cfg import COMPLETER, ORIGINATOR
+from ..upli import rules
 from ..upli.agent import UpliAgent
 from .scoreboard import UpliScoreboard
 
@@ -31,7 +32,12 @@ class UpliEnv(uvm_env):
                 self.sb[cfg.prefix] = (UpliScoreboard.create(f"sb_{cfg.prefix}", self), i)
 
     def connect_phase(self):
-        for sb, i in self.sb.values():
+        for prefix, (sb, i) in self.sb.items():
+            comp = [c for c in self.cfgs if c.prefix == prefix and c.active and c.role == COMPLETER]
+            if comp:                            # the VIP's own Completer: its atomic results are known
+                d = comp[0].atomic_double
+                sb.atomic_model = lambda *a, d=d: rules.vip_atomic(*a, double=d)
+                sb.atomic_double = d
             mon = self.agents[i].monitor
             mon.req_ap.connect(sb.req_export)
             mon.rsp_ap.connect(sb.rsp_export)
@@ -42,10 +48,17 @@ class UpliEnv(uvm_env):
                     and prefix in (None, a.cfg.prefix))
 
     async def drain(self, timeout=200000, settle=50):
-        """Wait until every active driver is idle and all monitors have no outstanding requests."""
+        """Wait until every active driver is idle and all monitors have no outstanding requests (nor
+        responses still due to requests abandoned by Isolation Mode)."""
         clk = getattr(cocotb.top, self.cfgs[0].clk)
         for _ in range(timeout // settle):
             await ClockCycles(clk, settle)
-            if all(a.idle() for a in self.agents) and all(not a.monitor.outstanding for a in self.agents):
-                return
+            if self.quiet():
+                await ClockCycles(clk, 4)       # the monitors see a driver's last beat / credit a cycle later
+                if self.quiet():
+                    return
         raise TimeoutError(f"traffic did not drain in {timeout} cycles")
+
+    def quiet(self):
+        return all(a.idle() for a in self.agents) and \
+            all(not a.monitor.outstanding and not a.monitor.abandoned for a in self.agents)

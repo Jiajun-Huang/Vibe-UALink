@@ -7,17 +7,47 @@ from __future__ import annotations
 
 # ID -> (CS section, what is checked)
 RULES = {
+    # connection, credits, TDM
     "UPLI-CONN-1": ("4.1, 4.3", "ClkReq / ClkAck signals stay asserted until reset"),
-    "UPLI-CONN-2": ("4.3", "no beat before both halves of the interface are connected"),
-    "UPLI-CONN-3": ("4.3", "no credit return before that side's outbound half is connected"),
-    "UPLI-CR-1": ("2.6", "a beat only after CreditInitDone was seen for more than one cycle"),
-    "UPLI-CR-2": ("2.6", "a beat only with a credit of its class (VC or pool) on its port"),
+    "UPLI-CONN-2": ("2.7.8, 4.3", "no beat before both halves of the interface are connected"),
+    "UPLI-CONN-3": ("2.7.8, 4.3", "no credit return before that side's outbound half is connected"),
+    "UPLI-CR-1": ("2.6, 2.7.4", "a beat only after CreditInitDone was seen for more than one cycle"),
+    "UPLI-CR-2": ("2.6, 2.7.8", "a beat only with a credit of its class (VC or pool) on its port"),
     "UPLI-CR-3": ("2.6", "a credit return carries 1..4 credits"),
+    "UPLI-CR-4": ("2.6", "when the interface is idle every credit has been returned (end of test)"),
     "UPLI-TDM-1": ("2.5", "PortID follows the TDM phase locked by the first beat"),
-    "UPLI-DATA-1": ("2.7", "OrigData beats of a request in order: Offset 0..NumBeats, Last on the final one"),
-    "UPLI-DATA-2": ("2.7", "RdRsp beats of a request in order: Offset 0..NumBeats, Last on the final one"),
-    "UPLI-TAG-1": ("2.7", "a Tag is not reused on a port while its request is outstanding"),
-    "UPLI-TAG-2": ("2.7", "a response matches an outstanding request of the right kind"),
+    # request fields
+    "UPLI-REQ-1": ("2.7.4.4", "ReqAddr[1:0] = 0"),
+    "UPLI-REQ-2": ("2.7.4.7, 2.8", "a request does not cross a 256 B boundary"),
+    "UPLI-REQ-3": ("2.7.4", "ReqNumBeats + 1 = OrigData beats of the request; 0 on read-class requests"),
+    "UPLI-REQ-4": ("2.7.4.7", "WriteFull: whole 64 B beats; Block requests: 256 B aligned, BlockRead ReqAttr 0xFF"),
+    "UPLI-REQ-5": ("2.7.4.7, Table 2-12", "ReqCmd is a defined command or VDC"),
+    "UPLI-REQ-6": ("2.7.4", "ReqAuthTag is zero when authentication is not active"),
+    "UPLI-PORT-1": ("2.7.9", "requests to one 256 B region leave on one port"),
+    "UPLI-ATOM-1": ("2.8", "atomic geometry (element alignment, one beat) and whole-element ByteEnables"),
+    # data beats
+    "UPLI-DATA-1": ("2.7.8, 2.8", "first OrigData beat with its Req, the rest on the port's next slots, "
+                    "Offset 0..NumBeats, Last on the final one"),
+    "UPLI-DATA-2": ("2.7.8, 2.7.5.3", "RdRsp: multi-beat mode (contiguous, in order) or single-beat mode "
+                    "(NumBeats 0, any order); every beat of the request exactly once, Last on the final one"),
+    "UPLI-DATA-3": ("2.7.8", "no write / atomic Req on a port while the previous one's OrigData is incomplete"),
+    "UPLI-WBE-1": ("2.8", "Write ByteEnables zero outside ReqAddr/ReqLen; WriteFull ByteEnables all ones"),
+    # responses
+    "UPLI-TAG-1": ("2.7.4", "a Tag is not reused on a port while its request is outstanding"),
+    "UPLI-TAG-2": ("2.7.5, 2.7.6", "a response matches an outstanding request (Dst = ReqSrc, Tag) on the "
+                   "channel its command uses"),
+    "UPLI-RSP-1": ("2.7.5.1, 2.7.6.1", "status is defined; INC-MixedResponses only for Block requests; "
+                   "ISOLATE only where allowed"),
+    "UPLI-RSP-2": ("2.7.5, 2.7.6", "response VC matches the request VC"),
+    "UPLI-RSP-3": ("2.7.8", "a WrRsp no earlier than the cycle after the request's last OrigData beat"),
+    "UPLI-TO-1": ("3.1.3", "every request gets its response within the timeout"),
+    "UPLI-ISO-1": ("3.1.3", "no new request after the Originator received ISOLATE"),
+    # parity
+    "UPLI-PAR-1": ("3.1.1, 3.1.2", "control parity: *Vld, Req / ReqAddr / OrigData fields / RdRsp / WrRsp, "
+                   "CreditVld and Credit fields"),
+    "UPLI-PAR-2": ("3.1.1, 3.1.2", "data parity: OrigData, OrigDataByteEn, RdRspData"),
+    # end to end
+    "UPLI-ORD-1": ("2.7.9", "requests of one source/destination pair, VC and 256 B region arrive in order"),
     "SB-DATA-1": ("-", "read data matches what was written (scoreboard)"),
 }
 

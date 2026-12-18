@@ -9,7 +9,7 @@ export COV_DIR="$PWD/build/cov"
 rm -rf "$COV_DIR"
 for s in $(seq 1 "$SEEDS"); do
   echo "== seed $s"
-  SEED=$s python -m pytest -q -p no:cacheprovider dv/vip/selftest -k "not neg"
+  SEED=$s python -m pytest -q -p no:cacheprovider dv/vip/selftest -k "test_upli_vip and not neg and not inject"
 done
 PYTHONPATH="dv/model:dv/vip" python -m ualink_vip.covreport "$COV_DIR"/*.yml \
   --merged "$COV_DIR/merged.yml" --md "$COV_DIR/report.md"

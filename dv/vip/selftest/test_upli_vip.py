@@ -1,10 +1,12 @@
 """pytest entry for the UPLI VIP self-test: builds tb_upli_vip_b2b with Verilator (assertions on) and runs
-the pyuvm tests in vip_upli_selftest.py."""
+the pyuvm tests in vip_upli_selftest.py. test_upli_vip_inject runs one injected violation per rule (CHK=0)."""
 import os
 from pathlib import Path
 
 import pytest
 from cocotb_tools.runner import get_runner
+
+from vip_upli_injections import INJECT_NAMES
 
 SIM = os.environ.get("SIM", "verilator")
 
@@ -24,13 +26,25 @@ SOURCES = [
 ]
 
 
+POSITIVE = ["UpliSmokeTest", "UpliRandTest", "UpliAtomicTest", "UpliIsolateTest", "UpliStressTest"]
+
+
 @pytest.mark.parametrize("name,chk,np,tests", [
-    ("np4", 1, 4, ["UpliSmokeTest", "UpliRandTest", "UpliStressTest"]),
-    ("np2", 1, 2, ["UpliSmokeTest", "UpliRandTest", "UpliStressTest"]),
-    ("np1", 1, 1, ["UpliSmokeTest", "UpliRandTest", "UpliStressTest"]),
+    ("np4", 1, 4, POSITIVE),
+    ("np2", 1, 2, POSITIVE),
+    ("np1", 1, 1, POSITIVE),
     ("neg", 0, 4, ["UpliNoCreditTest", "UpliBadDataTest"]),
 ])
 def test_upli_vip(name, chk, np, tests):
+    run(chk, np, tests)
+
+
+@pytest.mark.parametrize("inject", INJECT_NAMES)
+def test_upli_vip_inject(inject):
+    run(0, 4, ["UpliInjectTest"], INJECT=inject)
+
+
+def run(chk, np, tests, **env):
     runner = get_runner(SIM)
     build_dir = ROOT / "build" / f"vip_upli_chk{chk}"
     runner.build(
@@ -48,5 +62,5 @@ def test_upli_vip(name, chk, np, tests):
         testcase=tests,
         extra_env={"PYTHONPATH": os.pathsep.join([str(ROOT / "dv/model"), str(ROOT / "dv/vip"), str(HERE)]),
                    "NUM_PORTS": str(np), "SEED": os.environ.get("SEED", "1"),
-                   "COV_DIR": os.environ.get("COV_DIR", str(ROOT / "build" / "cov"))},
+                   "COV_DIR": os.environ.get("COV_DIR", str(ROOT / "build" / "cov")), **env},
     )

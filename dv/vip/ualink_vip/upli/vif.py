@@ -11,6 +11,9 @@ from cocotb.triggers import FallingEdge
 
 ORIG_OUT = ("orig_clk_req", "orig_clk_ack", "req_vld", "req", "orig_vld", "orig", "rd_cr", "wr_cr")
 COMP_OUT = ("comp_clk_req", "comp_clk_ack", "rd_vld", "rd", "wr_vld", "wr", "req_cr", "orig_cr")
+# optional parity signals (cfg.parity), widths as rtl/upli/upli_parity.sv
+ORIG_PAR = ("req_par", "orig_par", "rd_cr_par", "wr_cr_par")
+COMP_PAR = ("rd_par", "wr_par", "req_cr_par", "orig_cr_par")
 
 
 class UpliVif:
@@ -18,7 +21,8 @@ class UpliVif:
         self.dut, self.cfg = dut, cfg
         self.clk = getattr(dut, cfg.clk)
         self.rst_n = getattr(dut, cfg.rst_n)
-        self._h = {n: getattr(dut, f"{cfg.prefix}_{n}") for n in ORIG_OUT + COMP_OUT}
+        names = ORIG_OUT + COMP_OUT + (ORIG_PAR + COMP_PAR if cfg.parity else ())
+        self._h = {n: getattr(dut, f"{cfg.prefix}_{n}") for n in names}
 
     def get(self, name) -> int:
         return int(self._h[name].value)
