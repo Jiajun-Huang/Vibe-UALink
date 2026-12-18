@@ -1,6 +1,7 @@
 cocotb>=2.0
 cocotb-bus
 cocotb-coverage
+pyuvm>=5.0
 pytest
 pyyaml
 jinja2

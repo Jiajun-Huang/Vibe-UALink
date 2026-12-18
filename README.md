@@ -47,13 +47,15 @@ The environment is cocotb (Python), not SV UVM: free simulators cannot run the U
 | Assertions | SVA in the RTL and `dv/sva/`; formal in `flows/oss/formal/` |
 | Tests / regression | `dv/cocotb/test_tl.py`, `dv/model/tests/`; `make regress` |
 
+A reusable, DUT-independent VIP on pyuvm (UVM structure in Python) is being built in `dv/vip/` (see `dv/vip/README.md`).
+
 ## Layout
 
 ```
 rtl/          synthesizable SystemVerilog: common / upli / tl / dl / pl / sec / switch / inc / top
 spec/yaml/    signal tables and field layouts extracted from the spec (source of truth for code generation)
 spec/scripts/ environment setup, code generation
-dv/           model (Python reference model) / cocotb (tests, agents, testbenches) / sva
+dv/           model (Python reference model) / cocotb (tests, agents, testbenches) / sva / vip (pyuvm VIP)
 flows/oss/    lint rules and formal proofs (Verible, Verilator, SymbiYosys)
 docs/         plan, design notes, spec interpretation notes
 ```

@@ -1,0 +1,41 @@
+"""Agent configuration objects (one per interface instance, passed through ConfigDB under the key "cfg")."""
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+
+ORIGINATOR = "originator"
+COMPLETER = "completer"
+
+
+@dataclass
+class UpliCfg:
+    """One UPLI interface (one Originator <-> Completer connection, CS 2.1).
+
+    Signals are found as <prefix>_<name> on the toplevel, the names the ualink_station ports use:
+      Originator drives  orig_clk_req orig_clk_ack req_vld req orig_vld orig rd_cr wr_cr
+      Completer drives   comp_clk_req comp_clk_ack rd_vld rd wr_vld wr req_cr orig_cr
+    Payloads are the packed upli_*_t structs of ualink_pkg; credit buses are upli_credit_t.
+    """
+
+    prefix: str
+    role: str = ORIGINATOR            # the side this agent plays when active
+    active: bool = True               # False: monitor only
+    num_ports: int = 4                # UPLI ports time-multiplexed on the interface (TDM, CS 2.5)
+    num_vc: int = 4
+    my_id: int = 0                    # Physical Accelerator ID of the side this agent plays
+    # receive buffers this side releases as credits, per port and channel: (pool credits, credits per VC)
+    rx_bufs: dict = field(default_factory=lambda: {"req": (4, 1), "orig": (8, 1), "rd": (8, 1), "wr": (4, 1)})
+    init_hold: int = 4                # cycles of CreditInitDone the driver waits before using credits (> 1)
+    credit_delay: tuple = (0, 6)      # random delay (cycles) before a freed buffer's credit is returned
+    gap: float = 0.2                  # chance of leaving an available beat slot idle
+    seed: int = 1
+    # monitor
+    checks: bool = True
+    chk_init_hold: int = 2            # minimum CreditInitDone cycles before a beat the monitor accepts
+    clk: str = "clk"
+    rst_n: str = "rst_n"
+
+    def __post_init__(self):
+        assert self.role in (ORIGINATOR, COMPLETER), self.role
+        assert self.num_ports in (1, 2, 4), self.num_ports
+        assert self.init_hold >= 2 and self.chk_init_hold >= 2

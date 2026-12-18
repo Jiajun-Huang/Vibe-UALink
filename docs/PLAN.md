@@ -96,6 +96,7 @@ ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_s
 3. **Loopback tests**: Acc TL → dl_stub → Switch/Acc TL, checking read/write data, tags and the ordering rules (2.7.9) end to end.
 4. **SVA protocol checkers** run in every simulation; SymbiYosys proves the credit counters and packing rules.
 5. **Functional coverage**: command type × size × compressed/uncompressed × flit position (lower/upper/swap).
+6. **Verification IP** (`dv/vip`, pyuvm): DUT-independent agents with spec-traced protocol checks, a memory-consistency scoreboard and coverage, self-tested VIP against VIP with the SVA bound in. Starts with UPLI; TL flit, DL and switch-port agents follow. See `dv/vip/README.md`.
 
 ## 6. Milestones
 
@@ -117,6 +118,7 @@ ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_s
 | M13 | Register space, UPLI parity, RAS (CS 3.1) | ✅ `ualink_accel` pair managed by register-level firmware only: registers agree with the hardware, interrupts; Link Down and UPLI Control Errors -> Drop Mode, ISOLATE, Originators in Isolation Mode; Data Errors poisoned and delivered. See `docs/design/phy_ras.md`, `docs/csr.md` |
 | M14 | Security (UALinkSec, CS 8.5) | ✅ AES-256-GCM / KMAC256 cores against published vectors and the model; `sec_port` per port against model peers (key rolls, swap, PCRC, tampering); TL AuthTags; two stations and two register-managed `ualink_accel` end to end with key rolls and a swap. See `docs/design/sec.md` |
 | M15 | Remaining INC features | Next |
+| VIP | UALink VIP on pyuvm (`dv/vip`) | 🚧 skeleton: UPLI agent (Originator / Completer / passive), monitor checks, scoreboard, coverage; VIP-to-VIP self-test at NUM_PORTS = 1/2/4 plus negative tests. Next: on `ualink_station`, then the TL flit agent |
 
 ## 7. From code to a physical product
 
