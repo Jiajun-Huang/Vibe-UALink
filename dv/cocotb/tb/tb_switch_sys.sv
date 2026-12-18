@@ -79,7 +79,8 @@ module tb_switch_sys
       .lw_busy(), .lw_lock(), .lw_nack(), .lw_cur(), .dl_sub_state(), .dl_res_err(), .pl_off(), \
       .tx_dp_command(), .tx_dp_uerr(), \
       .link_up(P``_link_up), .link_state(P``_link_state), .dl_ev(P``_dl_ev), .tl_err(P``_tl_err), \
-      .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err), .ras_ctl('0), .ras_stat(P``_ras_stat) \
+      .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err), .ras_ctl('0), .ras_stat(P``_ras_stat), \
+      .sec_cfg('0), .sec_stat() \
   );
 
 

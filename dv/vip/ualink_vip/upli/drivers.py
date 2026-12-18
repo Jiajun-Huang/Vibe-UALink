@@ -9,8 +9,8 @@ Both drivers follow the same rules (and the monitor checks them on whatever is o
   beats taken up front; multi-beat read responses on consecutive slots of the port.
 
 UpliOriginatorDriver takes UpliReqItems from its sequencer (non-blocking: item_done as soon as queued;
-responses come back through the monitor). UpliCompleterDriver is a memory responder; override
-make_response() for other behaviour.
+responses come back through the monitor). UpliCompleterDriver is a memory responder with knobs in the cfg (response latency, out-of-order
+responses, error statuses, DataError); override make_response() for other behaviour.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from collections import deque
 import cocotb
 from pyuvm import ConfigDB, uvm_driver
 
-from ualink._gen import UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
+from ualink._gen import RdrspStatus, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp, WrrspStatus
 from ualink.upli.credit import POOL
 
 from .credit import CreditRx, CreditTx
@@ -190,8 +190,8 @@ class UpliCompleterDriver(_UpliDriverBase):
         self.mem = {p: Memory((cfg.my_id, p)) for p in range(self.np)}
         self.reqs = {p: deque() for p in range(self.np)}
         self.data = {p: deque() for p in range(self.np)}
-        self.rd_q = {p: deque() for p in range(self.np)}   # groups of RdRsp beats
-        self.wr_q = {p: deque() for p in range(self.np)}
+        self.rd_q = {p: [] for p in range(self.np)}        # [ready cycle, RdRsp beats]
+        self.wr_q = {p: [] for p in range(self.np)}        # [ready cycle, WrRsp]
         self.rd_rem = {p: [] for p in range(self.np)}
         self.handled = 0
 
@@ -207,6 +207,31 @@ class UpliCompleterDriver(_UpliDriverBase):
             self.mem[p].write(hdr.addr + 64 * i, b.data, b.byte_en)
         return UpliWrrsp(**common)
 
+    RD_ERR = (RdrspStatus.TARGET_ABORT, RdrspStatus.DECODE_ERROR, RdrspStatus.PROT_VIOLATION, RdrspStatus.CMPTO)
+    WR_ERR = (WrrspStatus.TARGET_ABORT, WrrspStatus.DECODE_ERROR, WrrspStatus.PROT_VIOLATION, WrrspStatus.CMPTO,
+              WrrspStatus.ISOLATE)
+
+    def inject(self, r):
+        """cfg.rsp_err: error status on the whole response; cfg.rd_data_err: DataError on one RdRsp beat."""
+        rng, cfg = self.rng, self.cfg
+        if cfg.rsp_err and rng.random() < cfg.rsp_err:
+            if isinstance(r, list):
+                st = int(rng.choice(self.RD_ERR))
+                for b in r:
+                    b.status = st
+            else:
+                r.status = int(rng.choice(self.WR_ERR))
+        if isinstance(r, list) and cfg.rd_data_err and rng.random() < cfg.rd_data_err:
+            rng.choice(r).data_error = 1
+        return r
+
+    def pick(self, q):
+        """Index of the response to send next in queue q, or None."""
+        if self.cfg.rsp_in_order:
+            return 0 if q and q[0][0] <= self.c else None
+        ready = [i for i, e in enumerate(q) if e[0] <= self.c]
+        return self.rng.choice(ready) if ready else None
+
     def serve(self, p):
         while self.reqs[p]:
             h = self.reqs[p][0]
@@ -215,8 +240,9 @@ class UpliCompleterDriver(_UpliDriverBase):
                 return
             beats = [self.data[p].popleft() for _ in range(n)]
             self.reqs[p].popleft()
-            r = self.make_response(p, h, beats)
-            (self.rd_q if isinstance(r, list) else self.wr_q)[p].append(r)
+            r = self.inject(self.make_response(p, h, beats))
+            ready = self.c + self.rng.randint(*self.cfg.rsp_latency)
+            (self.rd_q if isinstance(r, list) else self.wr_q)[p].append([ready, r])
             self.handled += 1
 
     def step(self):
@@ -241,18 +267,18 @@ class UpliCompleterDriver(_UpliDriverBase):
         rd = wr = None
         if up and self.rd_rem[p]:
             rd = self.rd_rem[p].pop(0)
-        elif up and self.rd_q[p] and self.rng.random() >= self.cfg.gap:
-            g = self.rd_q[p][0]
+        elif up and self.rng.random() >= self.cfg.gap and (i := self.pick(self.rd_q[p])) is not None:
+            g = self.rd_q[p][i][1]
             cls = self.tx["rd"].pick(p, g[0].vc, len(g))
             if cls is not None:
-                self.rd_q[p].popleft()
+                del self.rd_q[p][i]
                 rd = (g[0], cls)
                 self.rd_rem[p] = [(b, cls) for b in g[1:]]
-        if up and self.wr_q[p] and self.rng.random() >= self.cfg.gap:
-            w = self.wr_q[p][0]
+        if up and self.rng.random() >= self.cfg.gap and (i := self.pick(self.wr_q[p])) is not None:
+            w = self.wr_q[p][i][1]
             cls = self.tx["wr"].pick(p, w.vc)
             if cls is not None:
-                self.wr_q[p].popleft()
+                del self.wr_q[p][i]
                 wr = (w, cls)
         self.send("rd", rd and rd[0], p, rd and rd[1])
         self.send("wr", wr and wr[0], p, wr and wr[1])

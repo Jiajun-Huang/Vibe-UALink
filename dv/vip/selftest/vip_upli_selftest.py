@@ -3,11 +3,14 @@
 Tests
   UpliSmokeTest      directed write + read-back on every port
   UpliRandTest       random reads / writes, small Completer buffers (credit back-pressure)
+  UpliStressTest     N_STRESS requests against a slow, out-of-order Completer with error responses:
+                     deep outstanding queues, Tag wrap, every response status
   UpliNoCreditTest   negative: a factory-overridden Originator driver ignores credits; the monitor must
                      report UPLI-CR-2 (run with CHK=0 so the SVA does not stop the simulation first)
   UpliBadDataTest    negative: a factory-overridden Completer corrupts read data; the scoreboard must
                      report SB-DATA-1
-Environment: NUM_PORTS (1, 2, 4), SEED, N_REQ.
+Environment: NUM_PORTS (1, 2, 4), SEED, N_REQ, N_STRESS; COV_DIR: where coverage is exported
+(<test>_np<N>_s<seed>_<prefix>.yml; the negative tests export none).
 """
 import os
 
@@ -26,17 +29,22 @@ from ualink_vip.upli import UpliCompleterDriver, UpliOriginatorDriver
 NP = int(os.environ.get("NUM_PORTS", "4"))
 SEED = int(os.environ.get("SEED", "1"))
 N_REQ = int(os.environ.get("N_REQ", "400"))
+N_STRESS = int(os.environ.get("N_STRESS", "9000"))
 ORIG_ID, COMP_ID = 7, 1
 
 
 class _B2bTest(uvm_test):
     COMP_BUFS = {"req": (4, 1), "orig": (8, 1)}
+    ORIG_BUFS = {"rd": (8, 1), "wr": (4, 1)}
+    COMP_KW = {}                    # Completer knobs (UpliCfg fields)
+    COVERAGE = True                 # export coverage (not for negative tests)
 
     def build_phase(self):
-        orig = UpliCfg("u", role=ORIGINATOR, num_ports=NP, my_id=ORIG_ID, seed=SEED)
+        orig = UpliCfg("u", role=ORIGINATOR, num_ports=NP, my_id=ORIG_ID, seed=SEED, rx_bufs=dict(self.ORIG_BUFS))
         comp = UpliCfg("u", role=COMPLETER, num_ports=NP, my_id=COMP_ID, seed=SEED + 1000,
-                       rx_bufs=dict(self.COMP_BUFS))
+                       rx_bufs=dict(self.COMP_BUFS), **self.COMP_KW)
         ConfigDB().set(None, "*", "upli_cfgs", [orig, comp])
+        ConfigDB().set(None, "*", "cov_tag", f"{type(self).__name__}_np{NP}_s{SEED}" if self.COVERAGE else None)
         self.env = UpliEnv("env", self)
 
     async def run_phase(self):
@@ -67,9 +75,20 @@ class UpliSmokeTest(_B2bTest):
 @pyuvm.test()
 class UpliRandTest(_B2bTest):
     COMP_BUFS = {"req": (2, 1), "orig": (4, 0)}         # tight: the Originator waits for credits a lot
+    ORIG_BUFS = {"rd": (4, 0), "wr": (4, 0)}            # and the Completer, on pool credits only
 
     async def stimulus(self, seqr):
         await UpliRandRwSeq("rw", n=N_REQ, dst_ids=(COMP_ID,), seed=SEED).start(seqr)
+
+
+@pyuvm.test()
+class UpliStressTest(_B2bTest):
+    COMP_BUFS = {"req": (16, 4), "orig": (16, 2)}
+    ORIG_BUFS = {"rd": (16, 2), "wr": (8, 2)}
+    COMP_KW = dict(rsp_latency=(0, 400), rsp_in_order=False, rsp_err=0.05, rd_data_err=0.03)
+
+    async def stimulus(self, seqr):
+        await UpliRandRwSeq("rw", n=N_STRESS, dst_ids=(COMP_ID,), seed=SEED, lines=64).start(seqr)
 
 
 class GreedyOriginatorDriver(UpliOriginatorDriver):
@@ -85,6 +104,7 @@ class GreedyOriginatorDriver(UpliOriginatorDriver):
 @pyuvm.test()
 class UpliNoCreditTest(_B2bTest):
     COMP_BUFS = {"req": (1, 0), "orig": (4, 0)}
+    COVERAGE = False
 
     def build_phase(self):
         uvm_factory().set_type_override_by_type(UpliOriginatorDriver, GreedyOriginatorDriver)
@@ -118,6 +138,8 @@ class CorruptCompleterDriver(UpliCompleterDriver):
 
 @pyuvm.test()
 class UpliBadDataTest(_B2bTest):
+    COVERAGE = False
+
     def build_phase(self):
         uvm_factory().set_type_override_by_type(UpliCompleterDriver, CorruptCompleterDriver)
         super().build_phase()

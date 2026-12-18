@@ -25,9 +25,9 @@ SOURCES = [
 
 
 @pytest.mark.parametrize("name,chk,np,tests", [
-    ("np4", 1, 4, ["UpliSmokeTest", "UpliRandTest"]),
-    ("np2", 1, 2, ["UpliSmokeTest", "UpliRandTest"]),
-    ("np1", 1, 1, ["UpliSmokeTest", "UpliRandTest"]),
+    ("np4", 1, 4, ["UpliSmokeTest", "UpliRandTest", "UpliStressTest"]),
+    ("np2", 1, 2, ["UpliSmokeTest", "UpliRandTest", "UpliStressTest"]),
+    ("np1", 1, 1, ["UpliSmokeTest", "UpliRandTest", "UpliStressTest"]),
     ("neg", 0, 4, ["UpliNoCreditTest", "UpliBadDataTest"]),
 ])
 def test_upli_vip(name, chk, np, tests):
@@ -47,5 +47,6 @@ def test_upli_vip(name, chk, np, tests):
         build_dir=build_dir,
         testcase=tests,
         extra_env={"PYTHONPATH": os.pathsep.join([str(ROOT / "dv/model"), str(ROOT / "dv/vip"), str(HERE)]),
-                   "NUM_PORTS": str(np), "SEED": os.environ.get("SEED", "1")},
+                   "NUM_PORTS": str(np), "SEED": os.environ.get("SEED", "1"),
+                   "COV_DIR": os.environ.get("COV_DIR", str(ROOT / "build" / "cov"))},
     )

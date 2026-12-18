@@ -29,9 +29,15 @@ class UpliCfg:
     credit_delay: tuple = (0, 6)      # random delay (cycles) before a freed buffer's credit is returned
     gap: float = 0.2                  # chance of leaving an available beat slot idle
     seed: int = 1
+    # Completer behaviour
+    rsp_latency: tuple = (0, 0)       # cycles from a complete request to its response being ready
+    rsp_in_order: bool = True         # False: any ready response may go first (out of order per port)
+    rsp_err: float = 0.0              # chance of an error status (writes still land; see README)
+    rd_data_err: float = 0.0          # chance of a RdRsp beat with DataError
     # monitor
     checks: bool = True
     chk_init_hold: int = 2            # minimum CreditInitDone cycles before a beat the monitor accepts
+    coverage: bool | None = None      # None: the env collects on the first agent of each interface
     clk: str = "clk"
     rst_n: str = "rst_n"
 

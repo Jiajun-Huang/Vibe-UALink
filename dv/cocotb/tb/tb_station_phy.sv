@@ -90,7 +90,7 @@ module tb_station_phy
       .dl_res_err(P``_dl_res_err), .pl_off(P``_pl_off), .tx_uerr(P``_tx_uerr), \
       .link_up(P``_link_up), .link_state(P``_link_state), .dl_ev(P``_dl_ev), .tl_err(P``_tl_err), \
       .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err), \
-      .ras_ctl(P``_ras_ctl), .ras_stat(P``_ras_stat), \
+      .ras_ctl(P``_ras_ctl), .ras_stat(P``_ras_stat), .sec_cfg('0), .sec_stat(), \
       .rs_link_fault(P``_rs_link_fault), .rs_err(P``_rs_err) \
   );
 

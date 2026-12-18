@@ -22,6 +22,8 @@ class UpliEnv(uvm_env):
         self.cfgs = ConfigDB().get(self, "", "upli_cfgs")
         self.agents, self.sb = [], {}
         for i, cfg in enumerate(self.cfgs):
+            if cfg.coverage is None:            # one coverage collector per interface
+                cfg.coverage = cfg.prefix not in self.sb
             name = f"{cfg.prefix}_{cfg.role if cfg.active else 'mon'}{i}"
             ConfigDB().set(self, name, "cfg", cfg)
             self.agents.append(UpliAgent.create(name, self))

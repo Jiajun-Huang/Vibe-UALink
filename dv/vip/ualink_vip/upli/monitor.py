@@ -44,6 +44,9 @@ class UpliMonitor(uvm_monitor):
         self.pend = {p: deque() for p in range(4)}    # requests in Req order, waiting for OrigData
         self.outstanding = {}                         # (port, src id, tag) -> UpliReqItem
         self.rd_beats = {}                            # same key -> RdRsp beats so far
+        self.depth = [0] * 4                          # outstanding requests per port
+        self.run = 0                                  # consecutive cycles with a Req or OrigData beat
+        self.cov = None                               # UpliCoverage, set by the agent when collecting
         self.c = 0
         self.n_req = self.n_rsp = 0
 
@@ -82,6 +85,14 @@ class UpliMonitor(uvm_monitor):
                 for e in self.tdm[ch].cycle(port[ch]):
                     ck.fail("UPLI-TDM-1", f"{ch} {e}", c)
 
+        busy = beats["req"] is not None or beats["orig"] is not None
+        if busy:
+            self.run += 1
+        elif self.run:
+            if self.cov:
+                self.cov.sample_run(self.run)
+            self.run = 0
+
         if beats["req"] is not None:
             self.on_req(beats["req"])
         if beats["orig"] is not None:
@@ -102,6 +113,8 @@ class UpliMonitor(uvm_monitor):
             if ck.expect(1 <= n <= 4, "UPLI-CR-3", f"{ch} port {p}: {n} credits in one return", c):
                 good.append((p, cls, n))
         b = None
+        if self.cov and good:
+            self.cov.sample_credit(ch, returns=[n for _, _, n in good])
         if beat is not None:
             p, cls = beat.port_id, POOL if beat.pool else beat.vc
             ok = ck.expect(full, "UPLI-CONN-2", f"{ch} beat before connected", c)
@@ -109,6 +122,9 @@ class UpliMonitor(uvm_monitor):
             ok = ok and ck.expect(m.cnt[p][cls] > 0, "UPLI-CR-2", f"{ch} beat on port {p} class {cls} without credit", c)
             b = (p, cls) if ok else None
         m.cycle(good, idn, b)
+        if self.cov and b is not None:
+            kind = "pool" if b[1] == POOL else "vc"
+            self.cov.sample_credit(ch, used=kind, exhausted=kind if m.cnt[b[0]][b[1]] == 0 else None)
 
     # ------------------------------------------------------------------ transactions
     def on_req(self, h):
@@ -116,6 +132,8 @@ class UpliMonitor(uvm_monitor):
         k = it.key()
         self.chk.expect(k not in self.outstanding, "UPLI-TAG-1", f"tag {h.tag} reused: {it}", self.c)
         self.outstanding[k] = it
+        it.depth = self.depth[h.port_id]
+        self.depth[h.port_id] += 1
         self.pend[h.port_id].append(it)
         self.publish_reqs(h.port_id)
 
@@ -128,13 +146,18 @@ class UpliMonitor(uvm_monitor):
         self.chk.expect(b.offset == i and b.last == int(i == it.nb - 1), "UPLI-DATA-1",
                         f"beat {i} of {it}: Offset {b.offset} Last {b.last}", self.c)
         it.beats.append(b)
+        if self.cov:
+            self.cov.sample_wdata(it, b)
         self.publish_reqs(p)
 
     def publish_reqs(self, p):
         q = self.pend[p]
         while q and len(q[0].beats) == q[0].data_beats:
             self.n_req += 1
-            self.req_ap.write(q.popleft())
+            it = q.popleft()
+            if self.cov:
+                self.cov.sample_req(it, "pool" if it.hdr.pool else "vc", it.depth)
+            self.req_ap.write(it)
 
     def match(self, r, kind):
         k = (r.port_id, r.dst_phys_acc_id, r.tag)
@@ -157,17 +180,24 @@ class UpliMonitor(uvm_monitor):
         got.append(b)
         if b.last or len(got) == it.nb:
             del self.rd_beats[k]
-            del self.outstanding[k]
-            self.n_rsp += 1
-            self.rsp_ap.write(UpliRspItem(req=it, rd=got, cycle=self.c))
+            self.complete(k, UpliRspItem(req=it, rd=got, cycle=self.c))
 
     def on_wr(self, w):
         it, k = self.match(w, "WrRsp")
         if it is None:
             return
+        self.complete(k, UpliRspItem(req=it, wr=w, cycle=self.c))
+
+    def complete(self, k, r):
+        it = r.req
         del self.outstanding[k]
+        self.depth[it.port] -= 1
+        if self.cov:
+            # out of order: an older request on the same port is still waiting
+            ooo = any(o.port == it.port and o.cycle < it.cycle for o in self.outstanding.values())
+            self.cov.sample_rsp(r, ooo)
         self.n_rsp += 1
-        self.rsp_ap.write(UpliRspItem(req=it, wr=w, cycle=self.c))
+        self.rsp_ap.write(r)
 
     # ------------------------------------------------------------------ end of test
     def check_phase(self):

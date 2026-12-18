@@ -1,39 +1,208 @@
-"""UPLI functional coverage (first cut: counted bins, reported at the end of the test).
+"""UPLI functional coverage on cocotb-coverage.
 
-TODO: move to cocotb-coverage (CoverPoint / CoverCross) and export the coverage database.
+Goals come from the spec, not from what the stimulus can do: bins nobody can hit yet (atomics, collective
+responses, poisoned data, ...) show up as holes, and the hole list is the to-do list.
+
+Coverage tree: upli_<prefix>.<group>.<point>, groups (spec sections in GROUP_SPEC):
+  req     command, beats, start chunk, port, VC, credit class, crosses
+  wdata   ByteEnable pattern, poisoned beats
+  rsp     status, RspType, DataError, beats, latency, ordering
+  credit  credit class used / return size / exhaustion per channel
+  flow    outstanding depth, Tag range (wrap), TDM busy runs
+
+The monitor calls sample_*(); at the end of the test the component exports its tree to
+$COV_DIR/<tag>_<prefix>.yml (tag from ConfigDB "cov_tag"; no tag or no COV_DIR: no export) and removes it
+from the global coverage_db, so the next test in the same simulation starts from zero.
+ualink_vip.covreport merges the files and reports holes.
 """
 from __future__ import annotations
 
-from collections import Counter
+import os
 
-from pyuvm import uvm_subscriber
+import yaml
+from cocotb_coverage.coverage import CoverCross, CoverItem, CoverPoint, coverage_db, coverage_section
+from pyuvm import ConfigDB, uvm_component
 
-from ualink._gen import ReqCmd
+from ualink._gen import REQ_CMD_HAS_BE, REQ_CMD_INFO, REQ_CMD_VDC_RANGES, ReqCmd, RdrspStatus, RspTypeInfo, WrrspStatus
 
-# bins: cmd x beats, port, vc x credit class
-CMDS = (ReqCmd.READ, ReqCmd.WRITE, ReqCmd.WRITE_FULL)
+ALL_BE = (1 << 64) - 1
+
+GROUP_SPEC = {
+    "req": "2.7, Tables 2-2, 2-12",
+    "wdata": "2.7, Table 2-21",
+    "rsp": "2.7, Tables 2-15 to 2-19",
+    "credit": "2.6",
+    "flow": "2.5, 2.7",
+}
 
 
-class UpliCoverage(uvm_subscriber):
+def cmd_name(cmd):
+    cmd = int(cmd)
+    if cmd in ReqCmd._value2member_map_:
+        return ReqCmd(cmd).name
+    for name, lo, hi, *_ in REQ_CMD_VDC_RANGES:
+        if lo <= cmd <= hi:
+            return name
+    return f"0x{cmd:02x}"
+
+
+CMD_BINS = [cmd_name(c) for c in sorted(REQ_CMD_INFO)] + [r[0] for r in REQ_CMD_VDC_RANGES]
+RW_CMDS = ["READ", "WRITE", "WRITE_FULL", "WRITE_MULTICAST", "WRITE_FULL_MULTICAST"]
+BE_BINS = ["all", "none", "single", "contig", "sparse"]
+RD_STATUS = [s.name for s in RdrspStatus]
+WR_STATUS = [s.name for s in WrrspStatus]
+RSP_TYPE = [t.name for t in RspTypeInfo]
+LAT_BINS = ["<16", "16-63", "64-255", ">=256"]
+DEPTH_BINS = ["1", "2-4", "5-16", "17-64", ">64"]
+TAG_BINS = ["0", "1-1023", "1024-2046", "2047"]
+RUN_BINS = ["1", "2+", "sustained"]
+CHANNELS = ("req", "orig", "rd", "wr")
+
+
+def be_kind(be):
+    if be == ALL_BE:
+        return "all"
+    if be == 0:
+        return "none"
+    if be & (be - 1) == 0:
+        return "single"
+    low = be & -be
+    return "contig" if (be + low) & be == 0 else "sparse"
+
+
+def bucket(v, edges, labels):
+    """labels[i] for the first edge v < edges[i], else the last label."""
+    for e, lab in zip(edges, labels):
+        if v < e:
+            return lab
+    return labels[-1]
+
+
+def _sink(s):
+    return None
+
+
+class UpliCoverage(uvm_component):
     def build_phase(self):
-        self.hits = Counter()
+        self.cfg = self.get_parent().cfg
+        try:
+            self.tag = ConfigDB().get(self, "", "cov_tag")
+        except Exception:
+            self.tag = None
+        self.root = r = f"upli_{self.cfg.prefix}"
+        ports = [str(p) for p in range(self.cfg.num_ports)]
+        vcs = [str(v) for v in range(4)]
+        cp = CoverPoint
 
-    def write(self, it):
-        h = it.hdr
-        self.hits[("cmd_nb", int(it.cmd), it.nb)] += 1
-        self.hits[("port", it.port)] += 1
-        self.hits[("vc_cls", it.vc, "pool" if h.pool else "vc")] += 1
+        def pt(name, key, bins):
+            return cp(f"{r}.{name}", xf=lambda s, k=key: s.get(k), bins=bins)
 
-    def goals(self, num_ports, num_vc):
-        g = {("cmd_nb", int(c), n) for c in CMDS for n in range(1, 5)}
-        g |= {("port", p) for p in range(num_ports)}
-        g |= {("vc_cls", v, k) for v in range(num_vc) for k in ("pool", "vc")}
-        return g
+        self._req = coverage_section(
+            pt("req.cmd", "cmd", CMD_BINS),
+            pt("req.rw_cmd", "cmd", RW_CMDS),
+            pt("req.beats", "beats", ["1", "2", "3", "4"]),
+            pt("req.chunk", "chunk", ["0", "1", "2", "3"]),
+            pt("req.port", "port", ports),
+            pt("req.vc", "vc", vcs),
+            pt("req.cls", "cls", ["vc", "pool"]),
+            CoverCross(f"{r}.req.rw_cmd_x_beats", items=[f"{r}.req.rw_cmd", f"{r}.req.beats"]),
+            CoverCross(f"{r}.req.port_x_vc_x_cls", items=[f"{r}.req.port", f"{r}.req.vc", f"{r}.req.cls"]),
+        )(_sink)
+        self._wdata = coverage_section(
+            pt("wdata.be", "be", BE_BINS),
+            pt("wdata.poison", "poison", ["clean", "poisoned"]),
+        )(_sink)
+        self._rsp = coverage_section(
+            pt("rsp.rd_status", "rd_status", RD_STATUS),
+            pt("rsp.wr_status", "wr_status", WR_STATUS),
+            pt("rsp.rsp_type", "rsp_type", RSP_TYPE),
+            pt("rsp.data_error", "data_error", ["clean", "error"]),
+            pt("rsp.rd_beats", "rd_beats", ["1", "2", "3", "4"]),
+            pt("rsp.latency", "latency", LAT_BINS),
+            pt("rsp.order", "order", ["in_order", "out_of_order"]),
+            pt("rsp.kind", "kind", ["read", "write"]),
+            CoverCross(f"{r}.rsp.kind_x_order", items=[f"{r}.rsp.kind", f"{r}.rsp.order"]),
+        )(_sink)
+        self._credit = coverage_section(*[
+            pt(f"credit.{ch}_{what}", f"{ch}_{what}", bins)
+            for ch in CHANNELS
+            for what, bins in (("cls", ["vc", "pool"]), ("ret", ["1", "2", "3", "4"]),
+                               ("exhaust", ["vc", "pool"]))
+        ])(_sink)
+        self._flow = coverage_section(
+            pt("flow.depth", "depth", DEPTH_BINS),
+            pt("flow.tag", "tag", TAG_BINS),
+            pt("flow.req_run", "req_run", RUN_BINS),
+        )(_sink)
+
+    # ------------------------------------------------------------------ sampling (called by the monitor)
+    def sample_req(self, it, cls, depth):
+        name = cmd_name(it.cmd)
+        self._req({"cmd": name, "beats": str(it.nb), "chunk": str((it.addr >> 6) & 3), "port": str(it.port),
+                   "vc": str(it.vc), "cls": cls})
+        self._flow({"depth": bucket(depth + 1, (2, 5, 17, 65), DEPTH_BINS),
+                    "tag": bucket(it.tag, (1, 1024, 2047, 2048), TAG_BINS)})
+
+    def sample_wdata(self, it, beat):
+        s = {"poison": "poisoned" if beat.error else "clean"}
+        if int(it.cmd) in REQ_CMD_HAS_BE:
+            s["be"] = be_kind(beat.byte_en)
+        self._wdata(s)
+
+    def sample_rsp(self, r, ooo):
+        s = {"order": "out_of_order" if ooo else "in_order",
+             "latency": bucket(r.cycle - r.req.cycle, (16, 64, 256), LAT_BINS)}
+        if r.wr is not None:
+            s.update(kind="write", wr_status=_name(WrrspStatus, r.wr.status), rsp_type=_name(RspTypeInfo, r.wr.rsp_type))
+        else:
+            s.update(kind="read", rd_status=_name(RdrspStatus, max(b.status for b in r.rd)),
+                     rsp_type=_name(RspTypeInfo, r.rd[0].rsp_type), rd_beats=str(len(r.rd)),
+                     data_error="error" if any(b.data_error for b in r.rd) else "clean")
+        self._rsp(s)
+
+    def sample_credit(self, ch, used=None, returns=(), exhausted=None):
+        if used is not None:
+            self._credit({f"{ch}_cls": used})
+        for n in returns:
+            self._credit({f"{ch}_ret": str(n)})
+        if exhausted is not None:
+            self._credit({f"{ch}_exhaust": exhausted})
+
+    def sample_run(self, n):
+        self._flow({"req_run": "sustained" if n >= 2 * self.cfg.num_ports and n >= 4 else ("1" if n == 1 else "2+")})
+
+    # ------------------------------------------------------------------ end of test
+    def items(self):
+        r = self.root
+        return {k: v for k, v in coverage_db.items() if k == r or k.startswith(r + ".")}
 
     def report_phase(self):
-        cfg = self.get_parent().cfg
-        g = self.goals(cfg.num_ports, cfg.num_vc)
-        hit = {k for k in g if self.hits[k]}
-        miss = sorted(g - hit, key=str)
-        self.logger.info(f"UPLI {cfg.prefix} coverage: {len(hit)}/{len(g)} bins"
-                         + (f"; missed {miss[:8]}{' ...' if len(miss) > 8 else ''}" if miss else ""))
+        its = self.items()
+        parts = []
+        for g in GROUP_SPEC:
+            node = its.get(f"{self.root}.{g}")
+            if node is not None and node.size:
+                parts.append(f"{g} {node.coverage}/{node.size}")
+        self.logger.info(f"UPLI {self.cfg.prefix} coverage: " + ", ".join(parts))
+        out = os.environ.get("COV_DIR")
+        if out and self.tag:
+            os.makedirs(out, exist_ok=True)
+            data = {"meta": {"tag": self.tag, "prefix": self.cfg.prefix, "num_ports": self.cfg.num_ports},
+                    "items": {}}
+            for k, it in its.items():
+                if type(it) is CoverItem:
+                    continue
+                data["items"][k] = {"at_least": it.at_least,
+                                    "bins": {_key(b): h for b, h in it.detailed_coverage.items()}}
+            with open(os.path.join(out, f"{self.tag}_{self.cfg.prefix}.yml"), "w") as f:
+                yaml.safe_dump(data, f, sort_keys=True)
+        for k in its:                                   # the next test in this simulation starts from zero
+            del coverage_db[k]
+
+
+def _name(enum, v):
+    return enum(v).name if v in enum._value2member_map_ else f"0x{v:x}"
+
+
+def _key(b):
+    return " x ".join(b) if isinstance(b, tuple) else str(b)
