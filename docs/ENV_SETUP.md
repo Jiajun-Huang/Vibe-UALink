@@ -55,7 +55,9 @@ make waves T=station2                  # opens build/station2/dump.fst in Surfer
 
 - Each test builds and runs in its own `build/<name>/` directory, so its `dump.fst` lands there.
 - FST with `--trace-structs`: packed structs appear with their fields.
-- On WSL, Surfer opens through WSLg. The native Windows build of Surfer (https://surfer-project.org)
+- On WSL, Surfer opens through WSLg. `make waves` clears `WAYLAND_DISPLAY` so it uses X11: its
+  Wayland backend panics under WSLg ("Error dispatching event loop"). Run it by hand the same way:
+  `WAYLAND_DISPLAY= surfer build/<name>/dump.fst`. The native Windows build of Surfer (https://surfer-project.org)
   can also open the files directly at `\\wsl.localhost\Ubuntu-24.04\...\build\<name>\dump.fst`.
 - GTKWave (in OSS CAD Suite) reads the same files: `gtkwave build/<name>/dump.fst`.
 

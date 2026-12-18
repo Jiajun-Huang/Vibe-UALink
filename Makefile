@@ -74,7 +74,8 @@ test:
 
 waves:
 	@test -n "$(T)" || { echo "usage: make waves T=<test build dir, e.g. station2>"; ls build/*/dump.fst 2>/dev/null; exit 1; }
-	$(SURFER) build/$(T)/dump.fst
+	@# X11 rather than Wayland: Surfer's Wayland backend panics under WSLg (works fine through XWayland)
+	WAYLAND_DISPLAY= $(SURFER) build/$(T)/dump.fst
 
 # Generic (technology independent) synthesis of one block: relative size, and proof that it synthesizes
 # without latches. SYNTH_PARAMS overrides top parameters, e.g. SYNTH_PARAMS="NUM_PORTS=2 SEC=1".
