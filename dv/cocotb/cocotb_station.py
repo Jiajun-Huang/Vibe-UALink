@@ -30,22 +30,25 @@ def field(v, i, w):
     return (v >> (i * w)) & ((1 << w) - 1)
 
 
-async def run(dut, name, n_req, pl_cfg, max_cycles=400000):
+async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_kw=None):
+    """make_pl(dut, rng) -> a PL model in place of StationPl (tb_station_rs: rs_pl.RsPl)."""
     rng = random.Random(SEED * 7919 + zlib.crc32(name.encode()) + NP)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     issued = {}
     ids = {"a": 21, "b": 6}
     ag = {s: Agent(dut, s, ids[s], [ids["b" if s == "a" else "a"]], NP, n_req, AGENT_CAPS,
-                   random.Random(rng.random()), issued)
+                   random.Random(rng.random()), issued, **(agent_kw or {}))
           for s in ("a", "b")}
     connect(list(ag.values()))
-    pl = StationPl(dut, NP, R2V, pl_cfg, random.Random(rng.random()))
+    pl = make_pl(dut, random.Random(rng.random())) if make_pl else \
+        StationPl(dut, NP, R2V, pl_cfg, random.Random(rng.random()))
     for a in ag.values():
         a.reset_outputs()
     for s in ("a", "b"):
-        for n in ("tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start", "tx_pd_port_id", "rx_pd_valid",
-                  "rx_pd_flit_start", "rx_pd_data_err", "rx_pd_data", "rx_pd_link_event", "rx_pd_port_id",
-                  "dl_fw_enable"):
+        pins = ("pcs_rx_valid", "pcs_rx_port_id", "pcs_rx_n", "pcs_rx_blk") if make_pl else \
+            ("tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start", "tx_pd_port_id", "rx_pd_valid",
+             "rx_pd_flit_start", "rx_pd_data_err", "rx_pd_data", "rx_pd_link_event", "rx_pd_port_id")
+        for n in pins + ("dl_fw_enable",):
             getattr(dut, f"{s}_{n}").value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 5)
@@ -104,6 +107,8 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=400000):
     # credits: what the station released to us is all back with us, and vice versa
     for s, a in ag.items():
         st = getattr(dut, f"u_{s}")
+        if make_pl:
+            st = st.u_station                                  # ualink_station_rs
         for ch, (pool, vc) in CAPS_STATION.items():
             t = a.tx[f"o_{ch}" if ch in ("req", "orig") else f"c_{ch}"]
             for p in range(NP):

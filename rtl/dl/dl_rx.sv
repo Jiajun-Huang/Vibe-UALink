@@ -51,7 +51,11 @@ module dl_rx
   logic [3:0]             lfc_q;         // slots into the current local-fault flit time
 
   assign rd_beats = buf_q[rd_sel];
-  assign le_lf    = slot && rx_link_event == EV_LF;
+  // local fault: lf_slot in this port's slots; le_lf holds it between them, so dl_link sees a level
+  // (with NP > 1 its fault-delay count would otherwise restart every cycle)
+  logic lf_slot, lf_q;
+  assign lf_slot  = slot && rx_link_event == EV_LF;
+  assign le_lf    = slot ? lf_slot : lf_q;
   assign le_idle  = slot && rx_link_event == EV_IDLE;
   assign le_rf    = slot && rx_link_event == EV_RF;
   assign le_ctrl  = slot && rx_link_event != EV_NOP && rx_link_event != EV_BAD && rx_link_event != EV_LF;
@@ -63,7 +67,7 @@ module dl_rx
   logic [23:0]  hdr;
   logic [3:0]   b;
 
-  assign beat  = slot && rx_valid && !le_lf;
+  assign beat  = slot && rx_valid && !lf_slot;
   assign first = beat && rx_flit_start;
   assign b     = first ? 4'd0 : b_q;
   assign done  = beat && (in_q || first) && b == 4'd9;
@@ -94,7 +98,7 @@ module dl_rx
 
   assign push_a  = judge;                               // the DL flit judged in this slot
   assign d_a     = {judge_buf_q, !(judge_ok_q && !rx_data_err), judge_hdr_q};
-  assign push_b  = badev || (le_lf && lfc_q == 4'd0);   // a bad flit from the PL, or a local-fault flit time
+  assign push_b  = badev || (lf_slot && lfc_q == 4'd0);   // a bad flit from the PL, or a local-fault flit time
   assign d_b     = {w_q, 1'b1, 24'h0};
   assign le_flit = push_a || badev;
   assign le_good = push_a && judge_ok_q && !rx_data_err;
@@ -119,8 +123,10 @@ module dl_rx
       judge_buf_q <= 1'b0;
       judge_hdr_q <= '0;
       lfc_q       <= '0;
+      lf_q        <= 1'b0;
     end else begin
-      if (le_lf) begin
+      if (slot) lf_q <= lf_slot;
+      if (lf_slot) begin
         in_q  <= 1'b0;                                  // local fault: drop the flit in progress
         lfc_q <= (int'(lfc_q) == FLIT_SLOTS - 1) ? 4'd0 : lfc_q + 4'd1;
       end else if (slot) begin

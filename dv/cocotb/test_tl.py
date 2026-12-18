@@ -63,6 +63,18 @@ def test_station(np_):
         f"station{np_}", env)
 
 
+RS_SRC = [ROOT / "rtl/pl/rs_pkg.sv"] + [ROOT / f"rtl/pl/{m}.sv" for m in ("rs_tx", "rs_rx", "ualink_rs")]
+
+
+@pytest.mark.parametrize("np_", [1, 2, 4])
+def test_station_rs(np_):
+    params = dict(NUM_PORTS=np_, UPLI_REQ_POOL=2, UPLI_ORIG_POOL=4, UPLI_RD_POOL=4, UPLI_WR_POOL=2, UPLI_VC=1,
+                  TL_REQ_Q=4, TL_RSP_Q=4, TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3)
+    env = {k: str(v) for k, v in params.items()}
+    run("tb_station_rs", STATION_SRC + RS_SRC + [ROOT / "rtl/top/ualink_station_rs.sv", HERE / "tb/tb_station_rs.sv"],
+        "cocotb_station_rs", params, f"station_rs{np_}", env)
+
+
 SWITCH_SRC = STATION_SRC + [ROOT / "rtl/inc/inc_pkg.sv"] + \
     [ROOT / f"rtl/switch/{m}.sv" for m in ("sw_xbar", "sw_route_table", "sw_inc", "ualink_switch")]
 
@@ -80,3 +92,8 @@ INC_SRC = [ROOT / "rtl/inc/inc_pkg.sv"]
 
 def test_inc_alu():
     run("tb_inc_alu", INC_SRC + [HERE / "tb/tb_inc_alu.sv"], "cocotb_inc_alu", {}, "inc_alu")
+
+
+@pytest.mark.parametrize("np_", [1, 2, 4])
+def test_rs(np_):
+    run("tb_rs", RS_SRC + [HERE / "tb/tb_rs.sv"], "cocotb_rs", dict(NP=np_, R2V=3), f"rs_np{np_}", {"NP": str(np_)})

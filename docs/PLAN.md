@@ -50,7 +50,7 @@ Considered but not chosen: Chisel/SpinalHDL (generated code is hard to hand over
 | Environment | **OSS CAD Suite** (YosysHQ's all-in-one binaries: Verilator/Yosys/SBY/iverilog/GTKWave) + Python venv, all installed inside the repo | — |
 | CI | GitHub Actions (optional) | — |
 
-Runtime environment: **WSL Ubuntu 24.04**. A Linux server can use the same install script, `scripts/setup_oss_tools.sh`, or `docker/Dockerfile` for an identical setup. See `docs/ENV_SETUP.md`.
+Runtime environment: **WSL Ubuntu 24.04**. A Linux server can use the same install script, `spec/scripts/setup_oss_tools.sh`, for an identical setup. See `docs/ENV_SETUP.md`.
 
 ## 4. Architecture (RTL hierarchy)
 
@@ -68,6 +68,10 @@ ualink_station                accelerator-side UALink station, NUM_PORTS = 1/2/4
      └─ ualink_dl             640 B DL flits, CRC, link level replay, link states, messages (M6):
                               dl_pack, dl_llr, dl_tx, dl_rx, dl_unpack, dl_msg, dl_link
  (DL-PL TDM in the top)       DL-to-PL interface of DL Appendix B, TDM over the ports (M6)
+ualink_station_rs             full node down to the RS-PCS interface (M10): ualink_station + ualink_rs
+ └─ ualink_rs                 Reconciliation Sublayer, NP ports: rs_tx (codeword scheduler: DL / Idle /
+                              Fault / PwrDn flits, AMs, RAMs, rate matching), rs_rx (framing, link events,
+                              link fault state machine); 64B/66B words of 8 blocks to / from the PCS
 ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_stack per station
  ├─ ualink_stack              the station's link side, shared with ualink_station: TL + DL per port, DL-PL TDM
  ├─ sw_route_table x N        per-port Route Table (9.7), 4th lookup for INC members
@@ -97,6 +101,7 @@ ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_s
 | M6 | DL (DL spec ch. 2) + parameterised end-to-end station: UPLI ports (TDM, credits, handshake) + TL + DL per port | ✅ Two stations over a PL model, NUM_PORTS = 1/2/4: random UPLI reads/writes delivered end to end with CRC errors, FEC fails and dropped flits recovered by link level replay; DL flits rule-checked by the model; all credits returned. DL pair tests add burst errors, local faults and link down / up. See `docs/design/dl_station.md` |
 | M7 | Switch (CS ch. 9): per-port TL + DL, Route Tables, non-blocking request / response crossbars | ✅ 4 accelerators + 1 switch, NUM_PORTS = 1/2/4: all-to-all random traffic incl. U-turn, hot spot, lossy links; no loss, no deadlock, denied IDs dropped and counted, all credits home. See `docs/design/switch.md` |
 | M8 | INC Collective Primitives (CS 6.2): Group Table, ReadReduce / WriteMulticast / WriteFullMulticast / AtomicNRMulticast replication, response and data reduction for every ReduceOp / DataType (Table 2-5) and rounding mode | ✅ Python model (bit-exact with numpy); reduction ALU bit-exact with the model for every ReduceOp / DataType × RoundMode; engine in the switch (`sw_inc`): Collectives mixed with ordinary traffic at NUM_PORTS = 1/2/4, clean and lossy links, reduced data / status / data errors against the model, refusals answered TARGET ABORT. See `docs/design/inc.md` |
+| M10 | Reconciliation Sublayer (DL/PL 3.2, 3.3.5, 3.3.7, 3.8, App. B): DL flits <-> 64B/66B blocks, control flits, AM / RAM / rate matching, link fault signaling, link events | ✅ Python model + PCS / channel model; `ualink_rs` in lockstep with the model at NP = 1/2/4 (AM Flits, FEC failures, bad headers, Idle insertion / deletion, Local Faults, PwrDn + RAM power up); two full nodes (`ualink_station_rs`) end to end over the 64B/66B channel, incl. a bidirectional back-to-back stress test. See `docs/design/rs.md` |
 | M9 | INC Block Collectives (CS 6.3): control-block queues, allocate / deallocate / invoke, BlockRead / BlockWriteFull engine, strided access, status buffers | BROADCAST / REDUCE / ALL-REDUCE end to end against the model |
 | M10 | RAS + interface reset/connection | Error-injection scenarios handled as chapter 3 requires |
 | M11 | Security (AES-GCM) | As needed |
