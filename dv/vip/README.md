@@ -132,7 +132,9 @@ spec, not the stimulus: what the VIP cannot generate yet shows up as holes.
 bash dv/vip/cov_regress.sh 4        # 4 seeds x NUM_PORTS 1/2/4 -> build/cov/report.md, merged.yml
 ```
 
-`build/cov/report.md` lists every hole with its spec section. The VIP now drives atomics, poisoned
+With 4 seeds: **185/199 bins (93.0%)**; credit, flow and wdata 100%, req 101/111, rsp 32/36 (illegal
+combinations such as doubleword-granular WriteFull are ignore bins, not goals). `build/cov/report.md` lists
+every hole with its spec section. The VIP now drives atomics, poisoned
 writes, doubleword-granular ranges, single-beat read responses and Isolation Mode; what stays open needs a
 switch / INC model or vendor definitions: Block / collective commands, INC_MIXED and the COLLECTIVE / BLOCK
 response types, READ_REDUCE, UPLI Write Messages and the VDC ranges.

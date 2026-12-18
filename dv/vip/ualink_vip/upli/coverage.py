@@ -115,7 +115,9 @@ class UpliCoverage(uvm_component):
             pt("req.atomic_op", "atomic_op", ATOMIC_OP_BINS),
             pt("req.atomic_size", "atomic_size", ATOMIC_SIZE_BINS),
             CoverCross(f"{r}.req.rw_cmd_x_beats", items=[f"{r}.req.rw_cmd", f"{r}.req.beats"]),
-            CoverCross(f"{r}.req.rw_cmd_x_align", items=[f"{r}.req.rw_cmd", f"{r}.req.align"]),
+            # WriteFull is whole 64 B beats only (CS 2.7.4.7): doubleword-granular WriteFull is illegal
+            CoverCross(f"{r}.req.rw_cmd_x_align", items=[f"{r}.req.rw_cmd", f"{r}.req.align"],
+                       ign_bins=[("WRITE_FULL", "dw"), ("WRITE_FULL_MULTICAST", "dw")]),
             CoverCross(f"{r}.req.port_x_vc_x_cls", items=[f"{r}.req.port", f"{r}.req.vc", f"{r}.req.cls"]),
         )(_sink)
         self._wdata = coverage_section(
@@ -187,6 +189,7 @@ class UpliCoverage(uvm_component):
 
     def sample_iso(self):
         self._flow({"iso": "isolated"})
+        self._rsp({"wr_status": "ISOLATE"})             # answers no request: status only
 
     def sample_run(self, n):
         self._flow({"req_run": "sustained" if n >= 2 * self.cfg.num_ports and n >= 4 else ("1" if n == 1 else "2+")})
