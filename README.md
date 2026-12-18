@@ -17,6 +17,7 @@ Everything is verified against a Python reference model with cocotb, Verilator a
 | INC Block Collectives | CS 6.3 | Submission Queues and Control Block Queues, Allocate / Deallocate (drain only) / Invoke, BROADCAST / REDUCE / ALL-REDUCE, strided and widening, Address Mask Register, status buffers, termination | Per-port SQ programs through the switch: status buffers and every output line against the model; lossy links |
 | Reconciliation Sublayer | DL/PL 3.2, 3.3.5, 3.3.7, 3.8, App. B | DL flits ↔ 64B/66B blocks; Idle / Fault / PwrDn / Start flits; AM and RAM markers; rate matching; link fault signaling; link events | Lockstep against the model; two full nodes end to end over a 64B/66B channel model, with a bidirectional stress test |
 | PCS / RS-FEC | DL/PL 3.3, 3.4 | Scrambler, 256b/257b transcoding, alignment markers, RS(544,514) encoder and full decoder (Berlekamp-Massey, Chien, Forney), alignment lock, FEC counters; 544-bit PMA interface | PCS against the model, bit-exact on transmit, with random bit offsets, symbol errors and power down; two full nodes linked at the PMA |
+| Security (UALinkSec) | CS 8.5 | Per-port engine at the UPLI boundary: AES-256-GCM encryption and 8-byte authentication tags, PCRC, KMAC256 key derivation, KeyDerive flows on a threshold, SW key swap between two master keys, integrity failure handling; TL AuthTags half-flits; `SEC_*` registers | AES / GCM / KMAC against published vectors; engine against the model with tampering; two stations and two register-managed `ualink_accel` end to end with key rolls and a swap |
 | Registers and RAS | CS 3.1 | APB3 register space generated from YAML (`docs/csr.md`); UPLI parity check / generation; TL Drop Mode on Link Down or UPLI Control Errors, ISOLATE responses, poisoning of Data Errors, error log, counters, interrupt | Firmware that uses only the registers; Link Down and parity errors with Originators in Isolation Mode; registers against the hardware |
 
 Where the spec left a choice open, the interpretation is recorded in `docs/spec_notes/`. The design notes are in `docs/design/`.
@@ -24,7 +25,8 @@ Where the spec left a choice open, the interpretation is recorded in `docs/spec_
 ## What is not implemented
 
 * **Vendor-defined Block Collective types** (CTYPE 0x70-0x7F, 0xF0-0xFF): refused as invalid.
-* **Security** (UALinkSec: encryption, authentication).
+* **INC security** (CS 8.6), the UALinkSec swap timers, and more than one transaction in flight per port
+  direction in the security engine (its throughput is bounded by the GCM latency).
 * **SerDes and multi-lane PCS**: one PCS lane per PL (no lane distribution, codeword interleave or symbol multiplexing); the PMA / SerDes is a testbench channel model at the 544-bit word interface. The alignment marker values are transcribed from 802.3 and not checked against the published tables (`docs/spec_notes/pcs_notes.md`).
 * **Isolation Mode** belongs to the accelerator's UPLI Originator, outside this IP; the test agent models it. Recovery after Drop Mode is a station reset (Manageability spec).
 * **Physical implementation**: lint-clean and synthesizable by construction, but no synthesis, timing closure or area numbers yet; no functional-coverage closure.
@@ -48,7 +50,7 @@ The environment is cocotb (Python), not SV UVM: free simulators cannot run the U
 ## Layout
 
 ```
-rtl/          synthesizable SystemVerilog: common / upli / tl / dl / pl / switch / inc / top
+rtl/          synthesizable SystemVerilog: common / upli / tl / dl / pl / sec / switch / inc / top
 spec/yaml/    signal tables and field layouts extracted from the spec (source of truth for code generation)
 spec/scripts/ environment setup, code generation
 dv/           model (Python reference model) / cocotb (tests, agents, testbenches) / sva

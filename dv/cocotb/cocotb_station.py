@@ -21,6 +21,9 @@ SEED = int(os.environ.get("SEED", "1"))
 NP = int(os.environ.get("NUM_PORTS", "2"))
 R2V = int(os.environ.get("DL_R2V", "3"))
 RESIL = int(os.environ.get("DL_RESIL", "0"))          # Link Resiliency: two PLs per DL (tb_station_rs)
+SEC = int(os.environ.get("SEC", "0"))                  # UALinkSec on every port (tb_station_pair SEC = 1)
+SEC_THRESHOLD = 8                                      # transactions per derived key: many KeyDerive flows
+SEC_MK = [bytes(range(32)), bytes(range(100, 132))]
 CAPS_STATION = {k: (int(os.environ.get(f"UPLI_{k.upper()}_POOL", "2")), int(os.environ.get("UPLI_VC", "1")))
                 for k in ("req", "orig", "rd", "wr")}
 AGENT_CAPS = {"c_req": (3, 1), "c_orig": (6, 1), "o_rd": (6, 1), "o_wr": (3, 1)}
@@ -29,6 +32,24 @@ EV_NAMES = ["bad_rx", "replay", "replay_req", "llr_err", "unpack_err", "msg_err"
 
 def field(v, i, w):
     return (v >> (i * w)) & ((1 << w) - 1)
+
+
+def sec_cfg(en, start, acc_id, peer_id, threshold=SEC_THRESHOLD, enc=1, auth=1, pcrc=0, swap=0):
+    """sec_cfg_pkg::sec_cfg_t, packed (first field in the highest bits); peer 0 = peer_id, port p <-> port p."""
+    v = 0
+    for val, w in ((en, 1), (enc, 1), (auth, 1), (pcrc, 1), (start, 1), (swap, 1), (threshold, 32), (acc_id, 10),
+                   (0, 10), (peer_id, 10), (0, 20), (0b01, 2),
+                   (int.from_bytes(SEC_MK[1], "big"), 256), (int.from_bytes(SEC_MK[0], "big"), 256)):
+        v = (v << w) | val
+    return v
+
+
+def sec_stat(dut, s):
+    """sec_cfg_pkg::sec_stat_t of station s: {field: [per port]}."""
+    v = int(getattr(dut, f"{s}_sec_stat").value)
+    return {"auth_fail": [field(v, p, 16) for p in range(4)], "swaps": [field(v >> 64, p, 16) for p in range(4)],
+            "rolls": [field(v >> 128, p, 16) for p in range(4)], "err": [field(v >> 192, p, 2) for p in range(4)],
+            "failed": [field(v >> 200, p, 2) for p in range(4)], "ready": [field(v >> 208, p, 1) for p in range(4)]}
 
 
 def sub_states(dut, s, p):
@@ -72,11 +93,17 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_k
     await ClockCycles(dut.clk, 5)
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
+    if SEC and not firmware:                           # UALinkSec on: derive the keys while the links come up
+        for s in ("a", "b"):
+            getattr(dut, f"{s}_sec_cfg").value = sec_cfg(1, 1, ids[s], ids["b" if s == "a" else "a"])
     fw_wait = {(s, p): 0 for s in ("a", "b") for p in range(NP)}
     ev = {(s, p): [0] * 8 for s in ("a", "b") for p in range(NP)}
     up_at = None
     for cyc in range(max_cycles):
         await FallingEdge(dut.clk)
+        if SEC and not firmware and cyc == 0:
+            for s in ("a", "b"):
+                getattr(dut, f"{s}_sec_cfg").value = sec_cfg(1, 0, ids[s], ids["b" if s == "a" else "a"])
         ls = {}
         for s in ("a", "b"):
             st = int(getattr(dut, f"{s}_link_state").value)
@@ -109,7 +136,11 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_k
         if all(a.finished() for a in ag.values()) and (hook is None or hook.done):
             break
     else:
-        raise AssertionError(f"{name}: timeout; done {[(s, a.done, a.handled) for s, a in ag.items()]}")
+        extra = ""
+        if SEC:
+            extra = "; UALinkSec " + str({s: sec_stat(dut, s) for s in ("a", "b")})
+        raise AssertionError(f"{name}: timeout; done {[(s, a.done, a.handled) for s, a in ag.items()]}; link up at "
+                             f"{up_at}{extra}")
     # let every credit go home
     for _ in range(settle):
         await FallingEdge(dut.clk)
@@ -127,6 +158,14 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_k
                       f"tl flits {c.tl_count}, ev {dict(zip(EV_NAMES, ev[k]))}")
     dut._log.info(f"{name}: NUM_PORTS {NP}, {n_req} requests per port each way, link up at {up_at}, "
                   f"done at {cyc}; channel {pl.stats}")
+    if SEC:
+        for s in ("a", "b"):
+            st = sec_stat(dut, s)
+            dut._log.info(f"{name} {s}: UALinkSec {st}")
+            for p in range(NP):
+                assert st["ready"][p] and not st["failed"][p] and not st["err"][p] and not st["auth_fail"][p], \
+                    f"{s} port {p}: UALinkSec status {st}"
+                assert st["rolls"][p] >= 2, f"{s} port {p}: too few KeyDerive flows {st['rolls']}"
     for s in ("a", "b"):
         assert int(getattr(dut, f"{s}_upli_err").value) == 0, f"{s}: upli_err {getattr(dut, f'{s}_upli_err').value}"
         assert int(getattr(dut, f"{s}_tl_err").value) == 0, f"{s}: tl_err"

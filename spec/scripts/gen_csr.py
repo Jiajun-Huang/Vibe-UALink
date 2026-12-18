@@ -19,7 +19,7 @@ OUT_SV = ROOT / "rtl" / "top" / "ualink_csr.sv"
 OUT_PY = ROOT / "dv" / "model" / "ualink" / "csr_map.py"
 OUT_MD = ROOT / "docs" / "csr.md"
 HEADER = "Generated file, do not edit. Source: spec/yaml/csr.yaml, generator: spec/scripts/gen_csr.py"
-ACCESS = ("rw", "wp", "ro", "w1c", "cnt", "const")
+ACCESS = ("rw", "wo", "wp", "ro", "w1c", "cnt", "const")
 
 
 def expand(spec):
@@ -56,7 +56,7 @@ def gen_sv(spec, regs):
     outs, ins = [], []
     for name, addr, _, fields in regs:
         for f in fields:
-            if f["access"] in ("rw", "wp", "w1c"):
+            if f["access"] in ("rw", "wo", "wp", "w1c"):
                 outs.append(f"    output logic [{f['width'] - 1}:0] {f['name']},")
     for n, t in spec["inputs"].items():
         ins.append(f"    input  {t} {n},")
@@ -97,7 +97,7 @@ def gen_sv(spec, regs):
         for f in fields:
             n, w, a, r = f["name"], f["width"], f["access"], rng(f)
             sel = f"wr && paddr == A_{name}"
-            if a == "rw":
+            if a in ("rw", "wo"):
                 L += [f"  always_ff @(posedge clk) begin",
                       f"    if (!rst_n) {n} <= {w}'d{f.get('reset', 0)};",
                       f"    else if ({sel}) {n} <= pwdata[{r}];",
@@ -132,7 +132,7 @@ def gen_sv(spec, regs):
                 v = f"{f['width']}'h{f['value']:x}"
             elif a == "ro":
                 v = f["src"]
-            elif a == "wp":
+            elif a in ("wp", "wo"):
                 continue
             else:
                 v = f["name"]
@@ -158,14 +158,14 @@ def gen_md(spec, regs):
     L = ["# Register space (ualink_accel)", "", f"<!-- {HEADER} -->", "",
          "APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait states; an unmapped address "
          "answers `pslverr`. Port and PL fields are 4 wide whatever `NUM_PORTS` is (unused ones read 0). "
-         "Access: rw stored, wp write-1 pulse (reads 0), ro status, w1c sticky / write 1 to clear, cnt saturating "
+         "Access: rw stored, wo stored write-only (reads 0: secrets), wp write-1 pulse (reads 0), ro status, w1c sticky / write 1 to clear, cnt saturating "
          "counter (cleared by CTRL.cnt_clr), const.", "",
          "| Address | Register | Bits | Field | Access | Reset | Description |",
          "|---|---|---|---|---|---|---|"]
     for name, addr, desc, fields in regs:
         for k, f in enumerate(fields):
             reset = f"{f['value']:#x}" if f["access"] == "const" else str(f.get("reset", 0)) \
-                if f["access"] in ("rw", "wp", "w1c", "cnt") else ""
+                if f["access"] in ("rw", "wo", "wp", "w1c", "cnt") else ""
             d = f.get("desc", "") or (f.get("src", f.get("inc", "")) and f"`{f.get('src', f.get('inc'))}`")
             if k == 0 and desc:
                 d = f"{desc}. {d}" if d else desc

@@ -29,6 +29,7 @@ module sec_port
     input  logic [31:0]           cfg_threshold,      // transactions per derived key
     input  logic [9:0]            cfg_acc_id,
     input  logic [9:0]            cfg_port_num,
+    input  logic [NPEER-1:0]      cfg_peer_en,        // security resource in use (a peer accelerator)
     input  logic [NPEER-1:0][9:0] cfg_peer_id,
     input  logic [NPEER-1:0][9:0] cfg_peer_port,      // the port number each peer uses towards us
     input  logic [1:0][255:0]     cfg_master,         // master keys 0 / 1
@@ -310,10 +311,10 @@ module sec_port
   logic                         started;
 
   // ------------------------------------------------------------------ peer lookups
-  function automatic logic [PW:0] find(logic [9:0] id, logic [NPEER-1:0][9:0] ids);
+  function automatic logic [PW:0] find(logic [9:0] id, logic [NPEER-1:0][9:0] ids, logic [NPEER-1:0] ena);
     logic [PW:0] r;
     r = '0;
-    for (int p = NPEER - 1; p >= 0; p--) if (ids[p] == id) r = {1'b1, PW'(p)};
+    for (int p = NPEER - 1; p >= 0; p--) if (ena[p] && ids[p] == id) r = {1'b1, PW'(p)};
     return r;
   endfunction
 
@@ -336,7 +337,7 @@ module sec_port
     kn_p    = '0;
     for (int d = 1; d >= 0; d--) begin
       for (int p = NPEER - 1; p >= 0; p--) begin
-        if (init_pend[d][p] || !(d == 0 ? tx_nxt_v[p] : rx_nxt_v[p])) begin
+        if (cfg_peer_en[p] && (init_pend[d][p] || !(d == 0 ? tx_nxt_v[p] : rx_nxt_v[p]))) begin
           kn_v    = 1'b1;
           kn_dir  = d[0];
           kn_p    = PW'(p);
@@ -422,7 +423,7 @@ module sec_port
         tj_p = PW'(p);
         for (int k = 4; k >= 0; k--) if (jf[p][k]) tj_k = 3'(k);
       end
-      if (tx_stage[p] == 2'd0 && tx_used[p] >= cfg_threshold && tx_nxt_v[p]) begin
+      if (cfg_peer_en[p] && tx_stage[p] == 2'd0 && tx_used[p] >= cfg_threshold && tx_nxt_v[p]) begin
         tf_v = 1'b1;
         tf_p = PW'(p);
       end
@@ -436,9 +437,9 @@ module sec_port
       endcase
     end
     case (ta_sel)
-      2'd0:    ta_peer = find(a_req.dst_phys_acc_id, cfg_peer_id);
-      2'd1:    ta_peer = find(a_rd.dst_phys_acc_id, cfg_peer_id);
-      default: ta_peer = find(a_wr.dst_phys_acc_id, cfg_peer_id);
+      2'd0:    ta_peer = find(a_req.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
+      2'd1:    ta_peer = find(a_rd.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
+      default: ta_peer = find(a_wr.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
     endcase
   end
 
@@ -663,7 +664,7 @@ module sec_port
   logic [1:0]    ra_sel;
   always_comb begin
     logic [PW-1:0] p;
-    rq_peer = find(r_req.src_phys_acc_id, cfg_peer_id);
+    rq_peer = find(r_req.src_phys_acc_id, cfg_peer_id, cfg_peer_en);
     rd_peer = tag_peer[r_rd.tag];
     wr_peer = tag_peer[r_wr.tag];
     p       = rq_peer[PW-1:0];
@@ -875,7 +876,7 @@ module sec_port
       st_err       <= '0;
     end else if (start) begin
       started     <= 1'b1;
-      init_pend   <= '1;
+      init_pend   <= {cfg_peer_en, cfg_peer_en};
       tx_nxt_v    <= '0;
       rx_nxt_v    <= '0;
       tx_nxt_swap <= '0;
@@ -1016,9 +1017,9 @@ module sec_port
 
       // ---- SW key swap: every TX pair's next flow derives from the other master key, at once if idle
       if (swap_req) begin
-        swap_pend <= '1;
+        swap_pend <= cfg_peer_en;
         for (int p = 0; p < NPEER; p++) begin
-          if (tx_stage[p] == 2'd0 && !(t_out_done && tp_q == PW'(p) && tpost_q == P_SWREQ)) begin
+          if (cfg_peer_en[p] && tx_stage[p] == 2'd0 && !(t_out_done && tp_q == PW'(p) && tpost_q == P_SWREQ)) begin
             tx_nxt_swap[p] <= 1'b1;
             tx_nxt_v[p]    <= 1'b0;
             tx_used[p]     <= cfg_threshold;

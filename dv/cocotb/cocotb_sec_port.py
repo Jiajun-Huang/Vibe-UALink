@@ -222,6 +222,7 @@ async def run(dut, cfg: SecCfg, n: int, swap_at: int | None = None, tamper_at: i
     dut.cfg_threshold.value = cfg.threshold
     dut.cfg_acc_id.value = X
     dut.cfg_port_num.value = XP
+    dut.cfg_peer_en.value = 0b11
     dut.cfg_peer_id.value = PEERS[0][0] | (PEERS[1][0] << 10)
     dut.cfg_peer_port.value = PEERS[0][1] | (PEERS[1][1] << 10)
     dut.cfg_master.value = int.from_bytes(MK[0], "big") | (int.from_bytes(MK[1], "big") << 256)

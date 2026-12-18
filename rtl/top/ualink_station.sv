@@ -8,6 +8,9 @@
 //                The station is the Originator in this connection handshake.
 // Every UPLI beat carries its PortID: port p is UALink port p (its own TL, DL and PL).
 //
+// UALinkSec (CS 8.5, SEC = 1): a sec_port per port between the RAS drop gates and the TL protects the port's
+// transactions; the TL runs in authentication mode (AuthTags half-flits). sec_cfg / sec_stat: sec_cfg_pkg.
+//
 // RAS (CS 3.1, ualink_ras): in TL Drop Mode a port's beats between the UPLI blocks and its TL are dropped
 // in both directions (inbound beats still return their credits), and an ISOLATE Write Response goes to the
 // Originator on a port whose link went down.
@@ -45,7 +48,8 @@ module ualink_station
     parameter int DL_FAULT_DELAY  = 400,
     parameter int DL_LF_HOLD      = 300,
     parameter bit DL_RESIL        = 1'b0,
-    parameter int DL_UERR_HOLD    = 1000
+    parameter int DL_UERR_HOLD    = 1000,
+    parameter bit SEC             = 1'b0
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -126,7 +130,10 @@ module ualink_station
     output logic [7:0]                 upli_err,       // sticky: credit / TDM / buffer errors
     // ---------------- RAS (ualink_ras)
     input  ras_pkg::ras_ctl_t          ras_ctl,
-    output ras_pkg::ras_stat_t         ras_stat
+    output ras_pkg::ras_stat_t         ras_stat,
+    // ---------------- UALinkSec (SEC = 1)
+    input  sec_cfg_pkg::sec_cfg_t      sec_cfg,
+    output sec_cfg_pkg::sec_stat_t     sec_stat
 );
   localparam int NP = NUM_PORTS;
   if (NP != 1 && NP != 2 && NP != 4) begin : g_bad_np
@@ -262,21 +269,114 @@ module ualink_station
     assign iso_r[p]   = drop[p] && dn_wr_r[p];
   end
 
+  // ------------------------------------------------------------------ UALinkSec per port
+  logic [NP-1:0]           s_req_v, s_req_r, s_orig_v, s_orig_r, s_rd_v, s_rd_r, s_wr_v, s_wr_r;  // -> TL
+  logic [NP-1:0]           k_req_v, k_req_r, k_orig_v, k_orig_r, k_rd_v, k_rd_r, k_wr_v, k_wr_r;  // TL ->
+  upli_req_t      [NP-1:0] s_req, k_req;
+  upli_origdata_t [NP-1:0] s_orig, k_orig;
+  upli_rdrsp_t    [NP-1:0] s_rd, k_rd;
+  upli_wrrsp_t    [NP-1:0] s_wr, k_wr;
+  localparam int NPEER = sec_cfg_pkg::SEC_NPEER;
+  logic [NP-1:0]                  sec_ready;
+  logic [NP-1:0][15:0]            sec_rolls, sec_swaps, sec_afail;
+  logic [NP-1:0][NPEER-1:0]       sec_failed;
+  logic [NP-1:0][1:0]             sec_err;
+  function automatic logic [NPEER-1:0][9:0] peer_port(logic [NPEER-1:0][9:0] base, logic [9:0] p);
+    logic [NPEER-1:0][9:0] r;
+    for (int i = 0; i < NPEER; i++) r[i] = base[i] + p;
+    return r;
+  endfunction
+  always_comb begin
+    sec_stat = '0;
+    for (int p = 0; p < NP; p++) begin
+      sec_stat.ready[p]     = sec_ready[p];
+      sec_stat.failed[p]    = sec_failed[p];
+      sec_stat.err[p]       = sec_err[p];
+      sec_stat.rolls[p]     = sec_rolls[p];
+      sec_stat.swaps[p]     = sec_swaps[p];
+      sec_stat.auth_fail[p] = sec_afail[p];
+    end
+  end
+  if (!SEC) begin : g_sec_unused
+    logic unused_sec;
+    assign unused_sec = ^sec_cfg;
+  end
+  for (genvar p = 0; p < NP; p++) begin : g_sec
+    if (SEC) begin : g_on
+      sec_port #(.NPEER(sec_cfg_pkg::SEC_NPEER)) u_sec (
+          .clk, .rst_n, .en(sec_cfg.en), .cfg_enc(sec_cfg.enc), .cfg_auth(sec_cfg.auth), .cfg_pcrc(sec_cfg.pcrc),
+          .cfg_threshold(sec_cfg.threshold), .cfg_acc_id(sec_cfg.acc_id), .cfg_port_num(10'(p)),
+          .cfg_peer_en(sec_cfg.peer_en), .cfg_peer_id(sec_cfg.peer_id),
+          .cfg_peer_port(peer_port(sec_cfg.peer_port_base, 10'(p))),
+          .cfg_master(sec_cfg.master), .start(sec_cfg.start), .swap_req(sec_cfg.swap),
+          .ready(sec_ready[p]), .st_rolls(sec_rolls[p]), .st_swaps(sec_swaps[p]), .st_auth_fail(sec_afail[p]),
+          .st_failed(sec_failed[p]), .st_err(sec_err[p]),
+          .a_req_v(tl_req_v[p]), .a_req_r(tl_req_r[p]), .a_req(tl_req_d[p]),
+          .a_orig_v(tl_orig_v[p]), .a_orig_r(tl_orig_r[p]), .a_orig(tl_orig_d[p]),
+          .a_rd_v(tl_rd_v[p]), .a_rd_r(tl_rd_r[p]), .a_rd(tl_rd_d[p]),
+          .a_wr_v(tl_wr_v[p]), .a_wr_r(tl_wr_r[p]), .a_wr(tl_wr_d[p]),
+          .t_req_v(s_req_v[p]), .t_req_r(s_req_r[p]), .t_req(s_req[p]),
+          .t_orig_v(s_orig_v[p]), .t_orig_r(s_orig_r[p]), .t_orig(s_orig[p]),
+          .t_rd_v(s_rd_v[p]), .t_rd_r(s_rd_r[p]), .t_rd(s_rd[p]),
+          .t_wr_v(s_wr_v[p]), .t_wr_r(s_wr_r[p]), .t_wr(s_wr[p]),
+          .r_req_v(k_req_v[p]), .r_req_r(k_req_r[p]), .r_req(k_req[p]),
+          .r_orig_v(k_orig_v[p]), .r_orig_r(k_orig_r[p]), .r_orig(k_orig[p]),
+          .r_rd_v(k_rd_v[p]), .r_rd_r(k_rd_r[p]), .r_rd(k_rd[p]),
+          .r_wr_v(k_wr_v[p]), .r_wr_r(k_wr_r[p]), .r_wr(k_wr[p]),
+          .d_req_v(rx_req_v[p]), .d_req_r(rx_req_r[p]), .d_req(rx_req[p]),
+          .d_orig_v(rx_orig_v[p]), .d_orig_r(rx_orig_r[p]), .d_orig(rx_orig[p]),
+          .d_rd_v(rx_rd_v[p]), .d_rd_r(rx_rd_r[p]), .d_rd(rx_rd[p]),
+          .d_wr_v(rx_wr_v[p]), .d_wr_r(rx_wr_r[p]), .d_wr(rx_wr[p])
+      );
+    end else begin : g_off
+      assign sec_ready[p]  = 1'b1;
+      assign sec_rolls[p]  = '0;
+      assign sec_swaps[p]  = '0;
+      assign sec_afail[p]  = '0;
+      assign sec_failed[p] = '0;
+      assign sec_err[p]    = '0;
+      assign s_req_v[p]  = tl_req_v[p];
+      assign s_req[p]    = tl_req_d[p];
+      assign tl_req_r[p] = s_req_r[p];
+      assign s_orig_v[p] = tl_orig_v[p];
+      assign s_orig[p]   = tl_orig_d[p];
+      assign tl_orig_r[p] = s_orig_r[p];
+      assign s_rd_v[p]   = tl_rd_v[p];
+      assign s_rd[p]     = tl_rd_d[p];
+      assign tl_rd_r[p]  = s_rd_r[p];
+      assign s_wr_v[p]   = tl_wr_v[p];
+      assign s_wr[p]     = tl_wr_d[p];
+      assign tl_wr_r[p]  = s_wr_r[p];
+      assign rx_req_v[p]  = k_req_v[p];
+      assign rx_req[p]    = k_req[p];
+      assign k_req_r[p]   = rx_req_r[p];
+      assign rx_orig_v[p] = k_orig_v[p];
+      assign rx_orig[p]   = k_orig[p];
+      assign k_orig_r[p]  = rx_orig_r[p];
+      assign rx_rd_v[p]   = k_rd_v[p];
+      assign rx_rd[p]     = k_rd[p];
+      assign k_rd_r[p]    = rx_rd_r[p];
+      assign rx_wr_v[p]   = k_wr_v[p];
+      assign rx_wr[p]     = k_wr[p];
+      assign k_wr_r[p]    = rx_wr_r[p];
+    end
+  end
+
   // ------------------------------------------------------------------ link side: TL + DL per port
   ualink_stack #(.NUM_PORTS(NP), .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA),
                  .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS), .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V),
                  .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT), .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT),
                  .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD), .DL_RESIL(DL_RESIL),
-                 .DL_LW_REQ(1'b1), .DL_UERR_HOLD(DL_UERR_HOLD)) u_stack (
+                 .DL_LW_REQ(1'b1), .DL_UERR_HOLD(DL_UERR_HOLD), .TL_AUTH(SEC)) u_stack (
       .clk, .rst_n,
-      .tx_req_valid(tl_req_v), .tx_req_ready(tl_req_r), .tx_req(tl_req_d),
-      .tx_orig_valid(tl_orig_v), .tx_orig_ready(tl_orig_r), .tx_orig(tl_orig_d),
-      .tx_rd_valid(tl_rd_v), .tx_rd_ready(tl_rd_r), .tx_rd(tl_rd_d),
-      .tx_wr_valid(tl_wr_v), .tx_wr_ready(tl_wr_r), .tx_wr(tl_wr_d),
-      .rx_req_valid(rx_req_v), .rx_req_ready(rx_req_r), .rx_req,
-      .rx_orig_valid(rx_orig_v), .rx_orig_ready(rx_orig_r), .rx_orig,
-      .rx_rd_valid(rx_rd_v), .rx_rd_ready(rx_rd_r), .rx_rd,
-      .rx_wr_valid(rx_wr_v), .rx_wr_ready(rx_wr_r), .rx_wr,
+      .tx_req_valid(s_req_v), .tx_req_ready(s_req_r), .tx_req(s_req),
+      .tx_orig_valid(s_orig_v), .tx_orig_ready(s_orig_r), .tx_orig(s_orig),
+      .tx_rd_valid(s_rd_v), .tx_rd_ready(s_rd_r), .tx_rd(s_rd),
+      .tx_wr_valid(s_wr_v), .tx_wr_ready(s_wr_r), .tx_wr(s_wr),
+      .rx_req_valid(k_req_v), .rx_req_ready(k_req_r), .rx_req(k_req),
+      .rx_orig_valid(k_orig_v), .rx_orig_ready(k_orig_r), .rx_orig(k_orig),
+      .rx_rd_valid(k_rd_v), .rx_rd_ready(k_rd_r), .rx_rd(k_rd),
+      .rx_wr_valid(k_wr_v), .rx_wr_ready(k_wr_r), .rx_wr(k_wr),
       .tx_dp_active, .tx_dp_command, .tx_dp_uerr, .tx_dp_valid, .tx_dp_flit_start, .tx_dp_port_id, .tx_dp_data,
       .tx_pd_ready, .tx_pd_port_id, .tx_pd_flit_start, .tx_pd_group_start,
       .rx_pd_valid, .rx_pd_port_id, .rx_pd_flit_start, .rx_pd_data, .rx_pd_data_err, .rx_pd_link_event,

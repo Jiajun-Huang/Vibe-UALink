@@ -19,6 +19,7 @@ module tb_accel
     parameter int TL_RSP_DATA    = 8,
     parameter int DL_REPLAY      = 16,
     parameter int DL_R2V         = 3,
+    parameter bit SEC            = 1'b0,
     localparam int NPL           = NUM_PORTS
 ) (
     input logic clk,
@@ -99,7 +100,7 @@ module tb_accel
       .UPLI_RD_POOL(UPLI_RD_POOL), .UPLI_RD_VC(UPLI_VC), .UPLI_WR_POOL(UPLI_WR_POOL), .UPLI_WR_VC(UPLI_VC), \
       .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA), .TL_RSP_DATA(TL_RSP_DATA), \
       .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(8192), .DL_FAULT_DELAY(800), .DL_LF_HOLD(600), \
-      .DL_UERR_HOLD(2000), .RS_AM_PERIOD(256), .RS_RAM_PERIOD(2), .RS_RM_PERIOD(32), .RS_GROUP(2) \
+      .DL_UERR_HOLD(2000), .RS_AM_PERIOD(256), .RS_RAM_PERIOD(2), .RS_RM_PERIOD(32), .RS_GROUP(2), .SEC(SEC) \
   ) u_``P ( \
       .clk, .rst_n, \
       .o_orig_clk_req(P``_o_orig_clk_req), .o_orig_clk_ack(P``_o_orig_clk_ack), \
@@ -131,6 +132,7 @@ module tb_accel
   logic [NPL-1:0][1:0] P``_rs_err; \
   logic [NPL-1:0][31:0] P``_fec_corr_cw, P``_fec_uncorr_cw, P``_fec_corr_sym; \
   ras_pkg::ras_stat_t P``_ras_stat; \
+  sec_cfg_pkg::sec_stat_t P``_sec_stat; \
   logic [3:0] P``_pl_off; \
   logic [NPL-1:0][1:0] P``_rs_link_fault; \
   logic [NPL-1:0] P``_pcs_lock; \
@@ -146,7 +148,8 @@ module tb_accel
   assign P``_fec_corr_cw = u_``P.u_phy.fec_corr_cw; \
   assign P``_fec_uncorr_cw = u_``P.u_phy.fec_uncorr_cw; \
   assign P``_fec_corr_sym = u_``P.u_phy.fec_corr_sym; \
-  assign P``_ras_stat = u_``P.u_phy.ras_stat;
+  assign P``_ras_stat = u_``P.u_phy.ras_stat; \
+  assign P``_sec_stat = u_``P.sec_stat;
 
   `STATION(a)
   `STATION(b)

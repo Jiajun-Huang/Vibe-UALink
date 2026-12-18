@@ -2,7 +2,7 @@
 
 <!-- Generated file, do not edit. Source: spec/yaml/csr.yaml, generator: spec/scripts/gen_csr.py -->
 
-APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait states; an unmapped address answers `pslverr`. Port and PL fields are 4 wide whatever `NUM_PORTS` is (unused ones read 0). Access: rw stored, wp write-1 pulse (reads 0), ro status, w1c sticky / write 1 to clear, cnt saturating counter (cleared by CTRL.cnt_clr), const.
+APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait states; an unmapped address answers `pslverr`. Port and PL fields are 4 wide whatever `NUM_PORTS` is (unused ones read 0). Access: rw stored, wo stored write-only (reads 0: secrets), wp write-1 pulse (reads 0), ro status, w1c sticky / write 1 to clear, cnt saturating counter (cleared by CTRL.cnt_clr), const.
 
 | Address | Register | Bits | Field | Access | Reset | Description |
 |---|---|---|---|---|---|---|
@@ -142,3 +142,45 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x304 | RAS_DROP_CNT | 31:0 | ras_drop_cnt | ro |  | Beats dropped in TL Drop Mode. `ras_stat.drop_cnt` |
 | 0x308 | RAS_POISON_CNT | 31:0 | ras_poison_cnt | ro |  | Beats poisoned for UPLI Data Errors. `ras_stat.poison_cnt` |
 | 0x30C | PAR_ERR | 18:0 | par_err_log | w1c | 0 | UPLI parity errors found (CS 3.1.1), per check. control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData |
+| 0x400 | SEC_CTRL | 0 | sec_en | rw | 0 | UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start. UALinkSec on (all ports); 0 resets the engines |
+|  |  | 1 | sec_enc | rw | 1 | encryption |
+|  |  | 2 | sec_auth | rw | 1 | authentication |
+|  |  | 3 | sec_pcrc | rw | 0 | PCRC (8.5.13), with authentication |
+|  |  | 8 | sec_start | wp | 0 | derive the initial keys from master key 0 (8.5.8) |
+|  |  | 9 | sec_swap | wp | 0 | SW key swap (8.5.7.4.2): every pair moves to the other master key |
+| 0x404 | SEC_THRESHOLD | 31:0 | sec_threshold | rw | 4294967295 | Transactions per derived key before a KeyDerive flow (8.5.7.4) |
+| 0x408 | SEC_PEER0 | 9:0 | sec_peer_id0 | rw | 0 | UALinkSec peer accelerator 0 (security resource 0 of every port). its accelerator ID |
+|  |  | 25:16 | sec_peer_port0 | rw | 0 | its port number linked to our port 0 (port p: + p) |
+|  |  | 31 | sec_peer_en0 | rw | 0 | resource in use |
+| 0x40C | SEC_PEER1 | 9:0 | sec_peer_id1 | rw | 0 | UALinkSec peer accelerator 1 (security resource 1 of every port). its accelerator ID |
+|  |  | 25:16 | sec_peer_port1 | rw | 0 | its port number linked to our port 0 (port p: + p) |
+|  |  | 31 | sec_peer_en1 | rw | 0 | resource in use |
+| 0x410 | SEC_STATUS | 3:0 | sec_ready | ro |  | UALinkSec status. per port: keys derived |
+|  |  | 11:4 | sec_failed | ro |  | per port, 2 bits (per peer): source stopped after an integrity failure (8.5.11) |
+|  |  | 19:12 | sec_err | ro |  | per port, 2 bits: [0] unknown peer, [1] reserved tag used by the accelerator |
+| 0x414 | SEC_SWAPS | 15:0 | sec_swaps0 | ro |  | Key swaps completed. port 0 |
+|  |  | 31:16 | sec_swaps1 | ro |  | port 1 |
+| 0x420 | SEC_CNT_P0 | 15:0 | sec_rolls0 | ro |  | UALinkSec counters of port 0. KeyDerive flows started |
+|  |  | 31:16 | sec_auth_fail0 | ro |  | integrity failures |
+| 0x424 | SEC_CNT_P1 | 15:0 | sec_rolls1 | ro |  | UALinkSec counters of port 1. KeyDerive flows started |
+|  |  | 31:16 | sec_auth_fail1 | ro |  | integrity failures |
+| 0x428 | SEC_CNT_P2 | 15:0 | sec_rolls2 | ro |  | UALinkSec counters of port 2. KeyDerive flows started |
+|  |  | 31:16 | sec_auth_fail2 | ro |  | integrity failures |
+| 0x42C | SEC_CNT_P3 | 15:0 | sec_rolls3 | ro |  | UALinkSec counters of port 3. KeyDerive flows started |
+|  |  | 31:16 | sec_auth_fail3 | ro |  | integrity failures |
+| 0x440 | SEC_MK0 | 31:0 | sec_mk0 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x444 | SEC_MK1 | 31:0 | sec_mk1 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x448 | SEC_MK2 | 31:0 | sec_mk2 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x44C | SEC_MK3 | 31:0 | sec_mk3 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x450 | SEC_MK4 | 31:0 | sec_mk4 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x454 | SEC_MK5 | 31:0 | sec_mk5 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x458 | SEC_MK6 | 31:0 | sec_mk6 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x45C | SEC_MK7 | 31:0 | sec_mk7 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x460 | SEC_MK8 | 31:0 | sec_mk8 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x464 | SEC_MK9 | 31:0 | sec_mk9 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x468 | SEC_MK10 | 31:0 | sec_mk10 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x46C | SEC_MK11 | 31:0 | sec_mk11 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x470 | SEC_MK12 | 31:0 | sec_mk12 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x474 | SEC_MK13 | 31:0 | sec_mk13 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x478 | SEC_MK14 | 31:0 | sec_mk14 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x47C | SEC_MK15 | 31:0 | sec_mk15 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |

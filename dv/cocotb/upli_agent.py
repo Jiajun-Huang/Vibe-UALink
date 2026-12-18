@@ -203,8 +203,10 @@ class Agent:
     request (counted in cmpto), responses from the station discarded (their credits still returned)."""
 
     def __init__(self, dut, s, my_id, dst_ids, np, n_req, caps, rng, issued, gap=0.2, max_delay=6, dead_ids=(),
-                 watchdog=None):
+                 watchdog=None, start_at=0):
+        """start_at: no new request before this cycle (firmware configures the station first)."""
         self.dut, self.s, self.my_id, self.np, self.rng = dut, s, my_id, np, rng
+        self.start_at = start_at
         self.issued = issued                      # shared: (src id, port, tag) -> (hdr, beats)
         self.gap = gap
         self.c = 0
@@ -326,7 +328,7 @@ class Agent:
         if up and self.o_rem[p]:
             b, cls = self.o_rem[p].pop(0)
             orig = (b, cls)
-        if up and self.reqs[p] and self.rng.random() >= self.gap:
+        if up and self.reqs[p] and self.c >= self.start_at and self.rng.random() >= self.gap:
             hdr, beats = self.reqs[p][0]
             cr = self.tx["o_req"].pick(p, hdr.vc)
             if cr is not None:

@@ -32,6 +32,7 @@ module ualink_station_phy
     parameter int RS_RAM_PERIOD   = 32,
     parameter int RS_RM_PERIOD    = 1024,
     parameter int RS_GROUP        = 4,
+    parameter bit SEC             = 1'b0,    // UALinkSec (ualink_station)
     localparam int NPL            = DL_RESIL ? 2 * NUM_PORTS : NUM_PORTS    // PLs
 ) (
     input  logic            clk,
@@ -113,7 +114,9 @@ module ualink_station_phy
     output logic [NPL-1:0][31:0]       fec_corr_sym,
     // ---------------- RAS (ualink_ras)
     input  ras_pkg::ras_ctl_t          ras_ctl,
-    output ras_pkg::ras_stat_t         ras_stat
+    output ras_pkg::ras_stat_t         ras_stat,
+    input  sec_cfg_pkg::sec_cfg_t      sec_cfg,
+    output sec_cfg_pkg::sec_stat_t     sec_stat
 );
   logic         pcs_tx_valid, pcs_tx_flit_start, pcs_tx_am, pcs_rx_valid;
   logic [1:0]   pcs_tx_port_id, pcs_rx_port_id;
@@ -129,7 +132,7 @@ module ualink_station_phy
       .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT),
       .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT), .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD),
       .DL_RESIL(DL_RESIL), .DL_UERR_HOLD(DL_UERR_HOLD), .RS_AM_PERIOD(RS_AM_PERIOD),
-      .RS_RAM_PERIOD(RS_RAM_PERIOD), .RS_RM_PERIOD(RS_RM_PERIOD), .RS_GROUP(RS_GROUP)
+      .RS_RAM_PERIOD(RS_RAM_PERIOD), .RS_RM_PERIOD(RS_RM_PERIOD), .RS_GROUP(RS_GROUP), .SEC(SEC)
   ) u_rs (.*);
 
   ualink_pcs #(.NPL(NPL), .AM_PERIOD(RS_AM_PERIOD), .RAM_PERIOD(RS_RAM_PERIOD)) u_pcs (.*);

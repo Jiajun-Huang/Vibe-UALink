@@ -4,6 +4,8 @@ the links up through the registers only; random two-way traffic on every port; t
 report what the stations did (link status, FEC and DL event counters, RAS, interrupts), UPLI parity errors
 must poison data or put the TL into Drop Mode, and firmware clears the RAS state.
 """
+import os
+
 import cocotb
 from cocotb.triggers import FallingEdge
 
@@ -14,15 +16,19 @@ from rs_pl import RsPlCfg
 
 NP = cs.NP
 ALL = (1 << NP) - 1
+SEC = os.environ.get("SEC") == "1"     # tb_accel built with SEC = 1: only the UALinkSec test runs
+IDS = {"a": 21, "b": 6}                # accelerator IDs (the agents' PhysAccIDs)
 CTL_IRQ = 0b000011                  # IRQ bits 0 (RAS error) and 1 (UPLI parity)
 
 
 class AccelPl(PmaPl):
     cfg_pins = ()                   # all configuration goes through the registers
 
-    def __init__(self, *a, init=(), **kw):
+    def __init__(self, *a, init=(), dev_ids=None, **kw):
+        """init: register writes after CFG, the same for both stations, or {station: writes}."""
         super().__init__(*a, **kw)
-        self.fw = {s: Firmware(self.dut, s, self.np, init=init) for s in "ab"}
+        self.fw = {s: Firmware(self.dut, s, self.np, dev_id=(dev_ids or {}).get(s, 5),
+                               init=init[s] if isinstance(init, dict) else init) for s in "ab"}
         self.firmware = self                  # cs.run calls firmware.step() every cycle
         for s in "ab":
             self.sig(s, "inj").value = 0
@@ -44,11 +50,11 @@ class AccelPl(PmaPl):
             assert int(self.sig(s, "par_bad").value) == 0, f"{s}: wrong outbound UPLI parity"
 
 
-async def run(dut, name, cfg, n_req=60, hook=None, init=(), **kw):
+async def run(dut, name, cfg, n_req=60, hook=None, init=(), dev_ids=None, **kw):
     box = []
 
     def make_pl(d, rng):
-        pl = AccelPl(d, NP, cfg, rng, init=init)
+        pl = AccelPl(d, NP, cfg, rng, init=init, dev_ids=dev_ids)
         box.append(pl)
         return pl
     ag, pl = await cs.run(dut, name, n_req, None, make_pl=make_pl, hook=hook, **kw)
@@ -72,7 +78,7 @@ class Inject:
             self.done = True
 
 
-@cocotb.test()
+@cocotb.test(skip=SEC)
 async def traffic(dut):
     """Firmware over APB only; FEC corrections and Bad Flits on the channel; afterwards the registers agree
     with the stations: ID, link status, FEC counters, DL event counters, no RAS error, link-change
@@ -116,7 +122,7 @@ async def traffic(dut):
         dut._log.info(f"{s}: registers agree; FEC {regs}, DL events {fw.ev}")
 
 
-@cocotb.test()
+@cocotb.test(skip=SEC)
 async def parity_poison(dut):
     """A UPLI Data Error (OrigData data parity) at station a: the beat is poisoned and delivered (b's
     Completer sees OrigDataError), counted, logged; no Drop Mode; the traffic completes."""
@@ -131,7 +137,7 @@ async def parity_poison(dut):
     assert v == 1 << 17, hex(v)
 
 
-@cocotb.test()
+@cocotb.test(skip=SEC)
 async def parity_ctl(dut):
     """A UPLI Control Error (Req parity) at station a: the beat is dropped, a's TL drops all ports, the
     interrupt fires; both Originators time out into Isolation Mode. Firmware reads the log, clears the
@@ -160,3 +166,56 @@ async def parity_ctl(dut):
     assert (await fw.rd("PAR_ERR"))[0] == 0
     assert int(dut.a_irq.value) == 0
     dut._log.info(f"control error: {dropped} beats dropped; Drop Mode, logs and interrupt cleared by firmware")
+
+
+def sec_init(s):
+    """Firmware writes that turn UALinkSec on at station s: master keys (write-only), peer, threshold, modes,
+    then the initial key derivation."""
+    peer = IDS["b" if s == "a" else "a"]
+    w = []
+    for k, key in enumerate(cs.SEC_MK):
+        v = int.from_bytes(key, "big")
+        w += [(f"SEC_MK{8 * k + i}", (v >> (32 * i)) & 0xFFFF_FFFF) for i in range(8)]
+    w += [("SEC_THRESHOLD", cs.SEC_THRESHOLD), ("SEC_PEER0", val(sec_peer_id0=peer, sec_peer_port0=0, sec_peer_en0=1)),
+          ("SEC_CTRL", val(sec_en=1, sec_enc=1, sec_auth=1)),
+          ("SEC_CTRL", val(sec_en=1, sec_enc=1, sec_auth=1, sec_start=1))]
+    return w
+
+
+@cocotb.test(skip=not SEC)
+async def sec(dut):
+    """UALinkSec configured by firmware only (SEC_* registers): encrypted and authenticated traffic both ways on
+    every port over the PCS / FEC / PMA, KeyDerive flows under traffic, a master key swap requested through
+    SEC_CTRL; the keys read back as 0; the status registers agree with the stations."""
+    class Swap:
+        done = False                  # cs.run ends only after the swap was asked
+
+        def __call__(self, cyc):
+            if cyc == 4000 * NP:
+                for s in "ab":
+                    box[0].fw[s].apb.write(addr("SEC_CTRL"), val(sec_en=1, sec_enc=1, sec_auth=1, sec_swap=1))
+                self.done = True
+    box = []
+
+    def make_pl(d, rng):
+        pl = AccelPl(d, NP, RsPlCfg(p_sym=0.1, latency=2), rng, init={s: sec_init(s) for s in "ab"},
+                     dev_ids=IDS)
+        box.append(pl)
+        return pl
+    # the accelerators start once firmware turned UALinkSec on (else the first requests would leave in clear)
+    ag, pl = await cs.run(dut, "accel_sec", 120, None, make_pl=make_pl, hook=Swap(), agent_kw={"start_at": 1000})
+    pl.end_check()
+    for s in "ab":
+        fw = pl.fw[s]
+        v, _ = await fw.rd("SEC_STATUS")
+        assert field(v, "sec_ready") == ALL and field(v, "sec_failed") == 0 and field(v, "sec_err") == 0, hex(v)
+        v, _ = await fw.rd("SEC_SWAPS")
+        assert all(field(v, f"sec_swaps{p}") == 1 for p in range(min(NP, 2))), f"{s}: swaps {v:#x}"
+        for p in range(NP):
+            v, _ = await fw.rd(f"SEC_CNT_P{p}")
+            assert field(v, f"sec_rolls{p}") >= 2 and field(v, f"sec_auth_fail{p}") == 0, hex(v)
+        for i in range(16):
+            v, e = await fw.rd(f"SEC_MK{i}")
+            assert v == 0 and not e, f"{s}: SEC_MK{i} reads {v:#x}"
+        st = cs.sec_stat(dut, s)
+        dut._log.info(f"{s}: UALinkSec registers agree; {st}")

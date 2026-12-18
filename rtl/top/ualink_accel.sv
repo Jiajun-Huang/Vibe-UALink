@@ -33,6 +33,7 @@ module ualink_accel
     parameter int RS_RAM_PERIOD   = 32,
     parameter int RS_RM_PERIOD    = 1024,
     parameter int RS_GROUP        = 4,
+    parameter bit SEC             = 1'b0,    // UALinkSec (ualink_station)
     localparam int NPL            = DL_RESIL ? 2 * NUM_PORTS : NUM_PORTS    // PLs
 ) (
     input  logic            clk,
@@ -147,12 +148,40 @@ module ualink_accel
   logic [NPL-1:0][31:0] fec_corr_cw, fec_uncorr_cw, fec_corr_sym;
   ras_pkg::ras_ctl_t  ras_ctl;
   ras_pkg::ras_stat_t ras_stat;
+  sec_cfg_pkg::sec_stat_t sec_stat;
   /* verilator lint_on UNUSEDSIGNAL */
 
   for (genvar p = 0; p < NP; p++) begin : g_lw
     assign lw_tgt[p] = lw_tgt16[4*p +: 4];
   end
   assign ras_ctl = '{en: ras_en, clr: ras_clr, ext_ctl_err: par_ctl_err, ext_poison: par_poison};
+
+  // ---------------- UALinkSec configuration (SEC_* registers; the master keys are write-only)
+  logic        sec_en, sec_enc, sec_auth, sec_pcrc, sec_start, sec_swap;
+  logic [31:0] sec_threshold;
+  logic [9:0]  sec_peer_id0, sec_peer_id1, sec_peer_port0, sec_peer_port1;
+  logic        sec_peer_en0, sec_peer_en1;
+  logic [31:0] sec_mk0, sec_mk1, sec_mk2, sec_mk3, sec_mk4, sec_mk5, sec_mk6, sec_mk7;
+  logic [31:0] sec_mk8, sec_mk9, sec_mk10, sec_mk11, sec_mk12, sec_mk13, sec_mk14, sec_mk15;
+  sec_cfg_pkg::sec_cfg_t sec_cfg;
+  always_comb begin
+    sec_cfg                   = '0;
+    sec_cfg.en                = sec_en;
+    sec_cfg.enc               = sec_enc;
+    sec_cfg.auth              = sec_auth;
+    sec_cfg.pcrc              = sec_pcrc;
+    sec_cfg.start             = sec_start;
+    sec_cfg.swap              = sec_swap;
+    sec_cfg.threshold         = sec_threshold;
+    sec_cfg.acc_id            = cfg_dev_id;
+    sec_cfg.peer_id[0]        = sec_peer_id0;
+    sec_cfg.peer_id[1]        = sec_peer_id1;
+    sec_cfg.peer_port_base[0] = sec_peer_port0;
+    sec_cfg.peer_port_base[1] = sec_peer_port1;
+    sec_cfg.peer_en           = {sec_peer_en1, sec_peer_en0};
+    sec_cfg.master[0] = {sec_mk7, sec_mk6, sec_mk5, sec_mk4, sec_mk3, sec_mk2, sec_mk1, sec_mk0};
+    sec_cfg.master[1] = {sec_mk15, sec_mk14, sec_mk13, sec_mk12, sec_mk11, sec_mk10, sec_mk9, sec_mk8};
+  end
 
   ualink_station_phy #(
       .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(UPLI_NUM_VC), .UPLI_REQ_POOL(UPLI_REQ_POOL),
@@ -163,7 +192,7 @@ module ualink_accel
       .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT),
       .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT), .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD),
       .DL_RESIL(DL_RESIL), .DL_UERR_HOLD(DL_UERR_HOLD), .RS_AM_PERIOD(RS_AM_PERIOD),
-      .RS_RAM_PERIOD(RS_RAM_PERIOD), .RS_RM_PERIOD(RS_RM_PERIOD), .RS_GROUP(RS_GROUP)
+      .RS_RAM_PERIOD(RS_RAM_PERIOD), .RS_RM_PERIOD(RS_RM_PERIOD), .RS_GROUP(RS_GROUP), .SEC(SEC)
   ) u_phy (
       .clk, .rst_n,
       .o_orig_clk_req, .o_orig_clk_ack, .o_comp_clk_req, .o_comp_clk_ack,
@@ -178,7 +207,7 @@ module ualink_accel
       .lw_lock_clr(lw_lock_clr4[NP-1:0]), .cfg_recover_en, .lw_busy, .lw_lock, .lw_nack, .lw_cur,
       .dl_sub_state, .dl_res_err, .pl_off, .tx_uerr, .link_up, .link_state, .dl_ev, .tl_err,
       .tl_peer_init_done, .upli_err, .rs_link_fault, .rs_err,
-      .fec_cnt_clr, .pcs_lock, .fec_corr_cw, .fec_uncorr_cw, .fec_corr_sym, .ras_ctl, .ras_stat
+      .fec_cnt_clr, .pcs_lock, .fec_corr_cw, .fec_uncorr_cw, .fec_corr_sym, .ras_ctl, .ras_stat, .sec_cfg, .sec_stat
   );
 
   // ---------------- status padded to the register widths (4 ports, 4 PLs)
@@ -225,6 +254,10 @@ module ualink_accel
       .lw_lock(lock_r), .lw_nack(nack_r), .lw_cur(lw_cur_r), .dl_sub_state(sub_r), .dl_res_err(res_err_r),
       .dl_ev(dl_ev_r), .tl_err(tl_err_r), .upli_err, .rs_link_fault(rs_link_fault_r), .rs_err(rs_err_r),
       .pl_off, .tx_uerr, .pcs_lock(pcs_lock_r), .fec_corr_cw(corr_r), .fec_uncorr_cw(uncorr_r),
-      .fec_corr_sym(sym_r), .ras_stat, .par_err, .irq
+      .fec_corr_sym(sym_r), .ras_stat, .par_err, .irq,
+      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_start, .sec_swap, .sec_threshold, .sec_peer_id0, .sec_peer_id1,
+      .sec_peer_port0, .sec_peer_port1, .sec_peer_en0, .sec_peer_en1,
+      .sec_mk0, .sec_mk1, .sec_mk2, .sec_mk3, .sec_mk4, .sec_mk5, .sec_mk6,
+      .sec_mk7, .sec_mk8, .sec_mk9, .sec_mk10, .sec_mk11, .sec_mk12, .sec_mk13, .sec_mk14, .sec_mk15, .sec_stat
   );
 endmodule

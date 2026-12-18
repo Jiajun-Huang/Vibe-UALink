@@ -14,7 +14,8 @@ module tb_station_pair
     parameter int TL_REQ_DATA    = 8,
     parameter int TL_RSP_DATA    = 8,
     parameter int DL_REPLAY      = 16,
-    parameter int DL_R2V         = 3
+    parameter int DL_R2V         = 3,
+    parameter bit SEC            = 1'b0    // UALinkSec; cocotb drives <x>_sec_cfg
 ) (
     input logic clk,
     input logic rst_n
@@ -41,12 +42,15 @@ module tb_station_pair
   logic [NUM_PORTS-1:0][9:0] P``_tl_err; \
   logic [7:0] P``_upli_err; \
   ras_pkg::ras_stat_t P``_ras_stat; \
+  sec_cfg_pkg::sec_cfg_t P``_sec_cfg; \
+  sec_cfg_pkg::sec_stat_t P``_sec_stat; \
   ualink_station #( \
       .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(4), \
       .UPLI_REQ_POOL(UPLI_REQ_POOL), .UPLI_REQ_VC(UPLI_VC), .UPLI_ORIG_POOL(UPLI_ORIG_POOL), .UPLI_ORIG_VC(UPLI_VC), \
       .UPLI_RD_POOL(UPLI_RD_POOL), .UPLI_RD_VC(UPLI_VC), .UPLI_WR_POOL(UPLI_WR_POOL), .UPLI_WR_VC(UPLI_VC), \
       .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA), .TL_RSP_DATA(TL_RSP_DATA), \
-      .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(8192), .DL_FAULT_DELAY(800), .DL_LF_HOLD(600) \
+      .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(8192), .DL_FAULT_DELAY(800), .DL_LF_HOLD(600), \
+      .SEC(SEC) \
   ) u_``P ( \
       .clk, .rst_n, \
       .o_orig_clk_req(P``_o_orig_clk_req), .o_orig_clk_ack(P``_o_orig_clk_ack), \
@@ -72,7 +76,8 @@ module tb_station_pair
       .lw_busy(), .lw_lock(), .lw_nack(), .lw_cur(), .dl_sub_state(), .dl_res_err(), .pl_off(), \
       .tx_dp_command(), .tx_dp_uerr(), \
       .link_up(P``_link_up), .link_state(P``_link_state), .dl_ev(P``_dl_ev), .tl_err(P``_tl_err), \
-      .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err), .ras_ctl('0), .ras_stat(P``_ras_stat) \
+      .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err), .ras_ctl('0), .ras_stat(P``_ras_stat), \
+      .sec_cfg(P``_sec_cfg), .sec_stat(P``_sec_stat) \
   );
 
   `STATION(a)

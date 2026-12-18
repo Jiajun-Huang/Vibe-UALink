@@ -20,6 +20,7 @@ module ualink_stack
     parameter int TL_REQ_DATA     = 16,
     parameter int TL_RSP_DATA     = 16,
     parameter int TL_ROW_BITS     = 4,
+    parameter bit TL_AUTH         = 1'b0,
     parameter int DL_REPLAY       = 16,
     parameter int DL_R2V          = 3,
     parameter int DL_ACK_TIMEOUT  = 4096,
@@ -115,7 +116,7 @@ module ualink_stack
     logic [511:0]  f_tx, f_rx;
     logic [1:0]    f_rx_m;
     /* verilator lint_off PINCONNECTEMPTY */
-    ualink_tl #(.ROW_BITS(TL_ROW_BITS), .REQ_Q(TL_REQ_Q), .RSP_Q(TL_RSP_Q), .REQ_DATA(TL_REQ_DATA),
+    ualink_tl #(.ROW_BITS(TL_ROW_BITS), .AUTH(TL_AUTH), .REQ_Q(TL_REQ_Q), .RSP_Q(TL_RSP_Q), .REQ_DATA(TL_REQ_DATA),
                 .RSP_DATA(TL_RSP_DATA)) u_tl (
         .clk, .rst_n,
         .tx_req_valid(tx_req_valid[p]), .tx_req_ready(tx_req_ready[p]), .tx_req(tx_req[p]),

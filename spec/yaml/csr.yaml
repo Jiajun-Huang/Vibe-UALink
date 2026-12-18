@@ -7,6 +7,7 @@
 # answers pslverr. Port arrays are 4 wide and PL arrays 4 wide whatever NUM_PORTS is (unused: 0).
 # Field access:
 #   rw     stored, reset value `reset` (default 0); drives the output of the same name
+#   wo     as rw, but reads 0 (secrets: the UALinkSec master keys)
 #   wp     write 1: a one-cycle pulse on the output of the same name; reads 0
 #   ro     status: `src` (an SV expression over the inputs)
 #   w1c    sticky: set by the pulse `set`, cleared by writing 1; drives the output of the same name
@@ -38,6 +39,7 @@ inputs:
   fec_corr_cw:       logic [3:0][31:0]
   fec_uncorr_cw:     logic [3:0][31:0]
   fec_corr_sym:      logic [3:0][31:0]
+  sec_stat:          sec_cfg_pkg::sec_stat_t
   ras_stat:          ras_pkg::ras_stat_t
   par_err:           logic [18:0]
 
@@ -234,3 +236,57 @@ registers:
     fields:
       - {name: par_err_log, lsb: 0, width: 19, access: w1c, set: "par_err",
          desc: "control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData"}
+
+  # ---------------- UALinkSec (CS 8.5; needs the SEC build parameter of ualink_accel)
+  - name: SEC_CTRL
+    addr: 0x400
+    desc: UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start
+    fields:
+      - {name: sec_en, lsb: 0, width: 1, access: rw, desc: "UALinkSec on (all ports); 0 resets the engines"}
+      - {name: sec_enc, lsb: 1, width: 1, access: rw, reset: 1, desc: "encryption"}
+      - {name: sec_auth, lsb: 2, width: 1, access: rw, reset: 1, desc: "authentication"}
+      - {name: sec_pcrc, lsb: 3, width: 1, access: rw, desc: "PCRC (8.5.13), with authentication"}
+      - {name: sec_start, lsb: 8, width: 1, access: wp, desc: "derive the initial keys from master key 0 (8.5.8)"}
+      - {name: sec_swap, lsb: 9, width: 1, access: wp, desc: "SW key swap (8.5.7.4.2): every pair moves to the other master key"}
+  - name: SEC_THRESHOLD
+    addr: 0x404
+    desc: Transactions per derived key before a KeyDerive flow (8.5.7.4)
+    fields:
+      - {name: sec_threshold, lsb: 0, width: 32, access: rw, reset: 4294967295}
+  - name: SEC_PEER{i}
+    repeat: 2
+    addr: 0x408
+    stride: 4
+    desc: UALinkSec peer accelerator {i} (security resource {i} of every port)
+    fields:
+      - {name: "sec_peer_id{i}", lsb: 0, width: 10, access: rw, desc: "its accelerator ID"}
+      - {name: "sec_peer_port{i}", lsb: 16, width: 10, access: rw, desc: "its port number linked to our port 0 (port p: + p)"}
+      - {name: "sec_peer_en{i}", lsb: 31, width: 1, access: rw, desc: "resource in use"}
+  - name: SEC_STATUS
+    addr: 0x410
+    desc: UALinkSec status
+    fields:
+      - {name: sec_ready, lsb: 0, width: 4, access: ro, src: "sec_stat.ready", desc: "per port: keys derived"}
+      - {name: sec_failed, lsb: 4, width: 8, access: ro, src: "sec_stat.failed", desc: "per port, 2 bits (per peer): source stopped after an integrity failure (8.5.11)"}
+      - {name: sec_err, lsb: 12, width: 8, access: ro, src: "sec_stat.err", desc: "per port, 2 bits: [0] unknown peer, [1] reserved tag used by the accelerator"}
+  - name: SEC_SWAPS
+    addr: 0x414
+    desc: Key swaps completed
+    fields:
+      - {name: sec_swaps0, lsb: 0, width: 16, access: ro, src: "sec_stat.swaps[0]", desc: "port 0"}
+      - {name: sec_swaps1, lsb: 16, width: 16, access: ro, src: "sec_stat.swaps[1]", desc: "port 1"}
+  - name: SEC_CNT_P{i}
+    repeat: 4
+    addr: 0x420
+    stride: 4
+    desc: UALinkSec counters of port {i}
+    fields:
+      - {name: "sec_rolls{i}", lsb: 0, width: 16, access: ro, src: "sec_stat.rolls[{i}]", desc: "KeyDerive flows started"}
+      - {name: "sec_auth_fail{i}", lsb: 16, width: 16, access: ro, src: "sec_stat.auth_fail[{i}]", desc: "integrity failures"}
+  - name: SEC_MK{i}
+    repeat: 16
+    addr: 0x440
+    stride: 4
+    desc: "Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24)"
+    fields:
+      - {name: "sec_mk{i}", lsb: 0, width: 32, access: wo}

@@ -11,7 +11,7 @@ SIM = os.environ.get("SIM", "verilator")
 HERE = Path(__file__).parent
 
 COMMON = [ROOT / "rtl/common/ualink_pkg.sv", ROOT / "rtl/common/ras_pkg.sv", ROOT / "rtl/common/ualink_fifo.sv",
-          ROOT / "rtl/common/ualink_mfifo.sv"]
+          ROOT / "rtl/common/ualink_mfifo.sv", ROOT / "rtl/sec/sec_cfg_pkg.sv"]
 TB_DEPTHS = dict(REQ_DEPTH=32, ORIG_DEPTH=64, RSP_DEPTH=32, RD_DEPTH=64)
 
 
@@ -57,6 +57,7 @@ def test_dl_pair():
 STATION_SRC = [ROOT / "rtl/tl/tl_tx.sv", ROOT / "rtl/tl/tl_rx.sv", ROOT / "rtl/tl/ualink_tl.sv"] + DL_SRC + \
     [ROOT / f"rtl/upli/{m}.sv" for m in ("upli_conn", "upli_credit_receiver", "upli_credit_sender", "upli_tdm",
                                           "upli_in_chan", "upli_out_req", "upli_out_rsp")] + \
+    [ROOT / "rtl/sec/sec_pkg.sv"] + [ROOT / f"rtl/sec/{m}.sv" for m in ("sec_aes256", "sec_kdf", "sec_gcm", "sec_port")] + \
     [ROOT / "rtl/top/ualink_stack.sv", ROOT / "rtl/top/ualink_ras.sv", ROOT / "rtl/top/ualink_station.sv"]
 
 
@@ -67,6 +68,15 @@ def test_station(np_):
     env = {k: str(v) for k, v in params.items()}
     run("tb_station_pair", STATION_SRC + [HERE / "tb/tb_station_pair.sv"], "cocotb_station", params,
         f"station{np_}", env)
+
+
+def test_station_sec():
+    """Two stations with UALinkSec (enc + auth, small key-derivation threshold) on every port."""
+    params = dict(NUM_PORTS=2, UPLI_REQ_POOL=2, UPLI_ORIG_POOL=4, UPLI_RD_POOL=4, UPLI_WR_POOL=2, UPLI_VC=1,
+                  TL_REQ_Q=4, TL_RSP_Q=4, TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3, SEC=1)
+    env = {k: str(v) for k, v in params.items()}
+    run("tb_station_pair", STATION_SRC + [HERE / "tb/tb_station_pair.sv"], "cocotb_station", params,
+        "station_sec", env)
 
 
 RS_SRC = [ROOT / "rtl/pl/rs_pkg.sv"] + [ROOT / f"rtl/pl/{m}.sv" for m in ("rs_tx", "rs_rx", "ualink_rs")]
@@ -151,6 +161,14 @@ def test_accel(np_):
                   TL_REQ_Q=4, TL_RSP_Q=4, TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3)
     env = {k: str(v) for k, v in params.items()} | {"PHY": "1"}
     run("tb_accel", ACCEL_SRC + [HERE / "tb/tb_accel.sv"], "cocotb_accel", params, f"accel{np_}", env)
+
+
+def test_accel_sec():
+    """Two ualink_accel with UALinkSec (SEC = 1) configured through the registers (cocotb_accel.sec)."""
+    params = dict(NUM_PORTS=2, UPLI_REQ_POOL=2, UPLI_ORIG_POOL=4, UPLI_RD_POOL=4, UPLI_WR_POOL=2, UPLI_VC=1,
+                  TL_REQ_Q=4, TL_RSP_Q=4, TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3, SEC=1)
+    env = {k: str(v) for k, v in params.items()} | {"PHY": "1"}
+    run("tb_accel", ACCEL_SRC + [HERE / "tb/tb_accel.sv"], "cocotb_accel", params, "accel_sec", env)
 
 
 @pytest.mark.parametrize("npl", [1, 2, 4])

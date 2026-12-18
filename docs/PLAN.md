@@ -76,8 +76,9 @@ ualink_station_rs             full node down to the RS-PCS interface (M10): uali
                               link fault state machine); 64B/66B words of 8 blocks to / from the PCS
 ualink_station_phy            full node down to the PMA (M12): ualink_station_rs + ualink_pcs
  └─ ualink_pcs                pcs_tx_lane / pcs_rx_lane: scrambler, 256b/257b, AMs, RS(544,514) FEC
+ (ualink_station: sec_port)   UALinkSec per port, SEC = 1 (M14): sec_gcm x 2, sec_kdf, TL AUTH = 1
 ualink_accel                  the station with management (M13): ualink_station_phy + upli_parity +
-                              ualink_csr (APB3 register space, interrupt)
+                              ualink_csr (APB3 register space, interrupt; SEC_* registers)
 ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_stack per station
  ├─ ualink_stack              the station's link side, shared with ualink_station: TL + DL per port, DL-PL TDM
  ├─ sw_route_table x N        per-port Route Table (9.7), 4th / 5th lookups for INC / Block members
@@ -114,8 +115,8 @@ ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_s
 | M11 | DL power management, Link Resiliency, Link Width Negotiation / Link Folding, error containment (DL 2.7.x, RS PwrDn / uerr) | ✅ Two full nodes over the 64B/66B channel with two PLs per DL: skew, rate matching, PL faults, fold / unfold, recovery, negotiation conflicts / priority / lockout, containment; DL flits rule-checked. See `docs/design/phy_ras.md` |
 | M12 | PCS + RS(544,514) FEC + PMA interface (DL/PL 3.3, 3.4) | ✅ Python model; `ualink_pcs` bit-exact with the model on transmit at NPL 1/2/4, corrects 1-15 symbol errors, flags the rest, relocks after power down; two full nodes linked at the PMA (bit offsets, symbol errors, loss of signal, containment, Link Resiliency). See `docs/design/phy_ras.md` |
 | M13 | Register space, UPLI parity, RAS (CS 3.1) | ✅ `ualink_accel` pair managed by register-level firmware only: registers agree with the hardware, interrupts; Link Down and UPLI Control Errors -> Drop Mode, ISOLATE, Originators in Isolation Mode; Data Errors poisoned and delivered. See `docs/design/phy_ras.md`, `docs/csr.md` |
-| M14 | Security (UALinkSec) | Next |
-| M15 | Remaining INC features | After M14 |
+| M14 | Security (UALinkSec, CS 8.5) | ✅ AES-256-GCM / KMAC256 cores against published vectors and the model; `sec_port` per port against model peers (key rolls, swap, PCRC, tampering); TL AuthTags; two stations and two register-managed `ualink_accel` end to end with key rolls and a swap. See `docs/design/sec.md` |
+| M15 | Remaining INC features | Next |
 
 ## 7. From code to a physical product
 

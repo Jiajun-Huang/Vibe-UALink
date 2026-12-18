@@ -36,6 +36,7 @@ module ualink_station_rs
     parameter int RS_RAM_PERIOD   = 32,
     parameter int RS_RM_PERIOD    = 1024,
     parameter int RS_GROUP        = 4,
+    parameter bit SEC             = 1'b0,    // UALinkSec (ualink_station)
     localparam int NPL            = DL_RESIL ? 2 * NUM_PORTS : NUM_PORTS    // PLs
 ) (
     input  logic            clk,
@@ -113,7 +114,9 @@ module ualink_station_rs
     output logic [NPL-1:0][1:0]        rs_err,
     // ---------------- RAS (ualink_ras)
     input  ras_pkg::ras_ctl_t          ras_ctl,
-    output ras_pkg::ras_stat_t         ras_stat
+    output ras_pkg::ras_stat_t         ras_stat,
+    input  sec_cfg_pkg::sec_cfg_t      sec_cfg,
+    output sec_cfg_pkg::sec_stat_t     sec_stat
 );
   logic         tx_dp_active, tx_dp_valid, tx_dp_flit_start, tx_pd_ready, tx_pd_flit_start, tx_pd_group_start;
   logic [2:0]   tx_dp_command;
@@ -131,7 +134,7 @@ module ualink_station_rs
       .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA), .TL_RSP_DATA(TL_RSP_DATA),
       .TL_ROW_BITS(TL_ROW_BITS), .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT),
       .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT), .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD),
-      .DL_RESIL(DL_RESIL), .DL_UERR_HOLD(DL_UERR_HOLD)
+      .DL_RESIL(DL_RESIL), .DL_UERR_HOLD(DL_UERR_HOLD), .SEC(SEC)
   ) u_station (
       .clk, .rst_n,
       .o_orig_clk_req, .o_orig_clk_ack, .o_comp_clk_req, .o_comp_clk_ack,
@@ -145,7 +148,8 @@ module ualink_station_rs
       .rx_pd_valid, .rx_pd_port_id, .rx_pd_flit_start, .rx_pd_data, .rx_pd_data_err, .rx_pd_link_event,
       .dl_fw_enable, .dl_err_inject, .lw_req, .lw_tgt, .lw_prio, .lw_lock_clr, .cfg_recover_en, .lw_busy,
       .lw_lock, .lw_nack, .lw_cur, .dl_sub_state, .dl_res_err, .pl_off,
-      .cfg_dev_id, .link_up, .link_state, .dl_ev, .tl_err, .tl_peer_init_done, .upli_err, .ras_ctl, .ras_stat
+      .cfg_dev_id, .link_up, .link_state, .dl_ev, .tl_err, .tl_peer_init_done, .upli_err, .ras_ctl, .ras_stat,
+      .sec_cfg, .sec_stat
   );
 
   always_ff @(posedge clk) begin
