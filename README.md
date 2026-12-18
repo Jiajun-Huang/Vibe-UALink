@@ -29,7 +29,7 @@ Where the spec left a choice open, the interpretation is recorded in `docs/spec_
   direction in the security engine (its throughput is bounded by the GCM latency).
 * **SerDes and multi-lane PCS**: one PCS lane per PL (no lane distribution, codeword interleave or symbol multiplexing); the PMA / SerDes is a testbench channel model at the 544-bit word interface. The alignment marker values are transcribed from 802.3 and not checked against the published tables (`docs/spec_notes/pcs_notes.md`).
 * **Isolation Mode** belongs to the accelerator's UPLI Originator, outside this IP; the test agent models it. Recovery after Drop Mode is a station reset (Manageability spec).
-* **Physical implementation**: lint-clean and synthesizable by construction, but no synthesis, timing closure or area numbers yet; no functional-coverage closure.
+* **Physical implementation**: lint-clean; blocks synthesize latch-free with generic Yosys synthesis (`make synth SYNTH_TOP=...`), but there is no technology mapping, timing closure or area numbers yet; no functional-coverage closure.
 
 ## Verification environment
 
@@ -56,7 +56,7 @@ rtl/          synthesizable SystemVerilog: common / upli / tl / dl / pl / sec / 
 spec/yaml/    signal tables and field layouts extracted from the spec (source of truth for code generation)
 spec/scripts/ environment setup, code generation
 dv/           model (Python reference model) / cocotb (tests, agents, testbenches) / sva / vip (pyuvm VIP)
-flows/oss/    lint rules and formal proofs (Verible, Verilator, SymbiYosys)
+flows/oss/    lint rules, formal proofs (SymbiYosys + yosys-slang), synthesis script (Yosys + yosys-slang)
 docs/         plan, design notes, spec interpretation notes
 ```
 
@@ -66,7 +66,12 @@ docs/         plan, design notes, spec interpretation notes
 bash spec/scripts/setup_oss_tools.sh   # installs tools into tools/ and .venv/ inside the repo
 source env.sh                          # once per new terminal
 make regress                           # generated-file check + lint + formal + all tests
+make test K=tl_rx WAVES=1              # one test, with an FST waveform in build/tl_rx/
+make waves T=tl_rx                     # open it in Surfer
 ```
+
+Tools: slang + Verible + Verilator lint, Verilator 5 + cocotb 2 simulation, Surfer waveforms (FST),
+SymbiYosys and Yosys with the yosys-slang SystemVerilog front end. See `docs/ENV_SETUP.md`.
 
 ## Changing a field definition
 

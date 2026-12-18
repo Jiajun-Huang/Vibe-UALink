@@ -78,6 +78,9 @@ module fv_upli_credit #(
       .err(rcv_err), .dbg_pend(pend), .dbg_grant(grant)
   );
 
+  logic [3:0][4:0][CNT_W-1:0] shadow_cnt;
+  logic [3:0][7:0]            shadow_hold;
+
   upli_credit_chk #(
       .CNT_W    (CNT_W),
       .INIT_HOLD(INIT_HOLD)
@@ -87,8 +90,6 @@ module fv_upli_credit #(
       .beat_vld, .beat_port, .beat_vc, .beat_pool,
       .shadow_cnt, .shadow_hold
   );
-  logic [3:0][4:0][CNT_W-1:0] shadow_cnt;
-  logic [3:0][7:0]            shadow_hold;
 
   // ---------------------------------------------------------------- legal sender + buffer owner
   logic [3:0][4:0][CNT_W-1:0] snd_cnt;
@@ -131,21 +132,25 @@ module fv_upli_credit #(
     assign cap[c] = (c == 4) ? CNT_W'(POOL_BUFS) : ((c < NUM_VC) ? CNT_W'(VC_BUFS) : '0);
   end
 
-  always @(*) begin
-    if (!init_q && rst_n) begin
-      for (int p = 0; p < 4; p++) begin
-        for (int c = 0; c < 5; c++) begin
+  // generate loops (not procedural ones) so every labelled assert copy has its own name
+  for (genvar p = 0; p < 4; p++) begin : g_pp
+    for (genvar c = 0; c < 5; c++) begin : g_pc
+      always @(*) begin
+        if (!init_q && rst_n) begin
           p_no_overflow : assert (occ_q[p][c] <= cap[c]);
           p_conserve : assert (32'(snd_cnt[p][c]) + 32'(in_flight[p][c]) + 32'(pend[p][c]) + 32'(occ_q[p][c])
                                == 32'(cap[c]));
           p_grant : assert (32'(grant[p][c]) == 32'(snd_cnt[p][c]) + 32'(in_flight[p][c]));
+          // the independent checker agrees with the design
+          p_chk_cnt : assert (shadow_cnt[p][c] == snd_cnt[p][c]);
         end
       end
-      // the independent checker agrees with the design
-      for (int p = 0; p < 4; p++) begin
-        p_chk_init : assert (!init_complete[p] || shadow_hold[p] >= 8'(INIT_HOLD));
-        for (int c = 0; c < 5; c++) p_chk_cnt : assert (shadow_cnt[p][c] == snd_cnt[p][c]);
-      end
+    end
+    always @(*) if (!init_q && rst_n) p_chk_init : assert (!init_complete[p] || shadow_hold[p] >= 8'(INIT_HOLD));
+  end
+
+  always @(*) begin
+    if (!init_q && rst_n) begin
       p_snd_ok : assert (snd_err == 4'b0);
       p_rcv_ok : assert (rcv_err == 4'b0);
     end

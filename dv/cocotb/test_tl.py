@@ -5,9 +5,9 @@ from pathlib import Path
 import pytest
 
 from cocotb_tools.runner import get_runner
+from sim_opts import SIM, wave_args
 
 ROOT = Path(__file__).resolve().parents[2]
-SIM = os.environ.get("SIM", "verilator")
 HERE = Path(__file__).parent
 
 COMMON = [ROOT / "rtl/common/ualink_pkg.sv", ROOT / "rtl/common/ras_pkg.sv", ROOT / "rtl/common/ualink_fifo.sv",
@@ -19,8 +19,8 @@ def run(top, sources, module, params, name, env=None):
     runner = get_runner(SIM)
     build_dir = ROOT / "build" / name
     runner.build(sources=COMMON + sources, hdl_toplevel=top, build_dir=build_dir, parameters=params,
-                 build_args=["--assert", "-Wno-PINCONNECTEMPTY"], always=True)
-    runner.test(hdl_toplevel=top, test_module=module, test_dir=HERE, build_dir=build_dir,
+                 build_args=["--assert", "-Wno-PINCONNECTEMPTY"] + wave_args(), always=True)
+    runner.test(hdl_toplevel=top, test_module=module, test_dir=build_dir, build_dir=build_dir,
                 extra_env={"PYTHONPATH": os.pathsep.join([str(ROOT / "dv/model"), str(HERE)]),
                            "SEED": os.environ.get("SEED", "1"), **(env or {})})
 

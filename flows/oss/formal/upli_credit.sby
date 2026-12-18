@@ -16,10 +16,8 @@ prove: smtbmc bitwuzla
 cover: smtbmc bitwuzla
 
 [script]
-read_verilog -sv -formal upli_credit_sender.sv
-read_verilog -sv -formal upli_credit_receiver.sv
-read_verilog -sv -formal upli_credit_chk.sv
-read_verilog -sv -formal fv_upli_credit.sv
+plugin -i slang
+read_slang upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
 prep -top fv_upli_credit
 
 [files]

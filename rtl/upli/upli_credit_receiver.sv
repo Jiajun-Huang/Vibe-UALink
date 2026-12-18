@@ -153,10 +153,9 @@ module upli_credit_receiver #(
   assign dbg_grant = grant_q;
 
 `ifdef FORMAL
-  always @(posedge clk) begin
-    if (rst_n) begin
-      for (int p = 0; p < 4; p++) a_rr_range : assert (rr_q[p] < 3'd5);
-    end
+  // generate loop, so every labelled copy has its own name
+  for (genvar p = 0; p < 4; p++) begin : g_fv_rr
+    always @(posedge clk) if (rst_n) a_rr_range : assert (rr_q[p] < 3'd5);
   end
 `endif
 endmodule

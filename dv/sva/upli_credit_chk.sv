@@ -61,19 +61,26 @@ module upli_credit_chk #(
     end
   end
 
-  always @(posedge clk) begin
-    if (rst_n) begin
-      // the receiver may not use its credit-return interface before it is connected
-      a_cr_needs_conn : assert (credit_en || (cr_vld == 4'b0 && cr_init_done == 4'b0));
-      for (int p = 0; p < 4; p++) begin
+  // Per-port / per-class assertions sit in generate loops, not procedural ones, so every copy has its
+  // own hierarchical name (a labelled assert unrolled from a procedural loop repeats one name).
+  for (genvar p = 0; p < 4; p++) begin : g_port
+    always @(posedge clk) begin
+      if (rst_n) begin
         // CreditInitDone stays high until reset
         a_init_done_hold : assert (!done_q[p] || cr_init_done[p]);
         // CreditInitDone rises at least one cycle after the last initial credit
         a_init_done_after_last : assert (done_q[p] || !cr_init_done[p] || !cr_vld[p]);
-        for (int c = 0; c < 5; c++) begin
-          a_no_overflow : assert (!sum[p][c][CNT_W]);
-        end
       end
+    end
+    for (genvar c = 0; c < 5; c++) begin : g_cls
+      always @(posedge clk) if (rst_n) a_no_overflow : assert (!sum[p][c][CNT_W]);
+    end
+  end
+
+  always @(posedge clk) begin
+    if (rst_n) begin
+      // the receiver may not use its credit-return interface before it is connected
+      a_cr_needs_conn : assert (credit_en || (cr_vld == 4'b0 && cr_init_done == 4'b0));
       if (beat_vld) begin
         // beats only on a connected interface, after initial credit release, with a credit
         a_beat_needs_conn : assert (beat_en);

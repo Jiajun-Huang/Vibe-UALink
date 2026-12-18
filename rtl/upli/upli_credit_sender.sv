@@ -97,10 +97,9 @@ module upli_credit_sender #(
   end
 
 `ifdef FORMAL
-  always @(posedge clk) begin
-    if (rst_n) begin
-      for (int p = 0; p < 4; p++) a_hold_range : assert (hold_q[p] < HOLD_W'(INIT_HOLD));
-    end
+  // generate loop, so every labelled copy has its own name
+  for (genvar p = 0; p < 4; p++) begin : g_fv_hold
+    always @(posedge clk) if (rst_n) a_hold_range : assert (hold_q[p] < HOLD_W'(INIT_HOLD));
   end
 `endif
 endmodule

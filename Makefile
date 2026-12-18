@@ -3,20 +3,29 @@
 SIM ?= verilator
 PY  ?= python3
 
-.PHONY: help check-env gen gen-check lint formal test regress clean
+# make test K=<pytest -k expr> WAVES=1   records build/<test>/dump.fst; make waves T=<test> opens it
+K      ?=
+WAVES  ?= 0
+SURFER ?= surfer
+export WAVES
+
+.PHONY: help check-env gen gen-check lint formal test synth waves regress clean
 
 help:
 	@echo "make check-env   print tool versions"
 	@echo "make gen         generate the SV package / Python codecs from spec/yaml"
 	@echo "make gen-check   check that generated files are up to date"
-	@echo "make lint        Verible + Verilator lint"
-	@echo "make test        run Python unit tests + cocotb tests (SIM=$(SIM))"
+	@echo "make lint        slang (full elaboration) + Verible + Verilator lint"
+	@echo "make test        run Python unit tests + cocotb tests (SIM=$(SIM)); K=<pytest -k>, WAVES=1 for FST"
+	@echo "make waves T=x   open build/x/dump.fst in Surfer (after make test WAVES=1)"
 	@echo "make formal      SymbiYosys proofs (flows/oss/formal/*.sby)"
+	@echo "make synth SYNTH_TOP=x   Yosys + yosys-slang generic synthesis of one block"
 	@echo "make regress     gen-check + lint + formal + test"
 
 check-env:
-	@for t in verilator yosys sby verible-verilog-lint python3; do \
+	@for t in verilator slang yosys sby verible-verilog-lint $(SURFER) python3; do \
 	  printf '%-22s' $$t; ($$t --version 2>/dev/null || echo "not installed") | head -1; done
+	@printf '%-22s' yosys-slang; (yosys -m slang -p 'help read_slang' >/dev/null 2>&1 && echo "ok" || echo "not installed")
 	@printf '%-22s' iverilog; (iverilog -V 2>/dev/null || echo "not installed") | head -1
 	@$(PY) -c "import cocotb; print('cocotb               ', cocotb.__version__)" 2>/dev/null || echo "cocotb                not installed"
 
@@ -36,9 +45,17 @@ RTL_SV  := $(shell find rtl -name '*.sv' 2>/dev/null | sort)
 RTL_PKG := rtl/common/ualink_pkg.sv rtl/pl/rs_pkg.sv $(filter-out rtl/common/ualink_pkg.sv rtl/pl/rs_pkg.sv,$(shell find rtl -name '*_pkg.sv' | sort))
 RTL_MOD := $(filter-out $(RTL_PKG),$(RTL_SV))
 SVA_SV  := $(shell find dv/sva -name '*.sv' 2>/dev/null | sort)
+TB_SV   := $(shell find dv/cocotb/tb -name '*.sv' 2>/dev/null | sort)
+GEN_SV  := $(shell find dv/cocotb/gen -name '*.sv' 2>/dev/null | sort)
 
+# slang elaborates every top (design, checkers, then each testbench); any warning fails.
 # Verilator lints each module file as its own top (with the packages first).
 lint:
+	slang -q -Werror $(RTL_PKG) $(RTL_MOD) $(SVA_SV)
+	@for f in $(TB_SV); do \
+	  echo "slang -q -Werror --top $$(basename $$f .sv)"; \
+	  slang -q -Werror --top $$(basename $$f .sv) $(RTL_PKG) $(RTL_MOD) $(SVA_SV) $(GEN_SV) $$f || exit 1; \
+	done
 	verible-verilog-lint --rules_config=flows/oss/lint/verible.rules $(RTL_SV) $(SVA_SV)
 	verilator --lint-only -Wall $(RTL_PKG)
 	@for f in $(RTL_MOD) $(SVA_SV); do \
@@ -53,7 +70,25 @@ formal:
 	  echo "sby $$f"; sby -f --prefix build/formal/$$(basename $$f .sby) $$f; done
 
 test:
-	$(PY) -m pytest -q dv
+	$(PY) -m pytest -q dv $(if $(K),-k '$(K)')
+
+waves:
+	@test -n "$(T)" || { echo "usage: make waves T=<test build dir, e.g. station2>"; ls build/*/dump.fst 2>/dev/null; exit 1; }
+	$(SURFER) build/$(T)/dump.fst
+
+# Generic (technology independent) synthesis of one block: relative size, and proof that it synthesizes
+# without latches. SYNTH_PARAMS overrides top parameters, e.g. SYNTH_PARAMS="NUM_PORTS=2 SEC=1".
+# Block level on purpose: yosys-slang flattens the hierarchy, and the RS-FEC decoder alone (pcs_rx_lane)
+# takes over 10 minutes; tl_tx ~4 min, dl_tx / sec_aes256 under a minute.
+SYNTH_TOP    ?=
+SYNTH_PARAMS ?=
+synth:
+	@test -n "$(SYNTH_TOP)" || { echo "usage: make synth SYNTH_TOP=<module> [SYNTH_PARAMS=\"P=V ...\"]  (e.g. dl_tx, sec_aes256, tl_tx)"; exit 1; }
+	@mkdir -p build/synth/$(SYNTH_TOP)
+	SYNTH_TOP=$(SYNTH_TOP) SYNTH_PARAMS="$(SYNTH_PARAMS)" SYNTH_OUT=build/synth/$(SYNTH_TOP) \
+	SYNTH_FILES="$(RTL_PKG) $(RTL_MOD)" \
+	  yosys -q -l build/synth/$(SYNTH_TOP)/yosys.log -c flows/oss/yosys/synth.tcl
+	@sed -n '/Chip area\|Number of cells/p' build/synth/$(SYNTH_TOP)/stat.txt | tail -3
 
 regress: gen-check lint formal test
 

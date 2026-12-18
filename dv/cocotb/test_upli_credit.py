@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 from cocotb_tools.runner import get_runner
+from sim_opts import SIM, wave_args
 
 ROOT = Path(__file__).resolve().parents[2]
-SIM = os.environ.get("SIM", "verilator")
 HERE = Path(__file__).parent
 
 SOURCES = [
@@ -35,13 +35,13 @@ def test_upli_credit(name, params):
         hdl_toplevel="tb_upli_credit",
         build_dir=build_dir,
         parameters=params,
-        build_args=["--assert", "-Wno-PINCONNECTEMPTY"],
+        build_args=["--assert", "-Wno-PINCONNECTEMPTY"] + wave_args(),
         always=True,
     )
     runner.test(
         hdl_toplevel="tb_upli_credit",
         test_module="cocotb_upli_credit",
-        test_dir=HERE,
+        test_dir=build_dir,
         build_dir=build_dir,
         testcase=["test_beat_without_credit"] if name == "nochk" else None,
         extra_env={"PYTHONPATH": os.pathsep.join([str(ROOT / "dv/model"), str(HERE)]),
