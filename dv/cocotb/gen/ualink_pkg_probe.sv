@@ -1,4 +1,4 @@
-// Generated file, do not edit. Source: spec/yaml/*.yaml, generator: scripts/gen_fields.py
+// Generated file, do not edit. Source: spec/yaml/*.yaml, generator: spec/scripts/gen_fields.py
 // cross-check: for the same raw vector, the subfields split by the SV struct must match the Python decode
 module ualink_pkg_probe import ualink_pkg::*; (
   input  logic [31:0] i_fc_nop,

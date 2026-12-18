@@ -1,4 +1,4 @@
-"""Generated file, do not edit. Source: spec/yaml/*.yaml, generator: scripts/gen_fields.py"""
+"""Generated file, do not edit. Source: spec/yaml/*.yaml, generator: spec/scripts/gen_fields.py"""
 # ruff: noqa
 from enum import IntEnum
 

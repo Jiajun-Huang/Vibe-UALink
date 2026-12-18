@@ -18,7 +18,7 @@ __pycache__/
 .venv/
 .pytest_cache/
 
-# In-repo toolchain (installed by scripts/setup_oss_tools.sh), not committed
+# In-repo toolchain (installed by spec/scripts/setup_oss_tools.sh), not committed
 /tools/
 
 # Synopsys outputs

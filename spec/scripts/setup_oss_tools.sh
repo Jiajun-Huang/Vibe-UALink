@@ -4,7 +4,7 @@
 # Usage: bash scripts/setup_oss_tools.sh     then: source env.sh
 set -euo pipefail
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+REPO_ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
 PREFIX="${1:-$REPO_ROOT/tools}"
 ARCH="$(uname -m)"
 case "$ARCH" in

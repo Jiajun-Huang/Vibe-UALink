@@ -1,4 +1,4 @@
-# vibe_ualink top-level Makefile (open-source flow by default; SIM=vcs reserved for Synopsys)
+# vibe_ualink top-level Makefile (free open-source tools only)
 # Run first: source env.sh
 SIM ?= verilator
 PY  ?= python3
@@ -21,10 +21,10 @@ check-env:
 	@$(PY) -c "import cocotb; print('cocotb               ', cocotb.__version__)" 2>/dev/null || echo "cocotb                not installed"
 
 gen:
-	$(PY) scripts/gen_fields.py
+	$(PY) spec/scripts/gen_fields.py
 
 gen-check:
-	$(PY) scripts/gen_fields.py --check
+	$(PY) spec/scripts/gen_fields.py --check
 
 RTL_SV  := $(shell find rtl -name '*.sv' 2>/dev/null | sort)
 RTL_PKG := rtl/common/ualink_pkg.sv $(filter-out rtl/common/ualink_pkg.sv,$(shell find rtl -name '*_pkg.sv' | sort))

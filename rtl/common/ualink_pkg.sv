@@ -1,4 +1,4 @@
-// Generated file, do not edit. Source: spec/yaml/*.yaml, generator: scripts/gen_fields.py
+// Generated file, do not edit. Source: spec/yaml/*.yaml, generator: spec/scripts/gen_fields.py
 // UALink Common Spec Rev 2.0
 
 // definitions-only package: not every constant is referenced, parity functions read part of a struct

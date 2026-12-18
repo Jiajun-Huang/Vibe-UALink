@@ -5,7 +5,7 @@
   dv/cocotb/gen/ualink_pkg_probe.sv cross-check probe: raw vector -> every subfield, split by the SV struct
 
 The YAML is the single source of truth. Generated files are committed too (so the RTL is usable without Python).
-Usage: python3 scripts/gen_fields.py [--check]   (--check: exit non-zero if generated files are stale)
+Usage: python3 spec/scripts/gen_fields.py [--check]   (--check: exit non-zero if generated files are stale)
 """
 from __future__ import annotations
 
@@ -16,13 +16,13 @@ from pathlib import Path
 
 import yaml
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 YAML_DIR = ROOT / "spec" / "yaml"
 OUT_SV = ROOT / "rtl" / "common" / "ualink_pkg.sv"
 OUT_PY = ROOT / "dv" / "model" / "ualink" / "_gen.py"
 OUT_PROBE = ROOT / "dv" / "cocotb" / "gen" / "ualink_pkg_probe.sv"
 
-HEADER = "Generated file, do not edit. Source: spec/yaml/*.yaml, generator: scripts/gen_fields.py"
+HEADER = "Generated file, do not edit. Source: spec/yaml/*.yaml, generator: spec/scripts/gen_fields.py"
 
 
 class SpecError(Exception):
