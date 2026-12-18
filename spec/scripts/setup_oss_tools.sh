@@ -74,6 +74,9 @@ fi
 
 echo "==> [5/5] Python venv + cocotb"
 export PIP_CACHE_DIR="$PREFIX/.pip-cache"   # keep the pip cache inside the repo too
+# Another environment's PYTHONPATH (e.g. some other venv's site-packages) would make the venv's pip
+# import that pip instead of its own.
+unset PYTHONPATH PYTHONHOME
 [ -d "$REPO_ROOT/.venv" ] || python3 -m venv "$REPO_ROOT/.venv"
 for i in 1 2 3; do  # retry on flaky network
   "$REPO_ROOT/.venv/bin/pip" install -r "$REPO_ROOT/requirements.txt" && break
