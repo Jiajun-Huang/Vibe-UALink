@@ -52,7 +52,7 @@ class TxChecker:
         assert not h.reserved_op(), f"{n}: reserved op {h.op}"
         self.flits += 1
         self.since_expl = 0 if h.explicit else self.since_expl + 1
-        assert self.since_expl < 7, f"{n}: no explicit flit header in 7 flits"
+        assert self.since_expl < 7, f"{n}: no explicit flit header in 7 flits; recent: {' '.join(self.hist)}"
         if not h.payload:
             self.nops += 1
             assert not any(f.sectors) and not any(f.sh), f"{n}: NOP flit with a payload"

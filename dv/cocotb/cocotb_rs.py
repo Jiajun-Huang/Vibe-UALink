@@ -8,6 +8,8 @@ Checked every cycle, per port:
             model's decision (RsTx fed the RTL's link_fault and the DL inputs)
   receive   the DL flits, their rx_pd_data_err, the link events, and link_fault equal the model's (RsRx fed
             the same blocks); during a Local Fault the RTL may drop queued events (App. B)
+With Link Resiliency the TDM calendar of 4 ports is 0, 2, 1, 3 (App. B.1) and a port with PL ID 1 (PL B)
+starts its codewords 5 of its slots after the others (3.8.1).
 """
 import os
 import random
@@ -75,13 +77,17 @@ async def run(dut, name, slots, link_kw=None, resil=False, ram_en=True, phase=No
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
     beat_at = {}                                               # cycle -> (port, start, beat)
+
+    def cal(i):
+        return ((i & 1) << 1 | (i >> 1)) if resil and NP == 4 else i
+    off = [5 if resil and (pl_id >> q) & 1 else 0 for q in range(NP)]
     for c in range(slots * NP):
         if c:
             await FallingEdge(dut.clk)
-        p, k = c % NP, c // NP
+        p, k = cal(c % NP), c // NP
         P = ports[p]
         # ---------------- DL transmit side (the DL's slot is R2V cycles behind)
-        dq = (c - R2V) % NP
+        dq = cal((c - R2V) % NP)
         act, pwr, uerr = phase(dq, (c - R2V) // NP) if c >= R2V else (0, 0, 0)
         dut.tx_dp_port_id.value = dq
         dut.tx_dp_active.value = act
@@ -113,7 +119,7 @@ async def run(dut, name, slots, link_kw=None, resil=False, ram_en=True, phase=No
                 f"{name} c{c} port {q}: link_fault {bits(dut.link_fault.value, q, 2)}, model {lf_before[q]}"
         # ---------------- transmit decision
         ready, fs, gs = int(dut.tx_pd_ready.value), int(dut.tx_pd_flit_start.value), int(dut.tx_pd_group_start.value)
-        if k % 10 == 0:
+        if k >= off[p] and (k - off[p]) % 10 == 0:
             P.d = d = P.tx.decide(active=P.act, pwrdn=P.cmd, uerr=P.uerr, link_fault=lf_rtl,
                                   idle_rx=P.idle_pend or idle, resil=resil, pl_id=(pl_id >> p) & 1)
             P.idle_pend = False
@@ -129,7 +135,8 @@ async def run(dut, name, slots, link_kw=None, resil=False, ram_en=True, phase=No
             P.n["start"] += d["start"]
         else:
             P.idle_pend |= idle
-            assert (ready, fs, gs) == (int(P.d["kind"] == K_DATA), 0, 0), f"{name} c{c} port {p}: ready mid-flit"
+            mid = P.d is not None and P.d["kind"] == K_DATA
+            assert (ready, fs, gs) == (int(mid), 0, 0), f"{name} c{c} port {p}: ready mid-flit"
         if ready:
             beat_at[c + R2V] = (p, P.nbeat == 0, beats(P.flit)[P.nbeat])
             P.nbeat += 1

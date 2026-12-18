@@ -1,8 +1,9 @@
-# In-Network Collectives: Collective Primitives (M8)
+# In-Network Collectives: Collective Primitives (M8) and Block Collectives (M9)
 
 CS chapter 6, Tables 2-3..2-6, 2-9, 6-1. Interpretations: [inc_notes.md](../spec_notes/inc_notes.md) (I1-I8).
-Implementation option (6.7): Collective Primitives (all four commands, every ReduceOp/DataType and RoundMode).
-Block Collectives are M9.
+Implementation option (6.7): Collective Primitives (all four commands, every ReduceOp/DataType and RoundMode)
+and Block Collectives (BROADCAST, REDUCE, ALL-REDUCE, non-strided and strided, every ReduceOp/DataType and
+RoundMode). Block Collectives: CS 6.3, interpretations B1-B10, section [Block Collectives](#block-collectives-m9).
 
 ## Structure
 
@@ -63,3 +64,51 @@ Parameters: `INC_GROUPS` Group Table entries per port, `INC_SLOTS` Collectives i
 | `dv/model/tests/test_inc_model.py` | FP16/32/64 add and convert bit-exact against numpy (RNE); every mode within one ulp on the right side for FP32/16, BF16, E5M2, E4M3; FP8 limits; min/max NaN and signed-zero rules; ROPDT table; SR reproducible and unbiased; ReadReduce layout; Table 6-1 |
 | `cocotb_inc_alu` (`test_inc_alu`) | `inc_pkg::inc_alu` against the model, every legal ROPDT x RoundMode, 2-6 Ranks, inputs biased to subnormals / overflow / NaN / Inf / zeros: 36 500 reductions per run (seed soaks of 182 500 x 3 clean) |
 | `cocotb_switch.inc`, `inc_lossy` (`test_switch[1,2,4]`) | 4 accelerators through the switch: Collectives mixed with ordinary traffic; random ROPDT, RoundMode, seed, region; groups of 2, 3, 4; refused Collectives (invalid group, not a member, single member, illegal ROPDT/RoundMode, misaligned, crossing 256 B); member error statuses giving DECODE_ERROR / TARGET_ABORT / INC_MIXED and data errors; replicas checked at every member; reduced data against the model; multicast and atomic data in every member memory; engine counters |
+
+## Block Collectives (M9)
+
+CS 6.3 and 6.7; interpretations B1-B10 in [inc_notes.md](../spec_notes/inc_notes.md). Engine `rtl/switch/sw_bc.sv`,
+crossbar port N+1 of `ualink_switch` on the request crossbar (in: BlockCollAllocate / Deallocate / Invoke;
+out: BlockRead / BlockWriteFull) and on both response crossbars (in: RspTypeInfo = BLOCK; out: the immediate
+OKAY Write Responses). Its member route checks use a 5th lookup of every port's Route Table. Group Tables and
+Accelerator ID registers are written through the same configuration ports as `sw_inc` (each engine keeps a
+copy). `cfg_bc_amask` is the Address Mask Register (6.3.6).
+
+```
+            request xbar ──► ingress FSM ──► Submission Queue table (per port: 64 x {allocated, deallocating,
+            (port N+1)       (Allocate /      quota, in use}, free entries)
+                              Deallocate /  ─► Control Block Queue per port (BC_CBQ entries, in order)
+                              Invoke checks) ─► status jobs (SJ) / Deallocations in progress (DQ)
+                                   │
+                         OKAY Write Response (B2)
+  executor: Deallocate status > status job > next Control Block (ports round robin)
+    per 256-byte input block:  BlockRead x {Requester | members}  ──► read data store (radix x 256 B)
+                               reduce (LANES elements / cycle, members ascending, inc_alu, SR per B9)
+                               BlockWriteFull x {Requester | members} x ratio ──► wait Responses
+    end: status write (Figure 6-16 fields), then the Submission Queue entry is free
+```
+
+* Block\* Requests carry SrcPhysAccID = Requester, the Invoke's ASI / AuthTag / MetaData / VC; tags
+  `[10:9]` = 1 read, 2 write, 3 status. Responses are matched by tag and ingress port; others are counted
+  (`bc_stray_cnt`).
+* A Deallocate stops a running Collective at the next block boundary and makes the SQ's queued Collectives
+  end Terminated when they reach the head of the queue (B5).
+* Counters: `bc_coll_cnt` (Collectives completed), `bc_fail_cnt` (refused Requests, failed or terminated
+  Collectives), `bc_stray_cnt`.
+
+### Limits
+
+* One Collective, one input block at a time; the Requests of a block go out back to back, the next block
+  starts when all its Responses are in.
+* Reduction: (members + 1) cycles per `BC_LANES` elements; output buffer up to 1 KiB per block (x4 widening).
+* Status writes of refused Requests wait for the running Collective to end (`SJ` = 4 of them; then the
+  ingress stalls).
+* Up to `DQ` = 2 Deallocations in progress at once (then the ingress stalls).
+* Vendor-defined CTYPEs (0x70-0x7F, 0xF0-0xFF) are refused as invalid.
+
+### Verification
+
+| Test | What |
+|---|---|
+| `dv/model/tests/test_block_model.py` | Control Block layout, field checks, non-strided / strided / widening addresses and masking, SR value, block reduction and data-error marks, status layout, Submission Queue rules (allocate / duplicate / invalid / insufficient resources / deallocate with and without drain-only), Collective runs with read and write errors |
+| `cocotb_switch.bc`, `bc_lossy` (`test_switch[1,2,4]`) | 4 accelerators through the switch, per accelerator port a Submission Queue program (see `dv/cocotb/bc_agent.py`) mixed with ordinary traffic (and with Collective Primitives in `bc_lossy`, over impaired links): every status buffer against the model, every output line (data and data error marks) of every successful Collective in every member memory, Block\* Requests checked at every member, engine counters. Mutations of the strided step and of the SR hash are caught |

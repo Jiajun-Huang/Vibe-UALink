@@ -7,6 +7,8 @@
 // into a queue.
 // Emit: E slots later (E covers the DL's ready-to-valid delay) each slot sends one word of 8 blocks to the
 // PCS: the DL's beat for a DL flit, generated control blocks otherwise.
+// Link Resiliency (3.8.1): PL B (cfg_resil, cfg_pl_id = 1) starts every codeword 5 slots (half a codeword)
+// after PL A; both count codewords from reset, so the AMs are at the same codeword index.
 module rs_tx
   import rs_pkg::*;
 #(
@@ -88,8 +90,9 @@ module rs_tx
   logic [7:0]     cnt_q;
   logic [GWD-1:0] lgrp_q;
 
-  logic           boundary;
+  logic           boundary, stag;
   assign boundary = slot && ws_q == 4'd0;
+  assign stag     = cfg_resil && cfg_pl_id;
 
   // decision for codeword cw_q
   desc_t          d;
@@ -164,7 +167,7 @@ module rs_tx
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      ws_q        <= '0;
+      ws_q        <= stag ? 4'd5 : 4'd0;
       cw_q        <= '0;
       mode_q      <= M_AM;
       pwr_q       <= 1'b0;
@@ -234,7 +237,7 @@ module rs_tx
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      lag_q <= '0;
+      lag_q <= stag ? 8'd251 : 8'd0;          // PL B: its first codeword starts 5 slots later
       we_q  <= '0;
       cur_q <= '0;
     end else begin

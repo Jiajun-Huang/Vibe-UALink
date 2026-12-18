@@ -8,13 +8,18 @@
 //                The station is the Originator in this connection handshake.
 // Every UPLI beat carries its PortID: port p is UALink port p (its own TL, DL and PL).
 //
+// RAS (CS 3.1, ualink_ras): in TL Drop Mode a port's beats between the UPLI blocks and its TL are dropped
+// in both directions (inbound beats still return their credits), and an ISOLATE Write Response goes to the
+// Originator on a port whose link went down.
+//
 // Parameters:
 //   NUM_PORTS                         1, 2 or 4 (station bifurcation x4 / x2 / x1)
 //   UPLI_<CH>_POOL / UPLI_<CH>_VC     inbound buffers per port: pool credits / credits per VC released to
 //                                     the accelerator, for CH = REQ, ORIG, RD, WR; UPLI_NUM_VC VCs
 //   TL_REQ_Q, TL_RSP_Q, TL_REQ_DATA, TL_RSP_DATA
 //                                     TL receive buffers per port = TL credits advertised to the link partner
-//   DL_*                              see ualink_dl
+//   DL_*                              see ualink_dl / ualink_stack (DL_RESIL: Link Resiliency, two PLs per
+//                                     port, NUM_PORTS <= 2)
 module ualink_station
   import ualink_pkg::*;
 #(
@@ -38,7 +43,9 @@ module ualink_station
     parameter int DL_ACK_TIMEOUT  = 4096,
     parameter int DL_REPLAY_LIMIT = 50,
     parameter int DL_FAULT_DELAY  = 400,
-    parameter int DL_LF_HOLD      = 300
+    parameter int DL_LF_HOLD      = 300,
+    parameter bit DL_RESIL        = 1'b0,
+    parameter int DL_UERR_HOLD    = 1000
 ) (
     input  logic            clk,
     input  logic            rst_n,
@@ -78,6 +85,8 @@ module ualink_station
     output upli_credit_t    c_wr_cr,
     // ---------------- DL-PL interface (DL App. B), TDM over the ports
     output logic            tx_dp_active,
+    output logic [2:0]      tx_dp_command,
+    output logic            tx_dp_uerr,
     output logic            tx_dp_valid,
     output logic            tx_dp_flit_start,
     output logic [1:0]      tx_dp_port_id,
@@ -94,13 +103,30 @@ module ualink_station
     input  logic [3:0]      rx_pd_link_event,
     // ---------------- management
     input  logic [NUM_PORTS-1:0]       dl_fw_enable,   // DL Idle -> DL NOP, one pulse per transition
+    // ---------------- error containment and Link Folding, per port (ualink_dl)
+    input  logic [NUM_PORTS-1:0]       dl_err_inject,
+    input  logic [NUM_PORTS-1:0]       lw_req,
+    input  logic [NUM_PORTS-1:0][3:0]  lw_tgt,
+    input  logic [NUM_PORTS-1:0]       lw_prio,
+    input  logic [NUM_PORTS-1:0]       lw_lock_clr,
+    input  logic                       cfg_recover_en,
+    output logic [NUM_PORTS-1:0]       lw_busy,
+    output logic [NUM_PORTS-1:0]       lw_lock,
+    output logic [NUM_PORTS-1:0]       lw_nack,
+    output logic [NUM_PORTS-1:0][3:0]  lw_cur,
+    output logic [NUM_PORTS-1:0][1:0][2:0] dl_sub_state,
+    output logic [NUM_PORTS-1:0][3:0]  dl_res_err,
+    output logic [3:0]                 pl_off,
     input  logic [9:0]                 cfg_dev_id,
     output logic [NUM_PORTS-1:0]       link_up,
     output logic [NUM_PORTS-1:0][1:0]  link_state,
     output logic [NUM_PORTS-1:0][7:0]  dl_ev,
     output logic [NUM_PORTS-1:0][9:0]  tl_err,
     output logic [NUM_PORTS-1:0]       tl_peer_init_done,
-    output logic [7:0]                 upli_err        // sticky: credit / TDM / buffer errors
+    output logic [7:0]                 upli_err,       // sticky: credit / TDM / buffer errors
+    // ---------------- RAS (ualink_ras)
+    input  ras_pkg::ras_ctl_t          ras_ctl,
+    output ras_pkg::ras_stat_t         ras_stat
 );
   localparam int NP = NUM_PORTS;
   if (NP != 1 && NP != 2 && NP != 4) begin : g_bad_np
@@ -123,6 +149,8 @@ module ualink_station
 
   // ------------------------------------------------------------------ inbound channels
   logic [NP-1:0]                  tl_req_v, tl_req_r, tl_orig_v, tl_orig_r, tl_rd_v, tl_rd_r, tl_wr_v, tl_wr_r;
+  logic [NP-1:0]                  up_req_v, up_req_r, up_orig_v, up_orig_r, up_rd_v, up_rd_r, up_wr_v, up_wr_r;
+  logic [NP-1:0]                  drop;
   upli_req_t      [NP-1:0] tl_req_d;
   upli_origdata_t [NP-1:0] tl_orig_d;
   upli_rdrsp_t    [NP-1:0] tl_rd_d;
@@ -133,7 +161,7 @@ module ualink_station
                  .NUM_VC(UPLI_NUM_VC)) u_in_req (
       .clk, .rst_n, .credit_en(o_credit_en),
       .beat_vld(o_req_vld && o_beat_en), .beat_port(o_req.port_id), .beat_vc(o_req.vc), .beat_pool(o_req.pool),
-      .beat_data(o_req), .out_valid(tl_req_v), .out_ready(tl_req_r), .out_data(tl_req_d),
+      .beat_data(o_req), .out_valid(up_req_v), .out_ready(up_req_r), .out_data(tl_req_d),
       .cr_vld(o_req_cr.vld), .cr_pool(o_req_cr.pool), .cr_vc(o_req_cr.vc), .cr_num(o_req_cr.num),
       .cr_init_done(o_req_cr.init_done), .err(in_err[0])
   );
@@ -141,7 +169,7 @@ module ualink_station
                  .NUM_VC(UPLI_NUM_VC)) u_in_orig (
       .clk, .rst_n, .credit_en(o_credit_en),
       .beat_vld(o_orig_vld && o_beat_en), .beat_port(o_orig.port_id), .beat_vc(o_orig.vc), .beat_pool(o_orig.pool),
-      .beat_data(o_orig), .out_valid(tl_orig_v), .out_ready(tl_orig_r), .out_data(tl_orig_d),
+      .beat_data(o_orig), .out_valid(up_orig_v), .out_ready(up_orig_r), .out_data(tl_orig_d),
       .cr_vld(o_orig_cr.vld), .cr_pool(o_orig_cr.pool), .cr_vc(o_orig_cr.vc), .cr_num(o_orig_cr.num),
       .cr_init_done(o_orig_cr.init_done), .err(in_err[1])
   );
@@ -149,7 +177,7 @@ module ualink_station
                  .NUM_VC(UPLI_NUM_VC)) u_in_rd (
       .clk, .rst_n, .credit_en(c_credit_en),
       .beat_vld(c_rd_vld && c_beat_en), .beat_port(c_rd.port_id), .beat_vc(c_rd.vc), .beat_pool(c_rd.pool),
-      .beat_data(c_rd), .out_valid(tl_rd_v), .out_ready(tl_rd_r), .out_data(tl_rd_d),
+      .beat_data(c_rd), .out_valid(up_rd_v), .out_ready(up_rd_r), .out_data(tl_rd_d),
       .cr_vld(c_rd_cr.vld), .cr_pool(c_rd_cr.pool), .cr_vc(c_rd_cr.vc), .cr_num(c_rd_cr.num),
       .cr_init_done(c_rd_cr.init_done), .err(in_err[2])
   );
@@ -157,10 +185,19 @@ module ualink_station
                  .NUM_VC(UPLI_NUM_VC)) u_in_wr (
       .clk, .rst_n, .credit_en(c_credit_en),
       .beat_vld(c_wr_vld && c_beat_en), .beat_port(c_wr.port_id), .beat_vc(c_wr.vc), .beat_pool(c_wr.pool),
-      .beat_data(c_wr), .out_valid(tl_wr_v), .out_ready(tl_wr_r), .out_data(tl_wr_d),
+      .beat_data(c_wr), .out_valid(up_wr_v), .out_ready(up_wr_r), .out_data(tl_wr_d),
       .cr_vld(c_wr_cr.vld), .cr_pool(c_wr_cr.pool), .cr_vc(c_wr_cr.vc), .cr_num(c_wr_cr.num),
       .cr_init_done(c_wr_cr.init_done), .err(in_err[3])
   );
+
+  assign tl_req_v  = up_req_v & ~drop;
+  assign tl_orig_v = up_orig_v & ~drop;
+  assign tl_rd_v   = up_rd_v & ~drop;
+  assign tl_wr_v   = up_wr_v & ~drop;
+  assign up_req_r  = tl_req_r | drop;
+  assign up_orig_r = tl_orig_r | drop;
+  assign up_rd_r   = tl_rd_r | drop;
+  assign up_wr_r   = tl_wr_r | drop;
 
   // TDM checks on the inbound channels (Req locks, OrigData is checked against it; responses each)
   logic [2:0] tdm_err;
@@ -187,6 +224,9 @@ module ualink_station
   end
 
   logic [NP-1:0]                 rx_req_v, rx_req_r, rx_orig_v, rx_orig_r, rx_rd_v, rx_rd_r, rx_wr_v, rx_wr_r;
+  logic [NP-1:0]                 dn_req_v, dn_req_r, dn_orig_v, dn_orig_r, dn_rd_v, dn_rd_r, dn_wr_v, dn_wr_r;
+  logic [NP-1:0]                 iso_v, iso_r;
+  upli_wrrsp_t    [NP-1:0]       iso_wr, dn_wr;
   upli_req_t      [NP-1:0]       rx_req;
   upli_origdata_t [NP-1:0]       rx_orig;
   upli_rdrsp_t    [NP-1:0]       rx_rd;
@@ -195,24 +235,39 @@ module ualink_station
 
   upli_out_req #(.NUM_PORTS(NP)) u_out_req (
       .clk, .rst_n, .beat_en(c_beat_en), .phase(phase_q),
-      .in_req_valid(rx_req_v), .in_req_ready(rx_req_r), .in_req(rx_req),
-      .in_orig_valid(rx_orig_v), .in_orig_ready(rx_orig_r), .in_orig(rx_orig),
+      .in_req_valid(dn_req_v), .in_req_ready(dn_req_r), .in_req(rx_req),
+      .in_orig_valid(dn_orig_v), .in_orig_ready(dn_orig_r), .in_orig(rx_orig),
       .req_vld(c_req_vld), .req(c_req), .orig_vld(c_orig_vld), .orig(c_orig),
       .cr_req(c_req_cr), .cr_orig(c_orig_cr), .err(out_err[0])
   );
   upli_out_rsp #(.NUM_PORTS(NP)) u_out_rsp (
       .clk, .rst_n, .beat_en(o_beat_en), .phase(phase_q),
-      .in_rd_valid(rx_rd_v), .in_rd_ready(rx_rd_r), .in_rd(rx_rd),
-      .in_wr_valid(rx_wr_v), .in_wr_ready(rx_wr_r), .in_wr(rx_wr),
+      .in_rd_valid(dn_rd_v), .in_rd_ready(dn_rd_r), .in_rd(rx_rd),
+      .in_wr_valid(dn_wr_v), .in_wr_ready(dn_wr_r), .in_wr(dn_wr),
       .rd_vld(o_rd_vld), .rd(o_rd), .wr_vld(o_wr_vld), .wr(o_wr),
       .cr_rd(o_rd_cr), .cr_wr(o_wr_cr), .err(out_err[1])
   );
+
+  // dropped TL output is consumed here; in Drop Mode the write-response path carries only ISOLATE
+  assign dn_req_v  = rx_req_v & ~drop;
+  assign dn_orig_v = rx_orig_v & ~drop;
+  assign dn_rd_v   = rx_rd_v & ~drop;
+  assign rx_req_r  = dn_req_r | drop;
+  assign rx_orig_r = dn_orig_r | drop;
+  assign rx_rd_r   = dn_rd_r | drop;
+  assign rx_wr_r   = dn_wr_r | drop;
+  for (genvar p = 0; p < NP; p++) begin : g_dn_wr
+    assign dn_wr_v[p] = drop[p] ? iso_v[p] : rx_wr_v[p];
+    assign dn_wr[p]   = drop[p] ? iso_wr[p] : rx_wr[p];
+    assign iso_r[p]   = drop[p] && dn_wr_r[p];
+  end
 
   // ------------------------------------------------------------------ link side: TL + DL per port
   ualink_stack #(.NUM_PORTS(NP), .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA),
                  .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS), .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V),
                  .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT), .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT),
-                 .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD)) u_stack (
+                 .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD), .DL_RESIL(DL_RESIL),
+                 .DL_LW_REQ(1'b1), .DL_UERR_HOLD(DL_UERR_HOLD)) u_stack (
       .clk, .rst_n,
       .tx_req_valid(tl_req_v), .tx_req_ready(tl_req_r), .tx_req(tl_req_d),
       .tx_orig_valid(tl_orig_v), .tx_orig_ready(tl_orig_r), .tx_orig(tl_orig_d),
@@ -222,17 +277,37 @@ module ualink_station
       .rx_orig_valid(rx_orig_v), .rx_orig_ready(rx_orig_r), .rx_orig,
       .rx_rd_valid(rx_rd_v), .rx_rd_ready(rx_rd_r), .rx_rd,
       .rx_wr_valid(rx_wr_v), .rx_wr_ready(rx_wr_r), .rx_wr,
-      .tx_dp_active, .tx_dp_valid, .tx_dp_flit_start, .tx_dp_port_id, .tx_dp_data,
+      .tx_dp_active, .tx_dp_command, .tx_dp_uerr, .tx_dp_valid, .tx_dp_flit_start, .tx_dp_port_id, .tx_dp_data,
       .tx_pd_ready, .tx_pd_port_id, .tx_pd_flit_start, .tx_pd_group_start,
       .rx_pd_valid, .rx_pd_port_id, .rx_pd_flit_start, .rx_pd_data, .rx_pd_data_err, .rx_pd_link_event,
       .dl_fw_enable, .cfg_dev_id, .cfg_port_base(12'd0),
-      .link_up, .link_state, .dl_ev, .tl_err, .tl_peer_init_done
+      .link_up, .link_state, .dl_ev, .tl_err, .tl_peer_init_done,
+      .dl_err_inject, .lw_req, .lw_tgt, .lw_prio, .lw_lock_clr, .cfg_recover_en, .lw_busy, .lw_lock, .lw_nack,
+      .lw_cur, .dl_sub_state, .dl_res_err, .pl_off
   );
 
-  // ------------------------------------------------------------------ status
+  // ------------------------------------------------------------------ status, RAS
+  logic [7:0] upli_err_n;
+  assign upli_err_n = upli_err | {1'b0, out_err, tdm_err, in_err[3] | in_err[2], in_err[1] | in_err[0]};
   always_ff @(posedge clk) begin
     if (!rst_n) upli_err <= '0;
-    else upli_err <= upli_err | {1'b0, out_err, tdm_err, in_err[3] | in_err[2], in_err[1] | in_err[0]};
+    else upli_err <= upli_err_n;
   end
+
+  logic [5:0] drop_beats;
+  always_comb begin
+    drop_beats = '0;
+    for (int p = 0; p < NP; p++) begin
+      drop_beats = drop_beats + 6'(drop[p] && up_req_v[p]) + 6'(drop[p] && up_orig_v[p])
+                 + 6'(drop[p] && up_rd_v[p]) + 6'(drop[p] && up_wr_v[p])
+                 + 6'(drop[p] && rx_req_v[p]) + 6'(drop[p] && rx_orig_v[p])
+                 + 6'(drop[p] && rx_rd_v[p]) + 6'(drop[p] && rx_wr_v[p]);
+    end
+  end
+
+  ualink_ras #(.NUM_PORTS(NP)) u_ras (
+      .clk, .rst_n, .ctl(ras_ctl), .link_up, .int_ctl_err(upli_err_n != upli_err), .drop_beats,
+      .drop, .iso_valid(iso_v), .iso_ready(iso_r), .iso_wr, .stat(ras_stat)
+  );
 
 endmodule

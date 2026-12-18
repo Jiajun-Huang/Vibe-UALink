@@ -4,3 +4,4 @@ cocotb-coverage
 pytest
 pyyaml
 jinja2
+pycryptodome>=3.20     # reference AES-GCM / KMAC256 for cross-checking the UALinkSec model (tests only)

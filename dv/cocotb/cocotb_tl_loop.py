@@ -7,6 +7,8 @@ TL credits throttle the traffic. Each Completer is a memory model that handles r
 order and answers through its own tl_tx. Every read must return the data a reference
 memory (updated in issue order) predicts; every write must complete. All UPLI
 streams and the flit links stall randomly.
+AUTH=1: authentication mode; every request and response carries a random AuthTag that must
+arrive unchanged (AuthTags HFs, checked on the wire by the model decoder in auth mode).
 """
 import os
 import random
@@ -26,6 +28,13 @@ N_REQ = int(os.environ.get("N_REQ", "300"))
 REGIONS = [0x1_2345_6700_0000 + (i << 20) for i in range(6)]   # 6 x 1 MB, 8 blocks each: cache evictions
 ROWS = 16
 SIDES = ("a", "b")
+AUTH = os.environ.get("AUTH") == "1"
+M64 = (1 << 64) - 1
+
+
+def rsp_tag(side: str, tag: int) -> int:
+    """AuthTag of the response to request `tag` of originator `side` (0 without AUTH)."""
+    return ((tag + 1) * 0x9E37_79B9_7F4A_7C15 + (17 if side == "a" else 0)) & M64 if AUTH else 0
 PEER = {"a": "b", "b": "a"}
 ISSUED: dict[tuple[str, int], tuple[UpliReq, list[UpliOrigdata]]] = {}   # (originator side, tag)
 
@@ -59,7 +68,7 @@ def gen_requests(rng: random.Random, n: int):
         chunk0 = rng.randint(0, 4 - nb)
         addr = rng.choice(REGIONS) + 256 * rng.randint(0, 7) + 64 * chunk0
         is_rd = cmd == ReqCmd.READ
-        hdr = UpliReq(port_id=0, asi=0, auth_tag=0, src_phys_acc_id=0, dst_phys_acc_id=0, tag=tag,
+        hdr = UpliReq(port_id=0, asi=0, auth_tag=rng.getrandbits(64) if AUTH else 0, src_phys_acc_id=0, dst_phys_acc_id=0, tag=tag,
                       num_beats=0 if is_rd else nb - 1, addr=addr, cmd=cmd, len=16 * nb - 1,
                       attr=0xFF if is_rd else 0, meta_data=0, vc=rng.getrandbits(2), pool=0)
         hdr.dst_phys_acc_id = rng.choice([3, 19])       # same cache row when rows = 16
@@ -130,7 +139,7 @@ class Completer:
             sent_h, sent_b = ISSUED[(PEER[self.side], h.tag)]
             assert h == sent_h, f"request header changed in flight:\n  sent {sent_h}\n  got  {h}"
             nb = (h.len + 1) // 16
-            common = dict(port_id=0, auth_tag=0, src_phys_acc_id=h.dst_phys_acc_id,
+            common = dict(port_id=0, auth_tag=rsp_tag(PEER[self.side], h.tag), src_phys_acc_id=h.dst_phys_acc_id,
                           dst_phys_acc_id=h.src_phys_acc_id, tag=h.tag, status=0, rsp_type=0, vc=h.vc, pool=0)
             if h.cmd == ReqCmd.READ:
                 for i in range(nb):
@@ -152,6 +161,7 @@ class Originator:
     """Issues requests on side `s` to the peer; checks the responses against `ref` (the peer's memory)."""
 
     def __init__(self, dut, s, rng, n):
+        self.side = s
         self.ref = Memory()
         self.expect: dict[int, tuple[str, list[int]]] = {}
         self.rd_beats: dict[int, list[UpliRdrsp]] = {}
@@ -181,6 +191,7 @@ class Originator:
         b = UpliRdrsp.unpack(v)
         kind, data = self.expect[b.tag]
         assert kind == "rd", f"read data for write tag {b.tag}"
+        assert b.auth_tag == rsp_tag(self.side, b.tag), f"read response tag {b.tag}: AuthTag {b.auth_tag:#x}"
         got = self.rd_beats.setdefault(b.tag, [])
         assert b.offset == len(got) and b.num_beats == len(data) - 1 and not b.data_error and b.status == 0
         if b.data != data[b.offset]:
@@ -197,6 +208,7 @@ class Originator:
         w = UpliWrrsp.unpack(v)
         kind, _ = self.expect.pop(w.tag)
         assert kind == "wr", f"write response for read tag {w.tag}"
+        assert w.auth_tag == rsp_tag(self.side, w.tag), f"write response tag {w.tag}: AuthTag {w.auth_tag:#x}"
         self.done += 1
 
 
@@ -214,7 +226,7 @@ async def test_loopback(dut):
     dut.rst_n.value = 1
 
     flits = {s: 0 for s in SIDES}
-    model_rx = {s: RxDecoder(cache=AddrCache(rows=ROWS)) for s in SIDES}   # decodes the flits that leave side s
+    model_rx = {s: RxDecoder(auth=AUTH, cache=AddrCache(rows=ROWS)) for s in SIDES}   # decodes the flits that leave side s
     checked = {s: 0 for s in SIDES}
     for cyc in range(200_000):
         await FallingEdge(dut.clk)
@@ -229,6 +241,7 @@ async def test_loopback(dut):
                 while checked[s] < len(rx.reqs):    # tl_tx output vs what the Originator issued
                     r = rx.reqs[checked[s]]
                     hdr, beats = tl_to_upli_req(r)
+                    hdr.auth_tag = r.auth_tag if AUTH else 0
                     sent_h, sent_b = ISSUED[(s, r.tag)]
                     if (hdr, beats) != (sent_h, sent_b):
                         bad = [i for i, (x, y) in enumerate(zip(beats, sent_b)) if x != y]

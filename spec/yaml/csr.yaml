@@ -1,0 +1,236 @@
+# Register map of ualink_accel (configuration and status space, management / RAS).
+# The UALink specs leave the register interface to the Manageability spec and to implementations; this map
+# is this IP's. Source for spec/scripts/gen_csr.py, which writes rtl/top/ualink_csr.sv,
+# dv/model/ualink/csr_map.py and docs/csr.md.
+#
+# APB3 slave, 32-bit registers at byte addresses (12-bit paddr), no wait states; an unmapped address
+# answers pslverr. Port arrays are 4 wide and PL arrays 4 wide whatever NUM_PORTS is (unused: 0).
+# Field access:
+#   rw     stored, reset value `reset` (default 0); drives the output of the same name
+#   wp     write 1: a one-cycle pulse on the output of the same name; reads 0
+#   ro     status: `src` (an SV expression over the inputs)
+#   w1c    sticky: set by the pulse `set`, cleared by writing 1; drives the output of the same name
+#   cnt    saturating counter of the pulse `inc`, cleared by the wp field cnt_clr
+#   const  `value`
+# `repeat: n` instantiates a register n times at addr + i * stride; {i} in names and expressions is i.
+
+module: ualink_csr
+id: 0x55AC0200          # "UA" accelerator station, spec rev 2.0
+
+inputs:
+  link_state:        logic [3:0][1:0]
+  link_up:           logic [3:0]
+  tl_peer_init_done: logic [3:0]
+  lw_busy:           logic [3:0]
+  lw_lock:           logic [3:0]
+  lw_nack:           logic [3:0]
+  lw_cur:            logic [3:0][3:0]
+  dl_sub_state:      logic [3:0][1:0][2:0]
+  dl_res_err:        logic [3:0][3:0]
+  dl_ev:             logic [3:0][7:0]
+  tl_err:            logic [3:0][9:0]
+  upli_err:          logic [7:0]
+  rs_link_fault:     logic [3:0][1:0]
+  rs_err:            logic [3:0][1:0]
+  pl_off:            logic [3:0]
+  tx_uerr:           logic [3:0]
+  pcs_lock:          logic [3:0]
+  fec_corr_cw:       logic [3:0][31:0]
+  fec_uncorr_cw:     logic [3:0][31:0]
+  fec_corr_sym:      logic [3:0][31:0]
+  ras_stat:          ras_pkg::ras_stat_t
+  par_err:           logic [18:0]
+
+# SV lines placed in the module as they are (interrupt sources)
+locals: |
+  logic       first_q;
+  logic [3:0] up_q;
+  logic [5:0] irq_set;
+  always_ff @(posedge clk) begin
+    if (!rst_n) begin
+      first_q <= 1'b0;
+      up_q    <= '0;
+    end else begin
+      first_q <= ras_stat.first_vld;
+      up_q    <= link_up;
+    end
+  end
+  assign irq_set = {link_up ^ up_q, |par_err, ras_stat.first_vld && !first_q};
+
+irq: "|(irq_status & irq_en)"
+
+registers:
+  - name: ID
+    addr: 0x000
+    desc: Identification
+    fields:
+      - {name: id, lsb: 0, width: 32, access: const, value: 0x55AC0200}
+
+  - name: CFG
+    addr: 0x004
+    desc: Configuration
+    fields:
+      - {name: cfg_dev_id, lsb: 0, width: 10, access: rw, desc: "Physical Accelerator ID of this station"}
+      - {name: cfg_rs_ram_en, lsb: 16, width: 1, access: rw, reset: 1, desc: "RS: RAMs after PwrDn (DL/PL 3.3.7)"}
+      - {name: cfg_recover_en, lsb: 17, width: 1, access: rw, reset: 1, desc: "DL: Link Resiliency recovery (unfold) allowed"}
+      - {name: ras_en, lsb: 18, width: 1, access: rw, reset: 1, desc: "RAS: errors enter TL Drop Mode"}
+
+  - name: CTRL
+    addr: 0x008
+    desc: Control pulses
+    fields:
+      - {name: dl_fw_enable, lsb: 0, width: 4, access: wp, desc: "per port: DL Idle -> DL NOP (firmware enable)"}
+      - {name: dl_err_inject, lsb: 4, width: 4, access: wp, desc: "per port: error containment test (uerr)"}
+      - {name: lw_req, lsb: 8, width: 4, access: wp, desc: "per port: Link Width change request to LW_CFG target"}
+      - {name: lw_lock_clr, lsb: 12, width: 4, access: wp, desc: "per port: clear the Link Width lockout"}
+      - {name: ras_clr, lsb: 16, width: 1, access: wp, desc: "leave Drop Mode, clear the RAS log"}
+      - {name: fec_cnt_clr, lsb: 17, width: 1, access: wp, desc: "clear the FEC counters"}
+      - {name: cnt_clr, lsb: 18, width: 1, access: wp, desc: "clear the DL event counters"}
+
+  - name: LW_CFG
+    addr: 0x00C
+    desc: Link Width negotiation (Link Folding)
+    fields:
+      - {name: lw_tgt, lsb: 0, width: 16, access: rw, desc: "4 bits per port: target PL mask"}
+      - {name: lw_prio, lsb: 16, width: 4, access: rw, desc: "per port: priority requester"}
+
+  - name: IRQ_EN
+    addr: 0x010
+    desc: Interrupt enables (irq = any enabled IRQ_STATUS bit)
+    fields:
+      - {name: irq_en, lsb: 0, width: 6, access: rw}
+
+  - name: IRQ_STATUS
+    addr: 0x014
+    desc: Interrupt status
+    fields:
+      - {name: irq_status, lsb: 0, width: 6, access: w1c, set: "irq_set",
+         desc: "[0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port"}
+
+  - name: UPLI_ERR
+    addr: 0x018
+    desc: UPLI interface checks (sticky)
+    fields:
+      - {name: upli_err, lsb: 0, width: 8, access: ro, src: "upli_err",
+         desc: "[1:0] inbound credit / buffer, [4:2] TDM, [6:5] outbound credit"}
+
+  - name: LINK_P{i}
+    repeat: 4
+    addr: 0x040
+    stride: 4
+    desc: Link status of port {i}
+    fields:
+      - {name: "link_state{i}", lsb: 0, width: 2, access: ro, src: "link_state[{i}]", desc: "0 Down, 1 Idle, 2 NOP, 3 Up"}
+      - {name: "link_up{i}", lsb: 2, width: 1, access: ro, src: "link_up[{i}]"}
+      - {name: "peer_init{i}", lsb: 3, width: 1, access: ro, src: "tl_peer_init_done[{i}]"}
+      - {name: "lw_busy{i}", lsb: 4, width: 1, access: ro, src: "lw_busy[{i}]"}
+      - {name: "lw_lock{i}", lsb: 5, width: 1, access: ro, src: "lw_lock[{i}]"}
+      - {name: "lw_nack{i}", lsb: 6, width: 1, access: ro, src: "lw_nack[{i}]"}
+      - {name: "lw_cur{i}", lsb: 8, width: 4, access: ro, src: "lw_cur[{i}]", desc: "current PL mask"}
+      - {name: "sub_a{i}", lsb: 12, width: 3, access: ro, src: "dl_sub_state[{i}][0]"}
+      - {name: "sub_b{i}", lsb: 16, width: 3, access: ro, src: "dl_sub_state[{i}][1]"}
+      - {name: "res_err{i}", lsb: 20, width: 4, access: ro, src: "dl_res_err[{i}]"}
+
+  - name: TL_ERR_P{i}
+    repeat: 4
+    addr: 0x060
+    stride: 4
+    desc: TL errors of port {i} (sticky)
+    fields:
+      - {name: "tl_err{i}", lsb: 0, width: 10, access: ro, src: "tl_err[{i}]"}
+
+  - name: PL_Q{i}
+    repeat: 4
+    addr: 0x080
+    stride: 4
+    desc: Physical layer status of PL {i}
+    fields:
+      - {name: "rs_link_fault{i}", lsb: 0, width: 2, access: ro, src: "rs_link_fault[{i}]", desc: "0 OK, 1 Local, 2 Remote Fault"}
+      - {name: "rs_err{i}", lsb: 2, width: 2, access: ro, src: "rs_err[{i}]"}
+      - {name: "pl_off{i}", lsb: 4, width: 1, access: ro, src: "pl_off[{i}]", desc: "PMD in low power (folded)"}
+      - {name: "tx_uerr{i}", lsb: 5, width: 1, access: ro, src: "tx_uerr[{i}]"}
+      - {name: "pcs_lock{i}", lsb: 6, width: 1, access: ro, src: "pcs_lock[{i}]", desc: "PCS alignment lock"}
+
+  - name: FEC_CORR_Q{i}
+    repeat: 4
+    addr: 0x100
+    stride: 16
+    desc: Corrected codewords on PL {i}
+    fields:
+      - {name: "fec_corr_cw{i}", lsb: 0, width: 32, access: ro, src: "fec_corr_cw[{i}]"}
+  - name: FEC_UNCORR_Q{i}
+    repeat: 4
+    addr: 0x104
+    stride: 16
+    desc: Uncorrectable codewords on PL {i}
+    fields:
+      - {name: "fec_uncorr_cw{i}", lsb: 0, width: 32, access: ro, src: "fec_uncorr_cw[{i}]"}
+  - name: FEC_SYM_Q{i}
+    repeat: 4
+    addr: 0x108
+    stride: 16
+    desc: Corrected symbols on PL {i}
+    fields:
+      - {name: "fec_corr_sym{i}", lsb: 0, width: 32, access: ro, src: "fec_corr_sym[{i}]"}
+
+  - name: DLEV0_P{i}
+    repeat: 4
+    addr: 0x200
+    stride: 16
+    desc: DL event counters of port {i}
+    fields:
+      - {name: "ev_bad_rx{i}", lsb: 0, width: 16, access: cnt, inc: "dl_ev[{i}][0]"}
+      - {name: "ev_replay{i}", lsb: 16, width: 16, access: cnt, inc: "dl_ev[{i}][1]"}
+  - name: DLEV1_P{i}
+    repeat: 4
+    addr: 0x204
+    stride: 16
+    desc: DL event counters of port {i}
+    fields:
+      - {name: "ev_replay_req{i}", lsb: 0, width: 16, access: cnt, inc: "dl_ev[{i}][2]"}
+      - {name: "ev_llr_err{i}", lsb: 16, width: 16, access: cnt, inc: "dl_ev[{i}][3]"}
+  - name: DLEV2_P{i}
+    repeat: 4
+    addr: 0x208
+    stride: 16
+    desc: DL event counters of port {i}
+    fields:
+      - {name: "ev_unpack_err{i}", lsb: 0, width: 16, access: cnt, inc: "dl_ev[{i}][4]"}
+      - {name: "ev_msg_err{i}", lsb: 16, width: 16, access: cnt, inc: "dl_ev[{i}][5]"}
+  - name: DLEV3_P{i}
+    repeat: 4
+    addr: 0x20C
+    stride: 16
+    desc: DL event counters of port {i}
+    fields:
+      - {name: "ev_frame_err{i}", lsb: 0, width: 16, access: cnt, inc: "dl_ev[{i}][6]"}
+      - {name: "ev_unpack_ovf{i}", lsb: 16, width: 16, access: cnt, inc: "dl_ev[{i}][7]"}
+
+  - name: RAS_STATUS
+    addr: 0x300
+    desc: RAS state and log (CS 3.1), cleared by CTRL.ras_clr
+    fields:
+      - {name: ras_drop, lsb: 0, width: 4, access: ro, src: "ras_stat.drop", desc: "TL Drop Mode per port"}
+      - {name: ras_link_down, lsb: 4, width: 4, access: ro, src: "ras_stat.link_down", desc: "Link Down error per port"}
+      - {name: ras_iso_sent, lsb: 8, width: 4, access: ro, src: "ras_stat.iso_sent", desc: "ISOLATE delivered per port"}
+      - {name: ras_ctl_err, lsb: 12, width: 1, access: ro, src: "ras_stat.ctl_err", desc: "UPLI Control Error"}
+      - {name: ras_poison, lsb: 13, width: 1, access: ro, src: "ras_stat.poison", desc: "UPLI Data Error (poisoned)"}
+      - {name: ras_first_vld, lsb: 16, width: 1, access: ro, src: "ras_stat.first_vld"}
+      - {name: ras_first_type, lsb: 17, width: 1, access: ro, src: "ras_stat.first_type", desc: "0 Link Down, 1 Control Error"}
+      - {name: ras_first_port, lsb: 18, width: 2, access: ro, src: "ras_stat.first_port"}
+  - name: RAS_DROP_CNT
+    addr: 0x304
+    desc: Beats dropped in TL Drop Mode
+    fields:
+      - {name: ras_drop_cnt, lsb: 0, width: 32, access: ro, src: "ras_stat.drop_cnt"}
+  - name: RAS_POISON_CNT
+    addr: 0x308
+    desc: Beats poisoned for UPLI Data Errors
+    fields:
+      - {name: ras_poison_cnt, lsb: 0, width: 32, access: ro, src: "ras_stat.poison_cnt"}
+  - name: PAR_ERR
+    addr: 0x30C
+    desc: UPLI parity errors found (CS 3.1.1), per check
+    fields:
+      - {name: par_err_log, lsb: 0, width: 19, access: w1c, set: "par_err",
+         desc: "control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData"}

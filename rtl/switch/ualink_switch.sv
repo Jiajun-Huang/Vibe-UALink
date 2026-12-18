@@ -13,6 +13,8 @@
 //   INC        Collective Primitive Requests (ReadReduce, Write[Full]Multicast, AtomicNRMulticast) and
 //              Responses with RspTypeInfo = COLLECTIVE go to the Primitives INC engine (sw_inc, chapter
 //              6) instead of the Route Table; it is crossbar port N on all three crossbars.
+//   Block      Block Collective Requests (BlockCollAllocate / Deallocate / Invoke) and Responses with
+//              RspTypeInfo = BLOCK go to the Block Collectives engine (sw_bc, 6.3): crossbar port N+1.
 // Port g = station * NUM_PORTS + port.
 module ualink_switch
   import ualink_pkg::*;
@@ -34,6 +36,8 @@ module ualink_switch
     parameter int INC_GROUPS      = 16,       // Group Table entries per port
     parameter int INC_SLOTS       = 2,        // Collectives in flight
     parameter int INC_LANES       = 4,        // reduction lanes
+    parameter int BC_CBQ          = 8,        // Block Collectives: Control Block Queue entries per port
+    parameter int BC_LANES        = 4,        // ... reduction lanes
     localparam int N              = NUM_STATIONS * NUM_PORTS,
     localparam int GW             = (N > 1) ? $clog2(N) : 1
 ) (
@@ -74,6 +78,10 @@ module ualink_switch
     output logic [15:0]                            inc_coll_cnt,     // Collectives completed
     output logic [15:0]                            inc_abort_cnt,    // ... answered TARGET ABORT by the switch
     output logic [15:0]                            inc_stray_cnt,    // Collective Responses matching nothing
+    input  logic [32:0]                            cfg_bc_amask,     // Block Collective Address Mask (6.3.6)
+    output logic [15:0]                            bc_coll_cnt,      // Block Collectives completed
+    output logic [15:0]                            bc_fail_cnt,      // ... refused, failed or terminated
+    output logic [15:0]                            bc_stray_cnt,     // Block Responses matching nothing
     // ---------------- management, per port
     input  logic [N-1:0]                           dl_fw_enable,
     output logic [N-1:0]                           link_up,
@@ -91,7 +99,7 @@ module ualink_switch
   localparam int ODW = $bits(upli_origdata_t);
   localparam int PW  = (RQW > ODW) ? RQW : ODW;
   localparam int IW  = PW + 1;           // request-path item: {is_data, header or data beat}
-  localparam int XN  = N + 1;            // crossbar ports: N switch ports and the INC engine
+  localparam int XN  = N + 2;            // crossbar ports: N switch ports, the INC and Block engines
   localparam int XW  = $clog2(XN);
   localparam int QW  = GW + IW;          // crossbar items carry their ingress port (for the INC engine)
   localparam int RW  = GW + $bits(upli_rdrsp_t);
@@ -110,10 +118,11 @@ module ualink_switch
   upli_wrrsp_t    [N-1:0] in_wr;
 
   for (genvar s = 0; s < NS; s++) begin : g_st
+    /* verilator lint_off PINCONNECTEMPTY */
     ualink_stack #(.NUM_PORTS(NP), .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA),
                    .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS), .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V),
                    .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT), .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT),
-                   .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD)) u_stack (
+                   .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD), .DL_LW_REQ(1'b0)) u_stack (
         .clk, .rst_n,
         .tx_req_valid(eg_req_v[s*NP+:NP]), .tx_req_ready(eg_req_r[s*NP+:NP]), .tx_req(eg_req[s*NP+:NP]),
         .tx_orig_valid(eg_orig_v[s*NP+:NP]), .tx_orig_ready(eg_orig_r[s*NP+:NP]), .tx_orig(eg_orig[s*NP+:NP]),
@@ -123,7 +132,8 @@ module ualink_switch
         .rx_orig_valid(in_orig_v[s*NP+:NP]), .rx_orig_ready(in_orig_r[s*NP+:NP]), .rx_orig(in_orig[s*NP+:NP]),
         .rx_rd_valid(in_rd_v[s*NP+:NP]), .rx_rd_ready(in_rd_r[s*NP+:NP]), .rx_rd(in_rd[s*NP+:NP]),
         .rx_wr_valid(in_wr_v[s*NP+:NP]), .rx_wr_ready(in_wr_r[s*NP+:NP]), .rx_wr(in_wr[s*NP+:NP]),
-        .tx_dp_active(tx_dp_active[s]), .tx_dp_valid(tx_dp_valid[s]), .tx_dp_flit_start(tx_dp_flit_start[s]),
+        .tx_dp_active(tx_dp_active[s]), .tx_dp_command(), .tx_dp_uerr(), .tx_dp_valid(tx_dp_valid[s]),
+        .tx_dp_flit_start(tx_dp_flit_start[s]),
         .tx_dp_port_id(tx_dp_port_id[s]), .tx_dp_data(tx_dp_data[s]),
         .tx_pd_ready(tx_pd_ready[s]), .tx_pd_port_id(tx_pd_port_id[s]), .tx_pd_flit_start(tx_pd_flit_start[s]),
         .tx_pd_group_start(tx_pd_group_start[s]),
@@ -131,8 +141,11 @@ module ualink_switch
         .rx_pd_data(rx_pd_data[s]), .rx_pd_data_err(rx_pd_data_err[s]), .rx_pd_link_event(rx_pd_link_event[s]),
         .dl_fw_enable(dl_fw_enable[s*NP+:NP]), .cfg_dev_id, .cfg_port_base(12'(s * NP)),
         .link_up(link_up[s*NP+:NP]), .link_state(link_state[s*NP+:NP]), .dl_ev(dl_ev[s*NP+:NP]),
-        .tl_err(tl_err[s*NP+:NP]), .tl_peer_init_done(tl_peer_init_done[s*NP+:NP])
+        .tl_err(tl_err[s*NP+:NP]), .tl_peer_init_done(tl_peer_init_done[s*NP+:NP]),
+        .dl_err_inject('0), .lw_req('0), .lw_tgt('0), .lw_prio('0), .lw_lock_clr('0), .cfg_recover_en(1'b1),
+        .lw_busy(), .lw_lock(), .lw_nack(), .lw_cur(), .dl_sub_state(), .dl_res_err(), .pl_off()
     );
+    /* verilator lint_on PINCONNECTEMPTY */
   end
 
   // ------------------------------------------------------------------ ingress: route lookup, packets, drops
@@ -144,36 +157,43 @@ module ualink_switch
   logic [9:0]             inc_rt_idx;
   logic [N-1:0]           inc_rt_allow;
   logic [N-1:0][GW-1:0]   inc_rt_egress;
+  logic [9:0]             bc_rt_idx;
+  logic [N-1:0]           bc_rt_allow;
+  logic [N-1:0][GW-1:0]   bc_rt_egress;
 
   for (genvar g = 0; g < N; g++) begin : g_in
-    logic [3:0]          rt_allow;
-    logic [3:0][GW-1:0]  rt_egress;
-    sw_route_table #(.ENTRIES(RT_ENTRIES), .NS(NS), .NP(NP), .NL(4)) u_rt (
+    logic [4:0]          rt_allow;
+    logic [4:0][GW-1:0]  rt_egress;
+    sw_route_table #(.ENTRIES(RT_ENTRIES), .NS(NS), .NP(NP), .NL(5)) u_rt (
         .clk, .rst_n,
         .we(cfg_rt_we && cfg_rt_port == GW'(g)), .widx(cfg_rt_idx), .wallow(cfg_rt_allow),
         .wstation(cfg_rt_station), .wport(cfg_rt_egress_port),
-        .ridx({inc_rt_idx, in_wr[g].dst_phys_acc_id, in_rd[g].dst_phys_acc_id, in_req[g].dst_phys_acc_id}),
+        .ridx({bc_rt_idx, inc_rt_idx, in_wr[g].dst_phys_acc_id, in_rd[g].dst_phys_acc_id, in_req[g].dst_phys_acc_id}),
         .rallow(rt_allow), .regress(rt_egress)
     );
     assign inc_rt_allow[g]  = rt_allow[3];
     assign inc_rt_egress[g] = rt_egress[3];
+    assign bc_rt_allow[g]   = rt_allow[4];
+    assign bc_rt_egress[g]  = rt_egress[4];
 
     // request packets: the header, then the command's data beats from the OrigData queue
     logic          busy_q, drop_q;
     logic [2:0]    rem_q;
     logic [XW-1:0] dst_q;
     logic [2:0]    nb;
-    logic          q_valid, q_drop, q_pop, q_inc;
+    logic          q_valid, q_drop, q_pop, q_inc, q_bc;
     logic [XW-1:0] q_dst;
     req_data_e     kind;
     assign kind    = req_cmd_data_kind(in_req[g].cmd);
     assign q_inc   = in_req[g].cmd == REQ_CMD_READ_REDUCE || in_req[g].cmd == REQ_CMD_WRITE_MULTICAST ||
                      in_req[g].cmd == REQ_CMD_WRITE_FULL_MULTICAST || in_req[g].cmd == REQ_CMD_ATOMIC_NR_MULTICAST;
-    assign q_dst   = q_inc ? XW'(N) : XW'(rt_egress[0]);
+    assign q_bc    = in_req[g].cmd == REQ_CMD_BLOCK_COLL_INVOKE || in_req[g].cmd == REQ_CMD_BLOCK_COLL_ALLOCATE ||
+                     in_req[g].cmd == REQ_CMD_BLOCK_COLL_DEALLOCATE;
+    assign q_dst   = q_inc ? XW'(N) : q_bc ? XW'(N + 1) : XW'(rt_egress[0]);
     assign nb      = (kind == REQ_DATA_WRITE || kind == REQ_DATA_ATOMIC) ? {1'b0, in_req[g].num_beats} + 3'd1
                                                                          : 3'd0;
     assign q_valid = busy_q ? in_orig_v[g] : in_req_v[g];
-    assign q_drop  = busy_q ? drop_q : !q_inc && !rt_allow[0];
+    assign q_drop  = busy_q ? drop_q : !q_inc && !q_bc && !rt_allow[0];
     assign xq_v[g]    = q_valid && !q_drop;
     assign xq_dst[g]  = busy_q ? dst_q : q_dst;
     assign xq_last[g] = busy_q ? (rem_q == 3'd1) : (nb == 3'd0);
@@ -201,19 +221,22 @@ module ualink_switch
       end
     end
 
-    // responses: every beat routes on its own Destination Accelerator ID; Collective ones to the engine
-    logic rd_inc, wr_inc, rd_ok, wr_ok;
+    // responses: every beat routes on its own Destination Accelerator ID; Collective and Block ones to
+    // their engines
+    logic rd_inc, wr_inc, rd_bc, wr_bc, rd_ok, wr_ok;
     assign rd_inc     = in_rd[g].rsp_type == RSP_TYPE_INFO_COLLECTIVE;
     assign wr_inc     = in_wr[g].rsp_type == RSP_TYPE_INFO_COLLECTIVE;
-    assign rd_ok      = rd_inc || rt_allow[1];
-    assign wr_ok      = wr_inc || rt_allow[2];
+    assign rd_bc      = in_rd[g].rsp_type == RSP_TYPE_INFO_BLOCK;
+    assign wr_bc      = in_wr[g].rsp_type == RSP_TYPE_INFO_BLOCK;
+    assign rd_ok      = rd_inc || rd_bc || rt_allow[1];
+    assign wr_ok      = wr_inc || wr_bc || rt_allow[2];
     assign xr_v[g]    = in_rd_v[g] && rd_ok;
-    assign xr_dst[g]  = rd_inc ? XW'(N) : XW'(rt_egress[1]);
+    assign xr_dst[g]  = rd_inc ? XW'(N) : rd_bc ? XW'(N + 1) : XW'(rt_egress[1]);
     assign xr_last[g] = in_rd[g].last;
     assign xr_d[g]    = {GW'(g), in_rd[g]};
     assign in_rd_r[g] = in_rd_v[g] && (!rd_ok || xr_r[g]);
     assign xw_v[g]    = in_wr_v[g] && wr_ok;
-    assign xw_dst[g]  = wr_inc ? XW'(N) : XW'(rt_egress[2]);
+    assign xw_dst[g]  = wr_inc ? XW'(N) : wr_bc ? XW'(N + 1) : XW'(rt_egress[2]);
     assign xw_last[g] = 1'b1;
     assign xw_d[g]    = {GW'(g), in_wr[g]};
     assign in_wr_r[g] = in_wr_v[g] && (!wr_ok || xw_r[g]);
@@ -237,7 +260,7 @@ module ualink_switch
     end
   end
 
-  // ------------------------------------------------------------------ crossbars (port N: INC engine)
+  // ------------------------------------------------------------------ crossbars (port N: INC, N+1: Block)
   logic [XN-1:0]          oq_v, oq_r, or_v, or_r, ow_v, ow_r;
   logic [XN-1:0][QW-1:0]  oq_d;
   logic [XN-1:0][RW-1:0]  or_d;
@@ -284,6 +307,36 @@ module ualink_switch
   assign xw_d[N]    = {GW'(0), ie_wr};
   assign xw_dst[N]  = XW'(ie_wr_dst);
   assign xw_last[N] = 1'b1;
+
+  // ------------------------------------------------------------------ Block Collectives engine
+  logic [GW-1:0]  be_q_dst, be_wr_dst;
+  logic [IW-1:0]  be_q_d;
+  upli_wrrsp_t    be_wr;
+  sw_bc #(.N(N), .GT_ENTRIES(INC_GROUPS), .CBQ(BC_CBQ), .LANES(BC_LANES)) u_bc (
+      .clk, .rst_n,
+      .cfg_gt_we, .cfg_gt_port, .cfg_gt_idx, .cfg_gt_valid, .cfg_gt_mask, .cfg_acc_we, .cfg_acc_port, .cfg_acc_id,
+      .cfg_amask(cfg_bc_amask),
+      .rt_idx(bc_rt_idx), .rt_allow(bc_rt_allow), .rt_egress(bc_rt_egress),
+      .rq_in_valid(oq_v[N+1]), .rq_in_ready(oq_r[N+1]), .rq_in_data(oq_d[N+1][IW-1:0]),
+      .rq_in_src(oq_d[N+1][QW-1:IW]),
+      .rq_out_valid(xq_v[N+1]), .rq_out_ready(xq_r[N+1]), .rq_out_data(be_q_d), .rq_out_dst(be_q_dst),
+      .rq_out_last(xq_last[N+1]),
+      .rd_in_valid(or_v[N+1]), .rd_in_ready(or_r[N+1]), .rd_in(upli_rdrsp_t'(or_d[N+1][RW-GW-1:0])),
+      .rd_in_src(or_d[N+1][RW-1:RW-GW]),
+      .wr_in_valid(ow_v[N+1]), .wr_in_ready(ow_r[N+1]), .wr_in(upli_wrrsp_t'(ow_d[N+1][WW-GW-1:0])),
+      .wr_in_src(ow_d[N+1][WW-1:WW-GW]),
+      .wr_out_valid(xw_v[N+1]), .wr_out_ready(xw_r[N+1]), .wr_out(be_wr), .wr_out_dst(be_wr_dst),
+      .coll_cnt(bc_coll_cnt), .fail_cnt(bc_fail_cnt), .stray_cnt(bc_stray_cnt)
+  );
+  assign xq_d[N+1]    = {GW'(0), be_q_d};
+  assign xq_dst[N+1]  = XW'(be_q_dst);
+  assign xr_v[N+1]    = 1'b0;            // the Block engine sends no Read Responses
+  assign xr_d[N+1]    = '0;
+  assign xr_dst[N+1]  = '0;
+  assign xr_last[N+1] = 1'b1;
+  assign xw_d[N+1]    = {GW'(0), be_wr};
+  assign xw_dst[N+1]  = XW'(be_wr_dst);
+  assign xw_last[N+1] = 1'b1;
 
   // ------------------------------------------------------------------ egress: PortID, header / data split
   for (genvar g = 0; g < N; g++) begin : g_eg

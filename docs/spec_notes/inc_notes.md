@@ -46,3 +46,71 @@ on (a compressed Response carries no SrcPhysAccID). So the members of a Collecti
 egress ports through the Requester's Route Table; a group where two members share a port, or a member has
 no route, is answered with TARGET ABORT like the other checks of 6.2.1. TARGET ABORT and the final
 Response go back to the port the Collective came in on, with RspTypeInfo = COLLECTIVE.
+
+## Block Collectives (CS 6.3, M9)
+
+**B1 Requester and group.** The Requesting Accelerator of a Block Collective request (Allocate, Deallocate,
+Invoke) is the Accelerator ID register of the port it arrives on (6.3.8 "reconstituted"); the Invoke's
+ReqDstPhysAccID is the GroupID. All Block\* Requests carry SrcPhysAccID = Requester, DstPhysAccID = the
+target Accelerator, and the Invoke's ASI, AuthTag, MetaData and VC (6.3.9). BlockRead: ReqLen = 63 (256
+bytes), NumBeats = 0, Attr = 0xFF (as a Read); BlockWriteFull: ReqLen = 63, NumBeats = 3, all bytes enabled,
+Attr = 0. Members and their ports are checked as for the Primitives (I8): distinct egress ports through the
+Requester's port's Route Table, else Invalid Invocation.
+
+**B2 Write Responses.** Allocate, Deallocate and Invoke are each answered at once with an OKAY Write
+Response (6.3: "always ... OKAY"; the same for Allocate and Deallocate, whose outcome is in the status
+buffer), RspTypeInfo = 0, back to the ingress port. Completers answer Block\* Requests with RspTypeInfo =
+BLOCK; those Responses go to the Block engine (tags are the engine's own, 6.3).
+
+**B3 Submission Queues.** Per port: 64 SQs and a Control Block Queue of `BC_CBQ` entries. Allocate takes
+quota = NumberQueues + 1 entries from the port's free entries; an entry is in use from Invoke acceptance
+until the Collective's status write has its Response. Checks at acceptance, in this order:
+Allocate: SQ being deallocated -> Invalid (0x01); allocated -> Duplicate (0x02); quota > free entries ->
+Invalid (0x01). An allocation takes effect at acceptance (there is no "being allocated" window): Requests from
+one port on one VC are accepted in order, so an Invoke sent after its Allocate finds the SQ allocated.
+Deallocate: SQ not allocated or already being deallocated -> Invalid (0x01).
+Invoke: SQ not allocated or being deallocated -> Invalid Invocation; in-use entries = quota -> Insufficient
+Resources (0x2); then the group, field and alignment checks (B4) -> Invalid Invocation.
+
+**B4 Invoke checks.** Invalid Invocation if: group entry invalid, Requester not a member, fewer than two
+members, member routes (B1), BTYPE != 0, CTYPE not 0x00-0x02 / 0x80-0x82 (vendor-defined values are not
+implemented), Invoke not one 64-byte beat at a 64-byte aligned address (ReqLen = 15, NumBeats = 0,
+ReqAddr[5:0] = 0), and for REDUCE / ALL-REDUCE: ROPDT[7] or RMODE[7:3] set, ROPDT / RoundMode not legal
+(I5), or an output element smaller than the input element (no 256-byte output block). ROPDT and RMODE are
+not used by BROADCAST and not checked for it.
+
+**B5 Deallocate and the DO bit.** 6.3.3's procedure applies to both DO values: new Invokes for the SQ are
+refused, the SQ's queued Collectives end with Terminated (IStatus 3) without starting, a running one stops
+issuing Block\* Requests, waits for the outstanding ones, and ends Terminated (V1 also set if an error came
+in). When every Collective the SQ held has its status written, the Deallocate's status (0x00) is written;
+after that Response, DO = 0 frees the SQ's entries, DO = 1 makes the SQ active again with its quota.
+
+**B6 Status buffer contents.** Allocate / Deallocate: byte 0 = {1, status[6:0]}, bytes 1..255 zero, at
+StatusBufferAddress[56:8] << 8 (no Address Mask: there is no Base Address). Invoke (Figure 6-16 positions;
+Table 6-4 gives BStatus 10 and AccID 11 bits, the figure 4 and 10, which match RdRspStatus / WrRspStatus and
+Physical Accelerator IDs): V0[127], V1[126], IStatus[91:88], W[80], BStatus[79:76], AccID[73:64],
+FailAddr[56:0]; bytes 16..255 zero. One status write per Invoke, at the end:
+success V0 = 1, IStatus = 0; refused at acceptance V0 = 1, IStatus = 1 / 2; a Block\* error V1 = 1 with
+W, BStatus, AccID (the Accelerator the failing Request went to), FailAddr (its 256-byte address), V0 = 0;
+terminated V0 = 1, IStatus = 3, plus V1 if an error came in. The first error is reported.
+
+**B7 Processing order.** One Collective at a time; per port the Control Block Queue is served in arrival
+order, the ports round robin. Within a Collective, one 256-byte input block at a time: its BlockReads
+(BROADCAST: the Requester; REDUCE / ALL-REDUCE: every member, ascending ID), then the reduction, then its
+BlockWriteFulls (REDUCE: the Requester; BROADCAST / ALL-REDUCE: every member, ascending ID; each output block
+in address order), then the Responses. An error Response stops new Requests; the block's Requests already
+issued complete. Reduction order: ascending Physical Accelerator ID (I1).
+
+**B8 Addresses.** Base = Invoke ReqAddr with [21:0] = 0. Input block (x, y) at
+Base + (I_OFF << 8) + 256 * (y * (XSIZE + SSIZE + 2) + x); non-strided: y = 0, x = 0..LEN. With r = output
+element bytes / input element bytes (1, 2 or 4; BROADCAST 1) the input block gives r output blocks at
+Base + (O_OFF << 8) + 256 * (y * (r * (XSIZE + 1) + SSIZE2 + 1) + r * x + k), k = 0..r-1 (non-strided:
+256 * (r * x + k)). The Address Mask Register is one register for the switch (`cfg_bc_amask` = bits [56:24]). Status buffer at Base + (S_OFF << 8). Every generated address is masked (6.3.6):
+(a & ~M) | (Base & M), M = mask register bits [56:24]. Sums wrap at 57 bits.
+
+**B9 Stochastic rounding in Block Collectives.** For element e of input block number b (counting the
+Collective's input blocks from 0 in processing order) and rounding step s (as I4):
+h = (SSEED + b) x 0x9E3779B1 mod 2^32, r = ((h XOR (e << 8 | s)) x 0x9E3779B1 mod 2^32) >> 24.
+
+**B10 Data errors.** A BlockRead Response beat with RdRspDataError marks, in every BlockWriteFull of that
+input block, the output beats holding elements read from it (6.3.9); BROADCAST copies the marks.

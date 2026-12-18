@@ -1,4 +1,4 @@
-// TL transmit: UPLI beats -> 64-byte TL flits (spec 5.1-5.9), no authentication.
+// TL transmit: UPLI beats -> 64-byte TL flits (spec 5.1-5.9).
 //
 // Control HFs are packed like the Python TlTxPacker with
 // PackerConfig(rsp_in_order=True, send_init=True) and TxCredits gating
@@ -13,6 +13,9 @@
 //   4. FC fields in the sectors left over.
 // The swap rule and MANDATORY NOP follow 5.1.1. Data HFs are prepared ahead in a
 // small HF queue, so a steady stream leaves at one flit per cycle.
+// AUTH (UALinkSec authentication, 5.1.1, 8.5.7.6): a control HF carries at most 4 requests /
+// responses and none when it shares its flit with a swapped data HF; the upper HF of its flit is
+// the AuthTags HF (the UPLI auth_tag of each item, lowest sector first, tag 0 in the low bytes).
 module tl_tx
   import ualink_pkg::*;
 #(
@@ -28,7 +31,8 @@ module tl_tx
     parameter int INIT_REQ_DATA = 16,
     parameter int INIT_RSP_DATA = 16,
     parameter bit SEND_INIT     = 1'b1, // send Initial Credit Release Complete
-    parameter int RSP_BACKLOG   = 8     // this many responses waiting: keep 3 sectors for them, not 2
+    parameter int RSP_BACKLOG   = 8,    // this many responses waiting: keep 3 sectors for them, not 2
+    parameter bit AUTH          = 1'b0  // authentication mode: AuthTags HFs
 ) (
     input  logic           clk,
     input  logic           rst_n,
@@ -72,6 +76,7 @@ module tl_tx
     logic                be;       // a byte-enable HF follows the data
     logic [1:0]          chunk0;   // ReqAddr[7:6]
     logic [1:0]          vc;
+    logic [63:0]         atag;     // AuthTag (AUTH)
   } txq_req_t;
 
   typedef struct packed {
@@ -81,6 +86,7 @@ module tl_tx
     logic        is_rd;
     logic [2:0]  nbeats;  // read data beats (0 for write responses)
     logic [1:0]  vc;
+    logic [63:0] atag;    // AuthTag (AUTH)
   } txq_rsp_t;
 
   typedef struct packed {
@@ -147,6 +153,7 @@ module tl_tx
     q.be           = req_cmd_has_be(r.cmd);
     q.chunk0       = r.addr[7:6];
     q.vc           = r.vc;
+    q.atag         = AUTH ? r.auth_tag : 64'b0;
     return q;
   endfunction
 
@@ -190,6 +197,7 @@ module tl_tx
     q.is_rd  = 1'b1;
     q.nbeats = {1'b0, b.num_beats} + 3'd1;
     q.vc     = b.vc;
+    q.atag   = AUTH ? b.auth_tag : 64'b0;
     return q;
   endfunction
 
@@ -206,11 +214,12 @@ module tl_tx
     q.cmp    = cmp_rsp(1'b0, 1'b0, w.rsp_type, w.vc, w.tag, w.dst_phys_acc_id, 2'd0, 2'd0, 1'b0);
     q.cmp_ok = (w.status == 4'd0);
     q.vc     = w.vc;
+    q.atag   = AUTH ? w.auth_tag : 64'b0;
     return q;
   endfunction
   /* verilator lint_on UNUSEDSIGNAL */
 
-  // UPLI fields the TL does not carry (one port, no auth, UPLI pool is UPLI-local)
+  // UPLI fields the TL does not carry (one port, UPLI pool is UPLI-local; auth_tag without AUTH)
   logic unused;
   assign unused = ^{req.port_id, req.auth_tag, req.pool, orig.port_id, orig.offset, orig.last, orig.vc,
                     orig.pool, rdrsp.port_id, rdrsp.auth_tag, rdrsp.pool, wrrsp.port_id, wrrsp.auth_tag,
@@ -331,6 +340,8 @@ module tl_tx
   logic [3:0][1:0]           ld_way;
   logic [3:0][36:0]          ld_hi;
   logic                      msg_due;
+  logic [255:0]              auth_hf;    // AuthTags HF of this control HF (AUTH)
+  logic [3:0]                c_items;
 
   always_comb begin
     logic [7:0]   used;
@@ -364,8 +375,14 @@ module tl_tx
     logic [31:0]  cs;
     tl_fc_nop_t   fc;
     logic [7:0]   enc;
+    logic [7:0]   at_v;
+    logic [7:0][63:0] at_s;
+    int           ai;
 
     ctrl      = '0;
+    at_v      = '0;
+    at_s      = '0;
+    auth_hf   = '0;
     used      = '0;
     c_nreq    = '0;
     c_nrsp    = '0;
@@ -426,7 +443,10 @@ module tl_tx
         else if (8 - $countones(used) - n < reserve) stop = 1'b1;
         else if (!(cr[CR_REQ_CMD][k] >= 1 && cr[CR_REQ_DATA][k] >= CNT_W'(reqw[i].nbeats))) stop = 1'b1;
         else if (start < 0) stop = 1'b1;
+        else if (AUTH && (swap || n_unc_req + n_cmp_req >= 4)) stop = 1'b1;
         else begin
+          at_v[start] = 1'b1;
+          at_s[start] = reqw[i].atag;
           if (iscmp) begin
             cq      = reqw[i].cmp;
             cq.pool = pool;
@@ -480,7 +500,10 @@ module tl_tx
         if (!(cr[CR_RSP_CMD][k] >= 1 && cr[CR_RSP_DATA][k] >= CNT_W'(rspw[i].nbeats))) stop = 1'b1;
         else if ((n == 1 && n_cmp_rsp >= 8) || (n == 2 && n_unc_rsp >= 4)) stop = 1'b1;
         else if (start < 0) stop = 1'b1;
+        else if (AUTH && (swap || n_unc_req + n_cmp_req + n_unc_rsp + n_cmp_rsp >= 4)) stop = 1'b1;
         else begin
+          at_v[start] = 1'b1;
+          at_s[start] = rspw[i].atag;
           if (n == 1) begin
             cs     = rspw[i].cmp;
             cs[14] = pool;
@@ -552,6 +575,14 @@ module tl_tx
     for (int c = 0; c < CR_CLASSES; c++)
       for (int kk = 0; kk < CR_KEYS; kk++) cr_use[c][kk] = cr_q[c][kk] - cr[c][kk];
 
+    ai = 0;
+    for (int s = 0; s < 8; s++) begin
+      if (at_v[s] && ai < 4) begin
+        auth_hf[64*ai +: 64] = at_s[s];
+        ai++;
+      end
+    end
+    c_items  = {1'b0, c_nreq} + c_nrsp;
     ctrl_any = (used != '0);
     msg_due  = SEND_INIT && init_q && (ret_q == '0);
   end
@@ -691,7 +722,7 @@ module tl_tx
   end
   assign f_src      = f_seg.is_req ? origf_out : rddf_out;
   assign f_src_v    = f_seg.is_req ? origf_v : rddf_v;
-  assign fast_first = decide_ctrl && !swap && c_hfs != '0 && f_src_v;
+  assign fast_first = decide_ctrl && !swap && c_hfs != '0 && f_src_v && !(AUTH && c_items != '0);
 
   // ------------------------------------------------------------------ flit sequencing
   assign out_free    = !fv_q || flit_ready;
@@ -786,6 +817,12 @@ module tl_tx
           flit    <= {dv[0].hf, ctrl};
           flit_m0 <= 1'b0;
           flit_m1 <= dv[0].m;
+          fv_q    <= 1'b1;
+          pend_q  <= c_hfs;
+        end else if (AUTH && c_items != '0) begin
+          flit    <= {auth_hf, ctrl};  // AuthTags HF
+          flit_m0 <= 1'b0;
+          flit_m1 <= 1'b0;
           fv_q    <= 1'b1;
           pend_q  <= c_hfs;
         end else if (fast_first) begin

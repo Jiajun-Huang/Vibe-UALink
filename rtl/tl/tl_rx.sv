@@ -1,4 +1,6 @@
-// TL receive (M5): 64-byte TL flits -> UPLI beats at line rate (spec 5.1-5.9), no auth.
+// TL receive (M5): 64-byte TL flits -> UPLI beats at line rate (spec 5.1-5.9).
+// AUTH: the upper HF next to a control HF with requests / responses (not swapped) is the
+// AuthTags HF; tag k goes to the k-th item from the lowest sector (UPLI auth_tag).
 //
 // No back-pressure on flits (5.7: the receiver keeps up); flit_ready is always 1.
 //   Stage 0  registers the flit.
@@ -21,7 +23,8 @@ module tl_rx
     parameter int REQ_Q    = 8,    // request headers  = Request CMD credits    (power of 2)
     parameter int RSP_Q    = 8,    // responses        = Response CMD credits   (power of 2)
     parameter int REQ_DATA = 16,   // OrigData beats   = Request Data credits   (power of 2)
-    parameter int RSP_DATA = 16    // read-data beats  = Response Data credits  (power of 2)
+    parameter int RSP_DATA = 16,   // read-data beats  = Response Data credits  (power of 2)
+    parameter bit AUTH     = 1'b0  // authentication mode: AuthTags HFs
 ) (
     input  logic                 clk,
     input  logic                 rst_n,
@@ -76,6 +79,7 @@ module tl_rx
 
   typedef struct packed {
     tl_unc_rsp_t r;       // compressed responses are converted to this form
+    logic [63:0] atag;    // AuthTag (AUTH)
   } rxq_rsp_t;
 
   typedef struct packed {
@@ -256,6 +260,7 @@ module tl_rx
     logic [4:0]    cnt;
     int            key;
     int            li;
+    int            ai;
 
     ext         = {128'b0, lo_q};
     q_req_v     = '0;
@@ -276,6 +281,7 @@ module tl_rx
     ld_row      = '0;
     ld_way      = '0;
     ld_hi       = '0;
+    ai          = 0;
 
     for (int q = 0; q < 8; q++) begin
       v = ext[32*q +: 128];
@@ -361,6 +367,8 @@ module tl_rx
             end
             u.cmd       = cmd;
             if (kind == REQ_DATA_RSVD) d_err_cmd = 1'b1;
+            if (AUTH && ai < 4) u.auth_tag = up_q[64*ai +: 64];
+            ai++;
             q_req_v[q]  = 1'b1;
             q_req[q].r  = u;
             if (nb != '0) begin
@@ -377,6 +385,8 @@ module tl_rx
             nb = !rs.rd_wr ? 3'd0 : ((rs.offset != '0 || !rs.last) ? 3'd1 : {1'b0, rs.len} + 3'd1);
             q_rsp_v[q] = 1'b1;
             q_rsp[q].r = rs;
+            if (AUTH && ai < 4) q_rsp[q].atag = up_q[64*ai +: 64];
+            ai++;
             if (nb != '0) begin
               q_seg_v[q] = 1'b1;
               q_seg[q]   = '{is_req: 1'b0, nbeats: nb, be: 1'b0, chunk0: 2'd0, vc: rs.vchan, pool: rs.pool};
@@ -400,7 +410,9 @@ module tl_rx
   logic [7:0] pend_n;
   logic [3:0] cur_req;
   logic [3:0] cur_rsp;
+  logic       s_auth;       // the upper HF is an AuthTags HF
 
+  assign s_auth   = AUTH && s_fields && pend_q != 8'd1 && (d_nreq != '0 || d_nrsp != '0);
   assign lo_msg   = m0_q && lo_q[7:0] != MSG_DATA_POISONED;
   assign up_msg   = m1_q && up_q[7:0] != MSG_DATA_POISONED;
   assign s_ctrl   = fv_q && pend_q <= 8'd1;
@@ -425,6 +437,8 @@ module tl_rx
         if (m0_q && lo_msg) msg_valid[0] = 1'b1;
         if (pend_q == 8'd1) begin               // swap: the upper HF is the last data HF
           dhf_push[1] = 1'b1;
+          pend_n      = newh;
+        end else if (s_auth) begin
           pend_n      = newh;
         end else if (newh != '0) begin
           if (up_msg) begin
@@ -589,6 +603,7 @@ module tl_rx
     wrrsp.status          = hr.status;
     wrrsp.rsp_type        = hr.rsptype;
     wrrsp.vc              = hr.vchan;
+    wrrsp.auth_tag        = rspq_out.atag;
 
     rdrsp                 = '0;
     rdrsp.src_phys_acc_id = hr.srcaccid;
@@ -597,6 +612,7 @@ module tl_rx
     rdrsp.status          = hr.status;
     rdrsp.rsp_type        = hr.rsptype;
     rdrsp.vc              = hr.vchan;
+    rdrsp.auth_tag        = rspq_out.atag;
     rdrsp.data            = rsd_out.data;
     rdrsp.data_error      = rsd_out.err;
     if (o_single) begin
@@ -652,7 +668,7 @@ module tl_rx
       end
       if (s_ctrl && m0_q && !lo_msg) err_q[ERR_POISON_CTRL] <= 1'b1;
       if (s_ctrl && pend_q == 8'd1 && up_msg) err_q[ERR_SWAP_MSG] <= 1'b1;
-      if (s_ctrl && pend_q == 8'd0 && (!s_fields || d_hfs == '0) && !m1_q && up_q != '0)
+      if (s_ctrl && pend_q == 8'd0 && (!s_fields || d_hfs == '0) && !m1_q && up_q != '0 && !s_auth)
         err_q[ERR_NOP] <= 1'b1;
       for (int l = 0; l < 2; l++) begin
         if (msg_valid[l] && msg_hf[l][7:0] == MSG_INIT_CREDIT_DONE) init_q <= 1'b1;

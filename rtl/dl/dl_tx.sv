@@ -27,6 +27,7 @@ module dl_tx
     input  logic [4:0][31:0][31:0]  stage_sec,
     input  logic [4:0][7:0]         stage_sh,
     output logic                    stage_take,
+    input  logic                    crc_inv,      // error containment: invert this flit's CRC (2.7.4.2)
     output logic                    flit_end,     // last beat of a flit goes out
     output logic                    err           // pop without a flit start where one was due
 );
@@ -80,7 +81,7 @@ module dl_tx
       beat[511-8*(DL_FH_POS[0]-576) -: 8] = hdr[7:0];
       beat[511-8*(DL_FH_POS[1]-576) -: 8] = hdr[15:8];
       beat[511-8*(DL_FH_POS[2]-576) -: 8] = hdr[23:16];
-      crc_out = ~dl_crc_upd(crc_in, beat);
+      crc_out = ~dl_crc_upd(crc_in, beat) ^ {32{crc_inv}};
       for (int i = 0; i < 4; i++) beat[511-8*(DL_CRC_POS[i]-576) -: 8] = crc_out[8*i +: 8];
     end
   end

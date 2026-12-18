@@ -89,7 +89,7 @@ module upli_in_chan #(
   end
   always_ff @(posedge clk) begin
     if (!rst_n) err <= 1'b0;
-    else if (bad_port || ovf || |rcv_err[NUM_PORTS-1:0]) err <= 1'b1;
+    else if (bad_port || ovf || |rcv_err) err <= 1'b1;
   end
 
 `ifndef SYNTHESIS

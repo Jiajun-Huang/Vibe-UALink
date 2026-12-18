@@ -41,7 +41,10 @@ module tb_dl_pair #(
       .fw_enable(P``_fw_enable), .cfg_dev_id(10'(ID)), .cfg_port(12'(ID + 7)), .cfg_rate(16'(31250 + ID)), \
       .req_basic(P``_req_basic), .req_type(P``_req_type), .req_busy(P``_req_busy), \
       .link_state(P``_link_state), .link_up(P``_link_up), .peer_rate(P``_peer_rate), \
-      .peer_dev_id(P``_peer_dev_id), .peer_port(P``_peer_port), .peer_valid(P``_peer_valid), .ev(P``_ev) \
+      .peer_dev_id(P``_peer_dev_id), .peer_port(P``_peer_port), .peer_valid(P``_peer_valid), .ev(P``_ev), \
+      .tx_slot_b(1'b0), .rx_slot_b(1'b0), .tx_dp_active_b(), .tx_dp_pwrdn(), .tx_dp_uerr(), .err_inject(1'b0), \
+      .lw_req(1'b0), .lw_tgt('0), .lw_prio(1'b0), .lw_lock_clr(1'b0), .cfg_recover_en(1'b1), .lw_busy(), \
+      .lw_lock(), .lw_nack(), .lw_cur(), .sub_state(), .pl_off(), .res_err() \
   );
 
   `DL_SIDE(a, 100)

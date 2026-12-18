@@ -4,6 +4,8 @@
 // tx_pd_port_id = rx_pd_port_id = p (a free-running counter). PCS side, per port and TDM the same way:
 // one word of 8 64B/66B blocks per slot towards the PCS (pcs_tx_*, R13) and up to 8 blocks per word from
 // it, tagged with their port (pcs_rx_*).
+// With cfg_resil (Link Resiliency) and 4 ports the TDM calendar is 0, 2, 1, 3 (App. B.1), and the port with
+// cfg_pl_id = 1 (PL B) starts its codewords half a codeword after PL A (3.8.1, rs_tx).
 module ualink_rs
   import rs_pkg::*;
 #(
@@ -55,11 +57,12 @@ module ualink_rs
     $error("ualink_rs: NP must be 1, 2 or 4");
   end
 
-  logic [1:0] c_q;
+  logic [1:0] c_q, pid;
   always_ff @(posedge clk) begin
     if (!rst_n) c_q <= '0;
     else c_q <= (int'(c_q) == NP - 1) ? 2'd0 : c_q + 2'd1;
   end
+  assign pid = (cfg_resil && NP == 4) ? {c_q[0], c_q[1]} : c_q;
 
   logic [NP-1:0]             t_ready, t_fs, t_gs, t_pv, t_pfs, t_pam;
   blk_t [NP-1:0][7:0]        t_blk;
@@ -69,7 +72,7 @@ module ualink_rs
 
   for (genvar p = 0; p < NP; p++) begin : g_port
     logic slot;
-    assign slot = c_q == 2'(p);
+    assign slot = pid == 2'(p);
     rs_tx #(.NP(NP), .R2V(R2V), .AM_PERIOD(AM_PERIOD), .RAM_PERIOD(RAM_PERIOD), .RM_PERIOD(RM_PERIOD),
             .GROUP(GROUP)) u_tx (
         .clk, .rst_n, .slot,
@@ -102,7 +105,7 @@ module ualink_rs
     rx_pd_data_err    = 1'b0;
     rx_pd_link_event  = EV_NOP;
     for (int p = 0; p < NP; p++) begin
-      if (c_q == 2'(p)) begin
+      if (pid == 2'(p)) begin
         tx_pd_ready       = t_ready[p];
         tx_pd_flit_start  = t_fs[p];
         tx_pd_group_start = t_gs[p];
@@ -118,7 +121,7 @@ module ualink_rs
       end
     end
   end
-  assign tx_pd_port_id  = c_q;
-  assign rx_pd_port_id  = c_q;
-  assign pcs_tx_port_id = c_q;
+  assign tx_pd_port_id  = pid;
+  assign rx_pd_port_id  = pid;
+  assign pcs_tx_port_id = pid;
 endmodule

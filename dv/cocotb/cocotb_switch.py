@@ -9,6 +9,10 @@ silently and count. Checked: read data against reference memories, requests and 
 end, responses back at the right originator, every DL flit on every link rule-checked, drop counts, all
 UPLI credits home, no error flags, no link down.
 
+The bc tests add Block Collectives (6.3, dv/cocotb/bc_agent.py): per accelerator port a Submission Queue
+program (allocation, refusals, Collectives of every kind, deallocation with and without drain-only,
+termination), every status buffer against the Python model, every output line in every member memory.
+
 The inc tests add In-Network Collectives (chapter 6, dv/cocotb/inc_agent.py): Accelerator IDs within the
 radix, Accelerator ID registers and Group Tables programmed on every switch port, Collective Primitives
 mixed into the ordinary traffic, results against the Python model, multicast data in every member memory.
@@ -21,6 +25,7 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
+from bc_agent import AMASK, BcAgent, check_block
 from dl_pl import PlCfg, StationPl
 from inc_agent import IncAgent, check_multicast_memory, connect_inc
 from upli_agent import Agent, connect
@@ -84,15 +89,23 @@ async def program_routes(dut, ids):
     dut.cfg_rt_we.value = 0
 
 
-async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None, n_inc=0):
+BC_CBQ = 8                      # ualink_switch default
+
+
+async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None, n_inc=0, bc=False):
     rng = random.Random(SEED * 7919 + zlib.crc32(name.encode()) + NP)
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     issued = {}
     acc = [f"a{a}" for a in range(NA)]
-    ids, dead = (IDS_INC, []) if n_inc else (IDS, DEAD)
+    ids, dead = (IDS_INC, []) if n_inc or bc else (IDS, DEAD)
     groups = inc_groups(ids)
     dst = dst or ids * 4 + dead
-    if n_inc:
+    if bc:
+        ctx = set()
+        ag = [BcAgent(dut, acc[a], ids[a], dst, NP, n_req, AGENT_CAPS, random.Random(rng.random()), issued,
+                      groups, n_inc, ctx, BC_CBQ) for a in range(NA)]
+        connect_inc(ag)
+    elif n_inc:
         ag = [IncAgent(dut, acc[a], ids[a], dst, NP, n_req, AGENT_CAPS, random.Random(rng.random()), issued,
                        groups, n_inc) for a in range(NA)]
         connect_inc(ag)
@@ -112,12 +125,13 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None, n_inc=0):
     dut.cfg_rt_we.value = 0
     dut.cfg_gt_we.value = 0
     dut.cfg_acc_we.value = 0
+    dut.cfg_bc_amask.value = AMASK if bc else 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 5)
     await FallingEdge(dut.clk)
     dut.rst_n.value = 1
     await program_routes(dut, ids)
-    if n_inc:
+    if n_inc or bc:
         await program_inc(dut, ids, groups)
 
     fw_wait = {(s, p): 0 for s in pl.sides for p in range(NP)}
@@ -173,6 +187,13 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=600000, dst=None, n_inc=0):
         dut._log.info(f"{name}: {n_ok} Collectives completed, {n_ab} refused, {lines} multicast lines checked")
         assert int(dut.inc_coll_cnt.value) == n_ok and int(dut.inc_abort_cnt.value) == n_ab
         assert int(dut.inc_stray_cnt.value) == 0
+    if bc:
+        n_st, n_lines, n_ok, n_fail = check_block(ag)
+        dut._log.info(f"{name}: {n_st} status buffers checked ({n_ok} Collectives completed, {n_fail} refused, "
+                      f"failed or terminated), {n_lines} output lines checked")
+        assert (int(dut.bc_coll_cnt.value), int(dut.bc_fail_cnt.value)) == (n_ok, n_fail), \
+            f"switch counts {int(dut.bc_coll_cnt.value)} / {int(dut.bc_fail_cnt.value)}"
+        assert int(dut.bc_stray_cnt.value) == 0
     assert int(dut.sw_tl_err.value) == 0, "switch tl_err"
     for s in pl.sides:
         for p in range(NP):
@@ -220,6 +241,21 @@ async def inc(dut):
 async def inc_lossy(dut):
     """The same over links with CRC errors, FEC failures and lost flits."""
     await run(dut, "inc_lossy", 10, PlCfg(p_bad=0.03, p_fec=0.02, p_drop=0.02, latency=4, group=2), n_inc=25)
+
+
+@cocotb.test()
+async def bc(dut):
+    """Block Collectives (Submission Queues, BROADCAST / REDUCE / ALL-REDUCE, strided, every ReduceOp and
+    RoundMode, address masking, read / write / data errors, deallocation, termination) with ordinary
+    traffic."""
+    await run(dut, "bc", 20, PlCfg(), bc=True, max_cycles=1500000)
+
+
+@cocotb.test()
+async def bc_lossy(dut):
+    """The same over impaired links, with Collective Primitives mixed in."""
+    await run(dut, "bc_lossy", 10, PlCfg(p_bad=0.03, p_fec=0.02, p_drop=0.02, latency=4, group=2), bc=True,
+              n_inc=10, max_cycles=1500000)
 
 
 @cocotb.test()

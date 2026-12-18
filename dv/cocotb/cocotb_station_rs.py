@@ -7,20 +7,75 @@ data errors, the RS's AM / rate-matching Idle Flits and Remote Fault signaling."
 import os
 
 import cocotb
+from cocotb.triggers import FallingEdge
 
 import cocotb_station as cs
+from phy_pl import PmaPl
 from rs_pl import RsPl, RsPlCfg
 
+PHY = os.environ.get("PHY", "0") == "1"      # tb_station_phy: the link at the PMA, real PCS + FEC
 
-async def run(dut, name, cfg, n_req=60, **kw):
-    pl_box = []
+
+async def run(dut, name, cfg, n_req=60, box=None, **kw):
+    """box: a list that gets the PL model as soon as it exists (for scenario hooks)."""
+    pl_box = [] if box is None else box
 
     def make_pl(d, rng):
-        pl_box.append(RsPl(d, cs.NP, cfg, rng))
+        pl_box.append((PmaPl if PHY else RsPl)(d, cs.NP, cfg, rng, resil=bool(cs.RESIL)))
         return pl_box[0]
     ag, pl = await cs.run(dut, name, n_req, None, make_pl=make_pl, **kw)
     pl.end_check()
     return ag, pl
+
+
+def link_states(dut):
+    return {(s, p): int(getattr(dut, f"{s}_link_state").value) >> (2 * p) & 3 for s in "ab" for p in range(cs.NP)}
+
+
+async def containment(dut, pl, uerr_hold=2000):
+    """Error containment (DL 2.7.4.2) on every DL of station a, after the traffic: an egress error is
+    injected; the DL flit carrying it goes out with an inverted CRC, a's DL goes to DL Idle with tx_dp_uerr
+    seen by its RS, b's DL follows (Idle Flits), both come back up once uerr is released."""
+    npl = pl.npl
+    for p in range(cs.NP):
+        pl.unchecked.add(("a", p))
+    dut.a_dl_err_inject.value = (1 << cs.NP) - 1
+    await FallingEdge(dut.clk)
+    pl.step(link_states(dut))
+    dut.a_dl_err_inject.value = 0
+    seen_idle = {s: [False] * cs.NP for s in "ab"}
+    fw_wait = {(s, p): 0 for s in "ab" for p in range(cs.NP)}
+    bad_rx = [0] * cs.NP
+    t_up = None
+    for cyc in range(uerr_hold + 60000):
+        await FallingEdge(dut.clk)
+        ls = link_states(dut)
+        pl.step(ls)
+        evv = int(dut.b_dl_ev.value)
+        for p in range(cs.NP):
+            bad_rx[p] += evv >> (8 * p) & 1
+        for s in "ab":
+            fw = 0
+            for p in range(cs.NP):
+                if ls[(s, p)] == 1:
+                    seen_idle[s][p] = True
+                    fw_wait[(s, p)] += 1
+                    if fw_wait[(s, p)] == 20:
+                        fw |= 1 << p
+                else:
+                    fw_wait[(s, p)] = 0
+            getattr(dut, f"{s}_dl_fw_enable").value = fw
+        if all(all(v) for v in seen_idle.values()) and \
+                all(int(getattr(dut, f"{s}_link_up").value) == (1 << cs.NP) - 1 for s in "ab"):
+            t_up = cyc
+            break
+    assert t_up is not None, f"containment: links not back up; idle seen {seen_idle}, states {link_states(dut)}"
+    uerr = int(dut.a_tx_uerr.value)
+    assert uerr == (1 << npl) - 1, f"containment: tx_dp_uerr seen on PLs {uerr:#x}"
+    assert int(dut.b_tx_uerr.value) == 0
+    assert all(bad_rx), f"containment: b received no bad flit on some DL: {bad_rx}"
+    assert t_up > uerr_hold, f"containment: back up after {t_up} cycles, before uerr was released"
+    dut._log.info(f"containment: both DLs to DL Idle, b saw the bad CRC, links back up after {t_up} cycles")
 
 
 @cocotb.test()
@@ -47,6 +102,14 @@ async def local_fault(dut):
     """Local Fault ordered sets on one port of each station while traffic runs: the RS reports the fault,
     sends Remote Fault Flits back, the peer RS answers with Idle Flits; the links stay up."""
     await run(dut, "rs_local_fault", RsPlCfg(lf=[("b", cs.NP - 1, 400, 120), ("a", 0, 900, 30)]))
+
+
+@cocotb.test()
+async def contain(dut):
+    """Error containment: after a clean run, an egress error on every DL of a (inverted CRC, DL Idle,
+    tx_dp_uerr to the RS for the hold time), both sides to DL Idle, and back up."""
+    ag, pl = await run(dut, "rs_contain", RsPlCfg(), n_req=20)
+    await containment(dut, pl)
 
 
 STRESS_REQ = int(os.environ.get("STRESS_REQ", "400"))

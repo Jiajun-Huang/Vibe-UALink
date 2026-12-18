@@ -1,4 +1,4 @@
-// One UALink Transaction Layer (spec chapter 5, no authentication): tl_tx + tl_rx.
+// One UALink Transaction Layer (spec chapter 5): tl_tx + tl_rx; AUTH = UALinkSec authentication mode.
 //
 // The Rx queue sizes are the credits this TL advertises: tl_tx sends them as FC fields
 // after reset, then Initial Credit Release Complete (5.8). tl_rx passes the credits the
@@ -15,7 +15,8 @@ module ualink_tl
     parameter int TX_REQ     = 8,    // Tx queue depths
     parameter int TX_ORIG    = 16,
     parameter int TX_RSP     = 16,
-    parameter int TX_RD      = 16
+    parameter int TX_RD      = 16,
+    parameter bit AUTH       = 1'b0  // UALinkSec authentication mode (AuthTags HFs)
 ) (
     input  logic             clk,
     input  logic             rst_n,
@@ -66,7 +67,8 @@ module ualink_tl
 
   tl_tx #(
       .REQ_DEPTH(TX_REQ), .ORIG_DEPTH(TX_ORIG), .RSP_DEPTH(TX_RSP), .RD_DEPTH(TX_RD), .ROW_BITS(ROW_BITS),
-      .INIT_REQ_CMD(REQ_Q), .INIT_RSP_CMD(RSP_Q), .INIT_REQ_DATA(REQ_DATA), .INIT_RSP_DATA(RSP_DATA)
+      .INIT_REQ_CMD(REQ_Q), .INIT_RSP_CMD(RSP_Q), .INIT_REQ_DATA(REQ_DATA), .INIT_RSP_DATA(RSP_DATA),
+      .AUTH(AUTH)
   ) u_tx (
       .clk, .rst_n,
       .req_valid(tx_req_valid), .req_ready(tx_req_ready), .req(tx_req),
@@ -80,7 +82,8 @@ module ualink_tl
 
   /* verilator lint_off PINCONNECTEMPTY */
   tl_rx #(
-      .ROW_BITS(ROW_BITS), .REQ_Q(REQ_Q), .RSP_Q(RSP_Q), .REQ_DATA(REQ_DATA), .RSP_DATA(RSP_DATA)
+      .ROW_BITS(ROW_BITS), .REQ_Q(REQ_Q), .RSP_Q(RSP_Q), .REQ_DATA(REQ_DATA), .RSP_DATA(RSP_DATA),
+      .AUTH(AUTH)
   ) u_rx (
       .clk, .rst_n,
       .flit_valid(rx_flit_valid), .flit_ready(), .flit(rx_flit), .flit_m0(rx_flit_m0), .flit_m1(rx_flit_m1),

@@ -68,16 +68,24 @@ ualink_station                accelerator-side UALink station, NUM_PORTS = 1/2/4
      └─ ualink_dl             640 B DL flits, CRC, link level replay, link states, messages (M6):
                               dl_pack, dl_llr, dl_tx, dl_rx, dl_unpack, dl_msg, dl_link
  (DL-PL TDM in the top)       DL-to-PL interface of DL Appendix B, TDM over the ports (M6)
+ (ualink_station: ualink_ras) TL Drop Mode gates and ISOLATE responses (M13)
+ (ualink_dl: dl_resil)        Link Resiliency, Link Folding, PwrDn, containment (M11)
 ualink_station_rs             full node down to the RS-PCS interface (M10): ualink_station + ualink_rs
  └─ ualink_rs                 Reconciliation Sublayer, NP ports: rs_tx (codeword scheduler: DL / Idle /
                               Fault / PwrDn flits, AMs, RAMs, rate matching), rs_rx (framing, link events,
                               link fault state machine); 64B/66B words of 8 blocks to / from the PCS
+ualink_station_phy            full node down to the PMA (M12): ualink_station_rs + ualink_pcs
+ └─ ualink_pcs                pcs_tx_lane / pcs_rx_lane: scrambler, 256b/257b, AMs, RS(544,514) FEC
+ualink_accel                  the station with management (M13): ualink_station_phy + upli_parity +
+                              ualink_csr (APB3 register space, interrupt)
 ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_stack per station
  ├─ ualink_stack              the station's link side, shared with ualink_station: TL + DL per port, DL-PL TDM
- ├─ sw_route_table x N        per-port Route Table (9.7), 4th lookup for INC members
- ├─ sw_xbar x 3               request / read-response / write-response crossbars, N+1 ports
- └─ sw_inc                    Primitives INC engine (M8): Group Tables, replication, response and
-                              data reduction (inc_pkg: every ReduceOp / DataType and RoundMode)
+ ├─ sw_route_table x N        per-port Route Table (9.7), 4th / 5th lookups for INC / Block members
+ ├─ sw_xbar x 3               request / read-response / write-response crossbars, N+2 ports
+ ├─ sw_inc                    Primitives INC engine (M8): Group Tables, replication, response and
+ │                            data reduction (inc_pkg: every ReduceOp / DataType and RoundMode)
+ └─ sw_bc                     Block Collectives engine (M9): Submission Queues, Control Block Queues,
+                              BlockRead / reduce / BlockWriteFull per 256-byte block, status buffers
 ```
 
 ## 5. Verification strategy
@@ -102,9 +110,12 @@ ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_s
 | M7 | Switch (CS ch. 9): per-port TL + DL, Route Tables, non-blocking request / response crossbars | ✅ 4 accelerators + 1 switch, NUM_PORTS = 1/2/4: all-to-all random traffic incl. U-turn, hot spot, lossy links; no loss, no deadlock, denied IDs dropped and counted, all credits home. See `docs/design/switch.md` |
 | M8 | INC Collective Primitives (CS 6.2): Group Table, ReadReduce / WriteMulticast / WriteFullMulticast / AtomicNRMulticast replication, response and data reduction for every ReduceOp / DataType (Table 2-5) and rounding mode | ✅ Python model (bit-exact with numpy); reduction ALU bit-exact with the model for every ReduceOp / DataType × RoundMode; engine in the switch (`sw_inc`): Collectives mixed with ordinary traffic at NUM_PORTS = 1/2/4, clean and lossy links, reduced data / status / data errors against the model, refusals answered TARGET ABORT. See `docs/design/inc.md` |
 | M10 | Reconciliation Sublayer (DL/PL 3.2, 3.3.5, 3.3.7, 3.8, App. B): DL flits <-> 64B/66B blocks, control flits, AM / RAM / rate matching, link fault signaling, link events | ✅ Python model + PCS / channel model; `ualink_rs` in lockstep with the model at NP = 1/2/4 (AM Flits, FEC failures, bad headers, Idle insertion / deletion, Local Faults, PwrDn + RAM power up); two full nodes (`ualink_station_rs`) end to end over the 64B/66B channel, incl. a bidirectional back-to-back stress test. See `docs/design/rs.md` |
-| M9 | INC Block Collectives (CS 6.3): control-block queues, allocate / deallocate / invoke, BlockRead / BlockWriteFull engine, strided access, status buffers | BROADCAST / REDUCE / ALL-REDUCE end to end against the model |
-| M10 | RAS + interface reset/connection | Error-injection scenarios handled as chapter 3 requires |
-| M11 | Security (AES-GCM) | As needed |
+| M9 | INC Block Collectives (CS 6.3): control-block queues, allocate / deallocate / invoke, BlockRead / BlockWriteFull engine, strided access, status buffers | ✅ Python model; engine in the switch (`sw_bc`): per-port Submission Queue programs (refusals, BROADCAST / REDUCE / ALL-REDUCE, strided, widening, address masking, read / write / data errors, deallocation, termination) mixed with ordinary traffic and Collective Primitives at NUM_PORTS = 1/2/4, clean and lossy links; status buffers and every output line against the model. See `docs/design/inc.md` |
+| M11 | DL power management, Link Resiliency, Link Width Negotiation / Link Folding, error containment (DL 2.7.x, RS PwrDn / uerr) | ✅ Two full nodes over the 64B/66B channel with two PLs per DL: skew, rate matching, PL faults, fold / unfold, recovery, negotiation conflicts / priority / lockout, containment; DL flits rule-checked. See `docs/design/phy_ras.md` |
+| M12 | PCS + RS(544,514) FEC + PMA interface (DL/PL 3.3, 3.4) | ✅ Python model; `ualink_pcs` bit-exact with the model on transmit at NPL 1/2/4, corrects 1-15 symbol errors, flags the rest, relocks after power down; two full nodes linked at the PMA (bit offsets, symbol errors, loss of signal, containment, Link Resiliency). See `docs/design/phy_ras.md` |
+| M13 | Register space, UPLI parity, RAS (CS 3.1) | ✅ `ualink_accel` pair managed by register-level firmware only: registers agree with the hardware, interrupts; Link Down and UPLI Control Errors -> Drop Mode, ISOLATE, Originators in Isolation Mode; Data Errors poisoned and delivered. See `docs/design/phy_ras.md`, `docs/csr.md` |
+| M14 | Security (UALinkSec) | Next |
+| M15 | Remaining INC features | After M14 |
 
 ## 7. From code to a physical product
 

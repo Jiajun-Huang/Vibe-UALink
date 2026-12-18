@@ -22,12 +22,18 @@ check-env:
 
 gen:
 	$(PY) spec/scripts/gen_fields.py
+	$(PY) spec/scripts/gen_pcs_pkg.py
+	$(PY) spec/scripts/gen_sec_pkg.py
+	$(PY) spec/scripts/gen_csr.py
 
 gen-check:
 	$(PY) spec/scripts/gen_fields.py --check
+	$(PY) spec/scripts/gen_pcs_pkg.py --check
+	$(PY) spec/scripts/gen_sec_pkg.py --check
+	$(PY) spec/scripts/gen_csr.py --check
 
 RTL_SV  := $(shell find rtl -name '*.sv' 2>/dev/null | sort)
-RTL_PKG := rtl/common/ualink_pkg.sv $(filter-out rtl/common/ualink_pkg.sv,$(shell find rtl -name '*_pkg.sv' | sort))
+RTL_PKG := rtl/common/ualink_pkg.sv rtl/pl/rs_pkg.sv $(filter-out rtl/common/ualink_pkg.sv rtl/pl/rs_pkg.sv,$(shell find rtl -name '*_pkg.sv' | sort))
 RTL_MOD := $(filter-out $(RTL_PKG),$(RTL_SV))
 SVA_SV  := $(shell find dv/sva -name '*.sv' 2>/dev/null | sort)
 

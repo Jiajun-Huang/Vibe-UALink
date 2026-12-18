@@ -94,8 +94,12 @@ def rand8(seed: int, elem: int, step: int) -> int:
 STEP_FINAL = 0xFF
 
 
-def reduce_elems(op: Op, xs, rmode=RNE, seed=0, elem=0):
-    """Fold the input elements xs (Ranks in reduction order) -> output element."""
+def reduce_elems(op: Op, xs, rmode=RNE, seed=0, elem=0, rnd=None):
+    """Fold the input elements xs (Ranks in reduction order) -> output element. rnd(step) gives the
+    stochastic-rounding value of a rounding step (default rand8(seed, elem, step); Block Collectives: B9)."""
+    if rnd is None:
+        def rnd(step):
+            return rand8(seed, elem, step)
     n = 8 * op.isz
     mask = (1 << n) - 1
     if op.kind in ("and", "or", "xor"):
@@ -122,10 +126,10 @@ def reduce_elems(op: Op, xs, rmode=RNE, seed=0, elem=0):
     m = op.fmid
     acc = convert(xs[0], op.fin, m, RNE)
     for i, x in enumerate(xs[1:], start=1):
-        acc = m.add(acc, convert(x, op.fin, m, RNE), rmode, rand8(seed, elem, i))
+        acc = m.add(acc, convert(x, op.fin, m, RNE), rmode, rnd(i))
     if op.fout is m:
         return acc
-    return convert(acc, m, op.fout, rmode, rand8(seed, elem, STEP_FINAL))
+    return convert(acc, m, op.fout, rmode, rnd(STEP_FINAL))
 
 
 # -------------------------------------------------------------------- ReadReduce layout (inc_notes I3)

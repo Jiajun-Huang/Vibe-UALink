@@ -185,11 +185,25 @@ def norm(x):
     return y
 
 
+WRRSP_ISOLATE = 0xF
+POISONED = set()        # (accelerator ID, port, 64 B line address) written with poisoned data
+
+
+def reset_poison():
+    POISONED.clear()
+
+
 class Agent:
     """s: signal prefix; my_id: this accelerator's Physical Accelerator ID; dst_ids: IDs it sends to
-    (equally likely); dead_ids: of those, IDs nobody answers (the switch drops them)."""
+    (equally likely); dead_ids: of those, IDs nobody answers (the switch drops them).
 
-    def __init__(self, dut, s, my_id, dst_ids, np, n_req, caps, rng, issued, gap=0.2, max_delay=6, dead_ids=()):
+    The Originator implements Isolation Mode (CS 3.1.3): on an ISOLATE Write Response from the station, or
+    when a request has waited `watchdog` cycles for its response (None: no watchdog), it isolates all ports:
+    no new requests (bursts already started finish), a dummy Completion Timeout for every outstanding
+    request (counted in cmpto), responses from the station discarded (their credits still returned)."""
+
+    def __init__(self, dut, s, my_id, dst_ids, np, n_req, caps, rng, issued, gap=0.2, max_delay=6, dead_ids=(),
+                 watchdog=None):
         self.dut, self.s, self.my_id, self.np, self.rng = dut, s, my_id, np, rng
         self.issued = issued                      # shared: (src id, port, tag) -> (hdr, beats)
         self.gap = gap
@@ -209,6 +223,12 @@ class Agent:
         self.n_exp = {p: 0 for p in range(np)}                      # requests that get a response
         self.sent_to = {}                                           # (dst id, port) -> requests
         self.o_rem = {p: [] for p in range(np)}                     # OrigData beats still to send
+        self.rd_addr = {}                                           # (port, tag) -> (dst id, address)
+        self.watchdog = watchdog
+        self.t_out = {p: {} for p in range(np)}                     # tag -> cycle issued (outstanding)
+        self.iso = None                                             # (reason, cycle) once isolated
+        self.cmpto = {p: 0 for p in range(np)}                      # dummy Completion Timeouts
+        self.discarded = 0                                          # responses dropped in isolation
         for p in range(np):
             for hdr, beats in self.reqs[p]:
                 d = hdr.dst_phys_acc_id
@@ -221,6 +241,7 @@ class Agent:
                 self.n_exp[p] += 1
                 if hdr.cmd == ReqCmd.READ:
                     self.expect[p][hdr.tag] = ("rd", [ref.read(hdr.addr + 64 * i) for i in range(nb)])
+                    self.rd_addr[(p, hdr.tag)] = (d, hdr.addr)
                 else:
                     for i, b in enumerate(beats):
                         ref.write(hdr.addr + 64 * i, b.data, b.byte_en)
@@ -234,6 +255,7 @@ class Agent:
         self.wr_q = {p: deque() for p in range(np)}
         self.rd_rem = {p: [] for p in range(np)}
         self.handled = {p: 0 for p in range(np)}
+        self.poisoned = 0                                           # OrigData beats received poisoned
 
     def sig(self, name):
         return getattr(self.dut, f"{self.s}_{name}")
@@ -285,6 +307,9 @@ class Agent:
             self.on_wrrsp(w)
         for p in range(np):
             self.complete(p)
+        if self.iso is None and self.watchdog is not None and \
+                any(c - t > self.watchdog for p in range(np) for t in self.t_out[p].values()):
+            self.isolate("watchdog")
         # credit returns for our buffers
         self.sig("c_req_cr").value = self.rx["c_req"].drive(c_out)
         self.sig("c_orig_cr").value = self.rx["c_orig"].drive(c_out)
@@ -315,6 +340,8 @@ class Agent:
                         self.o_rem[p] = [(b, co) for b in beats[1:]]
             if req is not None:
                 self.reqs[p].popleft()
+                if hdr.tag in self.expect[p]:
+                    self.t_out[p][hdr.tag] = self.c
         self.sig("o_req_vld").value = int(req is not None)
         if req is not None:
             h, cls = req
@@ -376,35 +403,76 @@ class Agent:
                     return
                 for i in range(h.num_beats + 1):
                     b = self.c_beats[p].popleft()
-                    assert norm(b) == sent_b[i], f"{self.s} port {p} tag {h.tag}: OrigData beat {i} changed"
+                    nb_ = norm(b)
+                    if nb_.error and not sent_b[i].error:
+                        # poisoned on the way (UPLI Data Error): the TL carries a Data-Poisoned message in
+                        # place of the data (tl_notes 10), so the data is gone; the memory keeps the line
+                        # marked poisoned instead of writing it
+                        self.poisoned += 1
+                        POISONED.add((self.my_id, p, h.addr + 64 * i))
+                        nb_.error, nb_.data = 0, sent_b[i].data
+                        assert nb_ == sent_b[i], f"{self.s} port {p} tag {h.tag}: poisoned beat {i} changed"
+                        continue
+                    assert nb_ == sent_b[i], f"{self.s} port {p} tag {h.tag}: OrigData beat {i} changed:\n sent {sent_b[i]}\n got  {nb_}"
                     self.mem[p].write(h.addr + 64 * i, b.data, b.byte_en)
                 self.wr_q[p].append(UpliWrrsp(**common))
             self.c_reqs[p].popleft()
             self.handled[p] += 1
 
     # ------------------------------------------------------------------ Originator responses
+    def isolate(self, reason):
+        """Isolation Mode on all ports: dummy CMPTO completes every outstanding request."""
+        self.iso = (reason, self.c)
+        for p in range(self.np):
+            self.reqs[p].clear()
+            self.cmpto[p] += len(self.expect[p])
+            self.done[p] += len(self.expect[p])
+            self.expect[p].clear()
+            self.t_out[p].clear()
+            self.rd_got[p].clear()
+        self.dut._log.info(f"{self.s}: Originator in Isolation Mode ({reason}) at c{self.c}; dummy CMPTO "
+                           f"{self.cmpto}")
+
     def on_rdrsp(self, b):
         p = b.port_id
+        if self.iso is not None:
+            self.discarded += 1
+            return
         kind, data = self.expect[p][b.tag]
         assert kind == "rd", f"{self.s} port {p}: read data for write tag {b.tag}"
         assert b.dst_phys_acc_id == self.my_id, f"{self.s} port {p}: response for accelerator {b.dst_phys_acc_id}"
         got = self.rd_got[p].setdefault(b.tag, [])
         assert b.offset == len(got) and b.num_beats == len(data) - 1 and not b.data_error and b.status == 0
-        assert b.data == data[b.offset], f"{self.s} port {p} tag {b.tag} beat {b.offset}: wrong read data"
+        d, a = self.rd_addr[(p, b.tag)]
+        if (d, p, a + 64 * b.offset) not in POISONED:
+            assert b.data == data[b.offset], f"{self.s} port {p} tag {b.tag} beat {b.offset}: wrong read data"
         got.append(b)
         if len(got) == len(data):
             assert b.last
             del self.expect[p][b.tag]
+            self.t_out[p].pop(b.tag, None)
             self.done[p] += 1
 
     def on_wrrsp(self, w):
         p = w.port_id
+        if w.status == WRRSP_ISOLATE:
+            self.isolations = getattr(self, "isolations", 0) + 1
+            if self.iso is None:
+                self.isolate("ISOLATE response")
+            return
+        if self.iso is not None:
+            self.discarded += 1
+            return
         assert w.dst_phys_acc_id == self.my_id, f"{self.s} port {p}: response for accelerator {w.dst_phys_acc_id}"
         kind, _ = self.expect[p].pop(w.tag)
         assert kind == "wr", f"{self.s} port {p}: write response for read tag {w.tag}"
+        self.t_out[p].pop(w.tag, None)
         self.done[p] += 1
 
     def finished(self):
+        if self.iso is not None:            # isolated: nothing more to originate; our completions drained
+            return all(not self.o_rem[p] and not self.rd_q[p] and not self.rd_rem[p] and not self.wr_q[p]
+                       for p in range(self.np))
         return all(self.done[p] == self.n_exp[p] and self.handled[p] == self.n_in[p] and not self.reqs[p]
                    for p in range(self.np))
 

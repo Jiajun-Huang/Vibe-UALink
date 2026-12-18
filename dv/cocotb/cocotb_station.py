@@ -15,11 +15,12 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
 from dl_pl import PlCfg, StationPl
-from upli_agent import Agent, connect
+from upli_agent import Agent, connect, reset_poison
 
 SEED = int(os.environ.get("SEED", "1"))
 NP = int(os.environ.get("NUM_PORTS", "2"))
 R2V = int(os.environ.get("DL_R2V", "3"))
+RESIL = int(os.environ.get("DL_RESIL", "0"))          # Link Resiliency: two PLs per DL (tb_station_rs)
 CAPS_STATION = {k: (int(os.environ.get(f"UPLI_{k.upper()}_POOL", "2")), int(os.environ.get("UPLI_VC", "1")))
                 for k in ("req", "orig", "rd", "wr")}
 AGENT_CAPS = {"c_req": (3, 1), "c_orig": (6, 1), "o_rd": (6, 1), "o_wr": (3, 1)}
@@ -30,9 +31,21 @@ def field(v, i, w):
     return (v >> (i * w)) & ((1 << w) - 1)
 
 
-async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_kw=None):
-    """make_pl(dut, rng) -> a PL model in place of StationPl (tb_station_rs: rs_pl.RsPl)."""
+def sub_states(dut, s, p):
+    """The two DL sub state machines of port p (Link Resiliency): [PL A, PL B], 4 = DL PwrDn."""
+    v = int(getattr(dut, f"{s}_dl_sub_state").value)
+    return [field(v, 2 * p, 3), field(v, 2 * p + 1, 3)]
+
+
+async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_kw=None, hook=None,
+              allow_resets=False, settle=400, credits_lost=()):
+    """make_pl(dut, rng) -> a PL model in place of StationPl (tb_station_rs: rs_pl.RsPl). A PL model may
+    name the pins it drives (in_pins), the configuration pins to clear (cfg_pins), and carry a register-
+    level firmware (firmware: step() every cycle) in place of the pin firmware here (tb_accel).
+    hook(cyc) runs every cycle (Link Folding scenarios); allow_resets: DL resets are expected;
+    credits_lost: (station, channel) whose credit balance is not checked (a dropped beat keeps its credit)."""
     rng = random.Random(SEED * 7919 + zlib.crc32(name.encode()) + NP)
+    reset_poison()
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     issued = {}
     ids = {"a": 21, "b": 6}
@@ -44,12 +57,17 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_k
         StationPl(dut, NP, R2V, pl_cfg, random.Random(rng.random()))
     for a in ag.values():
         a.reset_outputs()
+    firmware = getattr(pl, "firmware", None)
     for s in ("a", "b"):
-        pins = ("pcs_rx_valid", "pcs_rx_port_id", "pcs_rx_n", "pcs_rx_blk") if make_pl else \
+        pins = getattr(pl, "in_pins", ("pcs_rx_valid", "pcs_rx_port_id", "pcs_rx_n", "pcs_rx_blk")) if make_pl else \
             ("tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start", "tx_pd_port_id", "rx_pd_valid",
              "rx_pd_flit_start", "rx_pd_data_err", "rx_pd_data", "rx_pd_link_event", "rx_pd_port_id")
-        for n in pins + ("dl_fw_enable",):
+        for n in pins + (() if firmware else ("dl_fw_enable",)):
             getattr(dut, f"{s}_{n}").value = 0
+        if make_pl:
+            for n in getattr(pl, "cfg_pins", ("dl_err_inject", "lw_req", "lw_tgt", "lw_prio", "lw_lock_clr",
+                                               "ras_ctl", "cfg_recover_en")):
+                getattr(dut, f"{s}_{n}").value = int(n == "cfg_recover_en")
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 5)
     await FallingEdge(dut.clk)
@@ -69,27 +87,39 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_k
                 e = field(evv, p, 8)
                 for i in range(8):
                     ev[(s, p)][i] += (e >> i) & 1
-                # firmware: enable DL Idle -> DL NOP a little after the DL reaches DL Idle
-                if ls[(s, p)] == 1:
+                # firmware: enable DL Idle -> DL NOP a little after the DL (or, with Link Resiliency, one of
+                # its PLs' sub state machines) reaches DL Idle
+                if ls[(s, p)] == 1 or (RESIL and 1 in sub_states(dut, s, p)):
                     fw_wait[(s, p)] += 1
                     if fw_wait[(s, p)] == 20 + 3 * p + (5 if s == "b" else 0):
                         fw |= 1 << p
                 else:
                     fw_wait[(s, p)] = 0
-            getattr(dut, f"{s}_dl_fw_enable").value = fw
+            if not firmware:
+                getattr(dut, f"{s}_dl_fw_enable").value = fw
+        if firmware:
+            firmware.step()
         pl.step(ls)
+        if hook:
+            hook(cyc)
         for a in ag.values():
             a.step()
         if up_at is None and all(int(getattr(dut, f"{s}_link_up").value) == (1 << NP) - 1 for s in ("a", "b")):
             up_at = cyc
-        if all(a.finished() for a in ag.values()):
+        if all(a.finished() for a in ag.values()) and (hook is None or hook.done):
             break
     else:
         raise AssertionError(f"{name}: timeout; done {[(s, a.done, a.handled) for s, a in ag.items()]}")
     # let every credit go home
-    for _ in range(400):
+    for _ in range(settle):
         await FallingEdge(dut.clk)
-        pl.step({(s, p): ls[(s, p)] for s in ("a", "b") for p in range(NP)})
+        cyc += 1
+        pl.step({(s, p): int(getattr(dut, f"{s}_link_state").value) >> (2 * p) & 3 for s in ("a", "b")
+                 for p in range(NP)})
+        if firmware:
+            firmware.step()
+        if hook:
+            hook(cyc)
         for a in ag.values():
             a.step()
     for k, c in pl.chk.items():
@@ -103,15 +133,17 @@ async def run(dut, name, n_req, pl_cfg, max_cycles=400000, make_pl=None, agent_k
         for p in range(NP):
             e = ev[(s, p)]
             assert e[3:] == [0] * 5, f"{s}{p}: DL error events {e}"
-            assert pl.resets[(s, p)] == 0, f"{s}{p}: link went down"
+            assert allow_resets or pl.resets[(s, p)] == 0, f"{s}{p}: link went down"
     # credits: what the station released to us is all back with us, and vice versa
     for s, a in ag.items():
         st = getattr(dut, f"u_{s}")
         if make_pl:
-            st = st.u_station                                  # ualink_station_rs
+            st = pl.station(s).u_station                       # ualink_station_rs: its ualink_station
         for ch, (pool, vc) in CAPS_STATION.items():
             t = a.tx[f"o_{ch}" if ch in ("req", "orig") else f"c_{ch}"]
             for p in range(NP):
+                if (s, ch) in credits_lost:
+                    continue
                 if t.cnt[p] != [vc] * 4 + [pool]:
                     r = getattr(st, f"u_in_{ch}").u_rcv
                     pend, grant = int(r.pend_q.value), int(r.grant_q.value)

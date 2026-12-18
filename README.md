@@ -1,7 +1,7 @@
 # vibe_ualink
 
 A complete UALink 2.0 IP implementation and verification environment, vibe coded with Claude (Opus 5.5).
-It is synthesizable SystemVerilog from the accelerator's UPLI interface down to the Reconciliation Sublayer, plus a switch with in-network collectives.
+It is synthesizable SystemVerilog from the accelerator's UPLI interface down to the PMA interface (PCS and RS-FEC included), with a register space and RAS, plus a switch with in-network collectives.
 Everything is verified against a Python reference model with cocotb, Verilator and SymbiYosys.
 
 ## What is implemented
@@ -10,21 +10,23 @@ Everything is verified against a Python reference model with cocotb, Verilator a
 |---|---|---|---|
 | UPLI | CS ch. 2, 4.3 | Connection handshake, per-port TDM, credit flow control for all 4 channels and VCs, SVA checkers | Random tests against a credit model; k-induction proof (no overflow, credit conservation) |
 | Transaction Layer | CS ch. 5 | Tx packer and Rx decoder; compressed and uncompressed requests and responses; address caches; TL credits and flow-control fields; catch buffers; line rate | Flit-by-flit against the model; spec example tables 5-5..5-25 |
-| Data Link Layer | DL/PL ch. 2 | 640 B flits, CRC, link level replay, link states, DL messages | DL pair with burst errors, local faults, link down / up |
+| Data Link Layer | DL/PL ch. 2 | 640 B flits, CRC, link level replay, link states, DL messages; Link Resiliency (two PLs per DL), Link Width Negotiation and Link Folding (PwrDn), error containment (uerr) | DL pair with burst errors, local faults, link down / up; two full nodes folding / unfolding, PL faults, negotiation conflicts, containment |
 | Station | CS ch. 4 | NUM_PORTS = 1/2/4, parameterised UPLI / TL credits and buffers | Two stations end to end: random reads / writes, lossy links, all credits home |
 | Switch | CS ch. 9 | Per-port TL + DL, Route Tables, non-blocking request / response crossbars | 4 accelerators + switch: all-to-all, hot spot, lossy links |
 | INC Collective Primitives | CS 6.2 | Group Tables, ReadReduce / WriteMulticast / WriteFullMulticast / AtomicNRMulticast, reduction for every ReduceOp / DataType / rounding mode | ALU bit-exact against the model (numpy cross-checked); Collectives mixed with ordinary traffic |
+| INC Block Collectives | CS 6.3 | Submission Queues and Control Block Queues, Allocate / Deallocate (drain only) / Invoke, BROADCAST / REDUCE / ALL-REDUCE, strided and widening, Address Mask Register, status buffers, termination | Per-port SQ programs through the switch: status buffers and every output line against the model; lossy links |
 | Reconciliation Sublayer | DL/PL 3.2, 3.3.5, 3.3.7, 3.8, App. B | DL flits ↔ 64B/66B blocks; Idle / Fault / PwrDn / Start flits; AM and RAM markers; rate matching; link fault signaling; link events | Lockstep against the model; two full nodes end to end over a 64B/66B channel model, with a bidirectional stress test |
+| PCS / RS-FEC | DL/PL 3.3, 3.4 | Scrambler, 256b/257b transcoding, alignment markers, RS(544,514) encoder and full decoder (Berlekamp-Massey, Chien, Forney), alignment lock, FEC counters; 544-bit PMA interface | PCS against the model, bit-exact on transmit, with random bit offsets, symbol errors and power down; two full nodes linked at the PMA |
+| Registers and RAS | CS 3.1 | APB3 register space generated from YAML (`docs/csr.md`); UPLI parity check / generation; TL Drop Mode on Link Down or UPLI Control Errors, ISOLATE responses, poisoning of Data Errors, error log, counters, interrupt | Firmware that uses only the registers; Link Down and parity errors with Originators in Isolation Mode; registers against the hardware |
 
 Where the spec left a choice open, the interpretation is recorded in `docs/spec_notes/`. The design notes are in `docs/design/`.
 
 ## What is not implemented
 
-* **INC Block Collectives** (CS 6.3): control-block queues, BlockRead / BlockWriteFull engines (planned as M9).
-* **Security** (UALinkSec: encryption, authentication) and **RAS** (error logging, containment, isolation).
-* **PCS / FEC / PMA** below the RS: RS-FEC, alignment marker insertion, scrambling, lane distribution, SerDes. Testbenches model them at the 64B/66B interface.
-* **DL power management / Link Folding**: the RS handles PwrDn and uerr, but the DL does not drive `tx_dp_command` / `tx_dp_uerr` yet.
-* **Configuration space / management**: configuration and status are plain ports, not a register map.
+* **Vendor-defined Block Collective types** (CTYPE 0x70-0x7F, 0xF0-0xFF): refused as invalid.
+* **Security** (UALinkSec: encryption, authentication).
+* **SerDes and multi-lane PCS**: one PCS lane per PL (no lane distribution, codeword interleave or symbol multiplexing); the PMA / SerDes is a testbench channel model at the 544-bit word interface. The alignment marker values are transcribed from 802.3 and not checked against the published tables (`docs/spec_notes/pcs_notes.md`).
+* **Isolation Mode** belongs to the accelerator's UPLI Originator, outside this IP; the test agent models it. Recovery after Drop Mode is a station reset (Manageability spec).
 * **Physical implementation**: lint-clean and synthesizable by construction, but no synthesis, timing closure or area numbers yet; no functional-coverage closure.
 
 ## Verification environment
@@ -34,11 +36,12 @@ The environment is cocotb (Python), not SV UVM: free simulators cannot run the U
 | UVM role | Here |
 |---|---|
 | Reference model / predictor | `dv/model/ualink/` (TL packer / decoder, DL, INC, RS, PCS channel) |
-| Agent (driver + monitor + sequencer) | `dv/cocotb/upli_agent.py` (accelerator: Originator and Completer), `inc_agent.py` |
+| Agent (driver + monitor + sequencer) | `dv/cocotb/upli_agent.py` (accelerator: Originator and Completer), `inc_agent.py`, `bc_agent.py` |
 | Sequences | `gen_requests` in `upli_agent.py` (random reads / writes / atomics) and per-test traffic set-ups |
 | Scoreboards | Reference memories and per-request checks in the agents; `dl_pl.TxChecker` (every DL flit against DL rules); lockstep compares in `cocotb_rs.py`, `cocotb_tl_tx.py`; end-of-test credit and error checks |
 | Environment / virtual sequencer | `run()` in `cocotb_station.py`, `cocotb_switch.py`, `cocotb_station_rs.py` |
-| Link / channel models | `dl_pl.py` (DL-PL level), `rs_pl.py` + `ualink/pl/pcs.py` (64B/66B level) |
+| Link / channel models | `dl_pl.py` (DL-PL level), `rs_pl.py` + `ualink/pl/pcs.py` (64B/66B level), `phy_pl.py` + `pma_ch.py` (PMA level) |
+| Firmware model | `apb_fw.py`: APB master and link bring-up through the register space |
 | Assertions | SVA in the RTL and `dv/sva/`; formal in `flows/oss/formal/` |
 | Tests / regression | `dv/cocotb/test_tl.py`, `dv/model/tests/`; `make regress` |
 
@@ -64,7 +67,7 @@ make regress                           # generated-file check + lint + formal + 
 ## Changing a field definition
 
 1. Edit `spec/yaml/*.yaml` (the single source of truth).
-2. `make gen` regenerates `rtl/common/ualink_pkg.sv`, `dv/model/ualink/_gen.py` and `dv/cocotb/gen/ualink_pkg_probe.sv`.
+2. `make gen` regenerates `rtl/common/ualink_pkg.sv`, `dv/model/ualink/_gen.py` and `dv/cocotb/gen/ualink_pkg_probe.sv` (and, from `spec/yaml/csr.yaml` and the PCS model, `rtl/top/ualink_csr.sv`, `docs/csr.md`, `rtl/pl/pcs_pkg.sv`).
 3. `make regress`: its cocotb cross-check verifies that the SV structs and the Python codecs agree bit for bit.
 
 > The spec PDFs are copyrighted and are not committed. Keep local copies in `docs/` or `spec/pdf/` (`*.pdf` is ignored).

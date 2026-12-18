@@ -47,6 +47,7 @@ module tb_switch_sys
   logic [NUM_PORTS-1:0][7:0] P``_dl_ev; \
   logic [NUM_PORTS-1:0][9:0] P``_tl_err; \
   logic [7:0] P``_upli_err; \
+  ras_pkg::ras_stat_t P``_ras_stat; \
   ualink_station #( \
       .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(4), \
       .UPLI_REQ_POOL(UPLI_REQ_POOL), .UPLI_REQ_VC(UPLI_VC), .UPLI_ORIG_POOL(UPLI_ORIG_POOL), .UPLI_ORIG_VC(UPLI_VC), \
@@ -74,8 +75,11 @@ module tb_switch_sys
       .rx_pd_valid(P``_rx_pd_valid), .rx_pd_port_id(P``_rx_pd_port_id), .rx_pd_flit_start(P``_rx_pd_flit_start), \
       .rx_pd_data(P``_rx_pd_data), .rx_pd_data_err(P``_rx_pd_data_err), .rx_pd_link_event(P``_rx_pd_link_event), \
       .dl_fw_enable(P``_dl_fw_enable), .cfg_dev_id(10'd5), \
+      .dl_err_inject('0), .lw_req('0), .lw_tgt('0), .lw_prio('0), .lw_lock_clr('0), .cfg_recover_en(1'b1), \
+      .lw_busy(), .lw_lock(), .lw_nack(), .lw_cur(), .dl_sub_state(), .dl_res_err(), .pl_off(), \
+      .tx_dp_command(), .tx_dp_uerr(), \
       .link_up(P``_link_up), .link_state(P``_link_state), .dl_ev(P``_dl_ev), .tl_err(P``_tl_err), \
-      .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err) \
+      .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err), .ras_ctl('0), .ras_stat(P``_ras_stat) \
   );
 
 
@@ -107,6 +111,8 @@ module tb_switch_sys
   logic [9:0]             cfg_gt_idx, cfg_acc_id;
   logic [N-1:0]           cfg_gt_mask;
   logic [15:0]            inc_coll_cnt, inc_abort_cnt, inc_stray_cnt;
+  logic [32:0]            cfg_bc_amask;
+  logic [15:0]            bc_coll_cnt, bc_fail_cnt, bc_stray_cnt;
 
   ualink_switch #(
       .NUM_STATIONS(NS), .NUM_PORTS(NUM_PORTS), .RT_ENTRIES(RT_ENTRIES),
@@ -123,7 +129,7 @@ module tb_switch_sys
       .cfg_dev_id(10'd900), .cfg_rt_we, .cfg_rt_port, .cfg_rt_idx, .cfg_rt_allow, .cfg_rt_station,
       .cfg_rt_egress_port,
       .cfg_gt_we, .cfg_gt_port, .cfg_gt_idx, .cfg_gt_valid, .cfg_gt_mask, .cfg_acc_we, .cfg_acc_port, .cfg_acc_id,
-      .inc_coll_cnt, .inc_abort_cnt, .inc_stray_cnt,
+      .inc_coll_cnt, .inc_abort_cnt, .inc_stray_cnt, .cfg_bc_amask, .bc_coll_cnt, .bc_fail_cnt, .bc_stray_cnt,
       .dl_fw_enable(sw_dl_fw_enable), .link_up(sw_link_up), .link_state(sw_link_state), .dl_ev(sw_dl_ev),
       .tl_err(sw_tl_err), .tl_peer_init_done(sw_tl_peer_init_done),
       .drop_req_cnt, .drop_rsp_cnt, .drop_last_id

@@ -42,7 +42,7 @@
 
 `define TL_SIDE_INST(x, y) \
   assign x``_tx_fire = x``_tx_valid && !x``_tx_stall; \
-  ualink_tl #(.REQ_Q(4), .RSP_Q(4), .REQ_DATA(8), .RSP_DATA(8)) u_``x ( \
+  ualink_tl #(.REQ_Q(4), .RSP_Q(4), .REQ_DATA(8), .RSP_DATA(8), .AUTH(AUTH)) u_``x ( \
       .clk, .rst_n, \
       .tx_req_valid(x``_req_valid), .tx_req_ready(x``_req_ready), .tx_req(x``_req), \
       .tx_orig_valid(x``_orig_valid), .tx_orig_ready(x``_orig_ready), .tx_orig(x``_orig), \
@@ -58,7 +58,9 @@
       .rx_flit_m0(y``_tx_m0), .rx_flit_m1(y``_tx_m1), \
       .msg_valid(x``_msg_valid), .msg_hf(x``_msg_hf), .peer_init_done(x``_init_done), .err(x``_err))
 
-module tb_tl_loop (
+module tb_tl_loop #(
+    parameter bit AUTH = 1'b0
+) (
     input logic clk,
     input logic rst_n,
     `TL_SIDE_PORTS(a),

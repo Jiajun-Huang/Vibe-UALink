@@ -33,6 +33,7 @@ module dl_llr
     output logic [1:0]    dec_src,        // 0 NOP, 1 built flit (new entry), 2 replay entry
     output logic [AW-1:0] dec_idx,        // replay-buffer index read (2) or written (1)
     output logic [23:0]   dec_hdr,
+    output logic [8:0]    dec_seq,        // the flit's full sequence number (NOP: Tx_last_seq), dl_resil fillers
     // status
     output logic          timed_out,      // Tx_ack_counter reached 0 (2.6.6.8): DL Idle
     output logic          st_rx_replay,
@@ -260,6 +261,7 @@ module dl_llr
   end
 
   assign timed_out    = to_q;
+  assign dec_seq      = seq;
   assign st_rx_replay = rx_replay_q;
   assign st_ambiguous = amb_q;
   assign st_unacked   = cnt_q;
