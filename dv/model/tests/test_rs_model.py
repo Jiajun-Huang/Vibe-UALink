@@ -186,3 +186,21 @@ def test_tx_rx_fault_reaction():
     sent, rx, link = link_roundtrip(9, 400, imp)
     assert link.stats["lf"] > 0
     assert rx.link_fault == OK and any(o[0] == "flit" for o in rx.out)
+
+
+def test_resil_lf_holdoff_stray_rf_and_wrap():
+    """DL/PL 3.2.6: with Link Resiliency, Local Fault stays asserted until an AM Flit with PL ID is seen,
+    even if a stray Remote Fault sequence arrives or >256 non-fault blocks pass before the AM."""
+    r = RsRx(resil=True)
+    r.blocks([os_blk(SEQ_LF)] * 4)
+    assert r.link_fault == LF
+    # Stray single RF + 128 Idle blocks must not clear LF without an AM+PLID
+    r.blocks([os_blk(SEQ_RF)] + [IDLE_BLK] * 128)
+    assert r.link_fault == LF
+    # Another 260 Idle blocks (past 8-bit wrap) must still hold LF
+    r.blocks([IDLE_BLK] * 260)
+    assert r.link_fault == LF
+    # Now an AM Flit with PL ID arrives -> LF clears promptly on the next non-AM block (no 128-block wrap delay)
+    am_plid = [AM_BLK] * 16 + [IDLE_BLK] * 63 + [(SH_CTRL, (1 << 56) | 0x78)]
+    r.blocks(am_plid + [IDLE_BLK] * 8)
+    assert r.link_fault == OK

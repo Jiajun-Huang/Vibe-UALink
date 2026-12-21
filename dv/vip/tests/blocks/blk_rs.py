@@ -24,7 +24,8 @@ from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly
 from ualink_vip.pl.words import pack_word, unpack_word
 from ualink.dl.flit import beats, from_beats
 from ualink.pl.pcs import PcsLink
-from ualink.pl.rs import EV_IDLE, EV_LF, EV_NOP, K_DATA, LF, RsRx, RsTx, tx_flit
+from ualink.pl.rs import (AM_BLK, EV_IDLE, EV_LF, EV_NOP, IDLE_BLK, K_DATA, LF, OK, SEQ_LF, SEQ_RF,
+                          SH_CTRL, RsRx, RsTx, os_blk, plid_blk, tx_flit)
 
 SEED = int(os.environ.get("SEED", "1"))
 NP = int(os.environ.get("NP", "2"))
@@ -288,6 +289,54 @@ class PowerTest(BlockTest):
     BODY = staticmethod(power)
 
 
+async def resil_lf_holdoff(dut):
+    """DL/PL 3.2.6: with Link Resiliency, Local Fault must hold across a stray RF sequence and across >256
+    clean blocks until an AM Flit with PL ID arrives, then clear promptly without an 8-bit counter wrap."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    for n in ("tx_dp_active", "tx_dp_valid", "tx_dp_flit_start", "tx_dp_port_id", "tx_dp_data", "tx_dp_command",
+              "tx_dp_uerr", "pcs_rx_valid", "pcs_rx_port_id", "pcs_rx_n", "pcs_rx_blk"):
+        getattr(dut, n).value = 0
+    dut.cfg_resil.value = 1
+    dut.cfg_pl_id.value = 1
+    dut.cfg_ram_en.value = 1
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 5)
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 1
+
+    async def feed(blks):
+        for i in range(0, len(blks), 8):
+            chunk = blks[i:i + 8]
+            dut.pcs_rx_valid.value = 1
+            dut.pcs_rx_port_id.value = 0
+            dut.pcs_rx_n.value = len(chunk)
+            dut.pcs_rx_blk.value = pack_word(chunk + [(0, 0)] * (8 - len(chunk)))
+            await FallingEdge(dut.clk)
+        dut.pcs_rx_valid.value = 0
+        await FallingEdge(dut.clk)
+
+    # 1. Enter Local Fault on port 0
+    await feed([os_blk(SEQ_LF)] * 8)
+    assert bits(dut.link_fault.value, 0, 2) == LF, "failed to enter LF"
+    # 2. Stray single RF + 128 Idle blocks: must stay in LF (no AM with PL ID received)
+    await feed([os_blk(SEQ_RF)] + [IDLE_BLK] * 135)
+    assert bits(dut.link_fault.value, 0, 2) == LF, \
+        f"stray RF cleared resilient LF without AM+PLID (got {bits(dut.link_fault.value, 0, 2)})"
+    # 3. 264 more Idle blocks (col_n wraps past 256 if unsaturating): must still stay in LF
+    await feed([IDLE_BLK] * 264)
+    assert bits(dut.link_fault.value, 0, 2) == LF, "LF cleared before AM+PLID"
+    # 4. AM Flit with PL ID followed by 8 Idle blocks: must clear LF immediately (not delayed by col_n wrap)
+    am_plid = [AM_BLK] * 16 + [IDLE_BLK] * 63 + [plid_blk(1)]
+    await feed(am_plid + [IDLE_BLK] * 8)
+    assert bits(dut.link_fault.value, 0, 2) == OK, \
+        f"LF stayed stuck after AM+PLID + >128 clean blocks (got {bits(dut.link_fault.value, 0, 2)})"
+
+
 @pyuvm.test()
 class PowerNoramTest(BlockTest):
     BODY = staticmethod(power_noram)
+
+
+@pyuvm.test()
+class ResilLfHoldoffTest(BlockTest):
+    BODY = staticmethod(resil_lf_holdoff)

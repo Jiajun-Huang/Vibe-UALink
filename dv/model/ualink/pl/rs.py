@@ -201,7 +201,7 @@ class RsRx:
                 ev = EV_BAD
             elif self.resil and c["plid"] in (0, 1):
                 ev = EV_AM0 + c["plid"]
-                if self.fs == "fault":
+                if self.link_fault == LF:
                     self.plid_seen = True
             else:
                 ev = EV_AM
@@ -227,9 +227,12 @@ class RsRx:
             else:                                               # NEW_TYPE
                 self.fs, self.last_seq, self.seq_cnt, self.col_cnt = "count", seq, 0, 0
         elif not in_am:
-            self.col_cnt += 1
+            if self.col_cnt <= COL_MAX:
+                self.col_cnt += 1
             if self.col_cnt > COL_MAX and self.fs != "init":
-                if not (self.fs == "fault" and self.link_fault == LF and self.resil and not self.plid_seen):
+                if self.link_fault == LF and self.resil and not self.plid_seen:
+                    self.fs, self.last_seq, self.seq_cnt = "fault", LF, 0
+                else:
                     self.fs, self.link_fault, self.last_seq, self.seq_cnt, self.col_cnt = "init", OK, None, 0, 0
 
     def block(self, sh, p):
