@@ -187,7 +187,7 @@ module sw_bc
   /* verilator lint_on UNUSEDSIGNAL */
   logic [GW-1:0]        g_q, cj_q;
   logic [2:0]           nb_q, bc_q;
-  logic                 gv_q, cerr_q;
+  logic                 gv_q, cerr_q, perr_q;
   logic [N-1:0]         mask_q, used_q;
   logic [N-1:0][GW-1:0] port_q;
 
@@ -210,7 +210,7 @@ module sw_bc
   logic [DW-1:0] a_dq;
   always_comb begin
     int  nmem;
-    logic fields_ok, pre_ok;
+    logic fields_ok, geom_ok, rsvd_ok, pre_ok;
     is_alloc   = h_q.cmd == REQ_CMD_BLOCK_COLL_ALLOCATE;
     is_dealloc = h_q.cmd == REQ_CMD_BLOCK_COLL_DEALLOCATE;
     is_invoke  = h_q.cmd == REQ_CMD_BLOCK_COLL_INVOKE;
@@ -231,22 +231,25 @@ module sw_bc
     end
     nmem = 0;
     for (int j = 0; j < N; j++) nmem += int'(mask_q[j]);
-    fields_ok = cbd_q[7:0] == 8'd0 && cbd_q[14:10] == 5'd0 && cbd_q[9:8] != 2'd3;
+    // Table 6-8: reserved Control Block bytes must be zero
+    rsvd_ok   = cbd_q[63:56] == 8'd0 && cbd_q[127:112] == 16'd0 && cbd_q[191:176] == 16'd0 &&
+                cbd_q[255:240] == 16'd0 && cbd_q[447:416] == 32'd0 && cbd_q[511:448] == 64'd0;
+    fields_ok = cbd_q[7:0] == 8'd0 && cbd_q[14:10] == 5'd0 && cbd_q[9:8] != 2'd3 && rsvd_ok;
     if (cbd_q[9:8] != 2'd0) begin     // REDUCE, ALL-REDUCE
       if (cbd_q[47] || cbd_q[55:51] != 5'd0 || !rop_legal(cbd_q[46:40], cbd_q[50:48]) || a_rop.osz < a_rop.isz)
         fields_ok = 1'b0;
     end
-    pre_ok = gv_q && int'(acc_q[g_q]) < N && nmem >= 2 && !cerr_q && fields_ok && h_q.len == 6'd15 &&
-             nb_q == 3'd1 && h_q.addr[5:0] == 6'd0;
+    geom_ok = !perr_q && h_q.len == 6'd15 && nb_q == 3'd1 && h_q.addr[5:0] == 6'd0;
+    pre_ok  = gv_q && int'(acc_q[g_q]) < N && nmem >= 2 && !cerr_q && fields_ok && geom_ok;
     if (pre_ok && !mask_q[acc_q[g_q][GW-1:0]]) pre_ok = 1'b0;
     a_ok   = 1'b0;
     a_code = 4'd0;
     a_room = int'(sjn_q) < SJ;
     if (is_alloc) begin
-      a_ok   = !a_de && !a_al && a_n <= free_q[g_q];
-      a_code = a_de ? 4'd1 : a_al ? 4'd2 : a_ok ? 4'd0 : 4'd1;
+      a_ok   = geom_ok && !a_de && !a_al && a_n <= free_q[g_q];
+      a_code = (!geom_ok || a_de) ? 4'd1 : a_al ? 4'd2 : a_ok ? 4'd0 : 4'd1;
     end else if (is_dealloc) begin
-      a_ok   = a_al && !a_de;
+      a_ok   = geom_ok && a_al && !a_de;
       a_code = a_ok ? 4'd0 : 4'd1;
       if (a_ok && !a_dq_v) a_room = 1'b0;
     end else begin
@@ -277,6 +280,7 @@ module sw_bc
       cbd_q  <= '0;
       gv_q   <= 1'b0;
       cerr_q <= 1'b0;
+      perr_q <= 1'b0;
       mask_q <= '0;
       used_q <= '0;
       port_q <= '0;
@@ -297,6 +301,7 @@ module sw_bc
             end
             cj_q   <= '0;
             cerr_q <= 1'b0;
+            perr_q <= 1'b0;
             used_q <= '0;
             i_q    <= I_DATA;
           end
@@ -304,6 +309,7 @@ module sw_bc
         I_DATA: begin
           if (rq_in_valid) begin
             if (bc_q == 3'd0) cbd_q <= in_b.data;
+            perr_q <= perr_q | in_b.error;
             bc_q <= bc_q + 3'd1;
             if (bc_q + 3'd1 == nb_q) i_q <= (h_q.cmd == REQ_CMD_BLOCK_COLL_INVOKE) ? I_CHECK : I_ACT;
           end
@@ -600,8 +606,12 @@ module sw_bc
 
   logic x_fin_dq;                   // a Deallocate's status written
   logic x_fin_coll;                 // a Collective's status written
+  logic x_st_err;                   // status buffer write got non-OKAY response
+  logic x_fail_ev;
   assign x_fin_dq   = x_q == X_SW && st_hit && sk_q == K_DQ;
   assign x_fin_coll = x_q == X_SW && st_hit && sk_q == K_COLL;
+  assign x_st_err   = x_q == X_SW && st_hit && wr_in.status != WRRSP_STATUS_OKAY;
+  assign x_fail_ev  = (x_fin_coll && !sok_q) || x_st_err;
 
   always_ff @(posedge clk) begin
     if (!rst_n) begin
@@ -649,8 +659,8 @@ module sw_bc
       stray_cnt <= '0;
       for (int l = 0; l < LANES; l++) facc_q[l] <= '0;
     end else begin
-      if (i_sj && a_code != 4'd0 && x_fin_coll && !sok_q) fail_cnt <= sat_inc(sat_inc(fail_cnt));
-      else if ((i_sj && a_code != 4'd0) || (x_fin_coll && !sok_q)) fail_cnt <= sat_inc(fail_cnt);
+      if (i_sj && a_code != 4'd0 && x_fail_ev) fail_cnt <= sat_inc(sat_inc(fail_cnt));
+      else if ((i_sj && a_code != 4'd0) || x_fail_ev) fail_cnt <= sat_inc(fail_cnt);
       if ((rd_in_valid && !rd_hit && rd_in.last) || (wr_in_valid && !wr_hit && !st_hit))
         stray_cnt <= sat_inc(stray_cnt);
       case (x_q)
@@ -842,7 +852,7 @@ module sw_bc
         end
         default: begin   // X_SW
           if (st_hit) begin
-            if (sk_q == K_COLL && sok_q) coll_cnt <= sat_inc(coll_cnt);
+            if (sk_q == K_COLL && sok_q && wr_in.status == WRRSP_STATUS_OKAY) coll_cnt <= sat_inc(coll_cnt);
             x_q <= X_IDLE;
           end
         end

@@ -223,9 +223,9 @@ async def sw_bc_spec(dut):
     hdr, _, dst = await recv_rq_out()
     assert hdr.cmd == int(ReqCmd.BLOCK_READ)
     await send_rd_in(hdr.tag, dst)
-    # 2 BLOCK_WRITE_FULL to members 0 and 1
-    for _ in range(2):
-        hdr, _, dst = await recv_rq_out()
+    # 2 BLOCK_WRITE_FULL emitted back-to-back to members 0 and 1 before sw_bc enters X_WW
+    writes = [await recv_rq_out() for _ in range(2)]
+    for hdr, _, dst in writes:
         assert hdr.cmd == int(ReqCmd.BLOCK_WRITE_FULL) and ((hdr.tag >> 9) & 3) == 2
         await send_wr_in(hdr.tag, dst, int(WrrspStatus.OKAY))
     # Final status buffer write (tag[10:9] == 3): answer with TARGET_ABORT!

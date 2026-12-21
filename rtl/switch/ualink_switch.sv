@@ -27,6 +27,7 @@ module ualink_switch
     parameter int TL_REQ_DATA     = 16,
     parameter int TL_RSP_DATA     = 16,
     parameter int TL_ROW_BITS     = 4,
+    parameter bit TL_AUTH         = 1'b0,
     parameter int DL_REPLAY       = 16,
     parameter int DL_R2V          = 3,
     parameter int DL_ACK_TIMEOUT  = 4096,
@@ -120,7 +121,8 @@ module ualink_switch
   for (genvar s = 0; s < NS; s++) begin : g_st
     /* verilator lint_off PINCONNECTEMPTY */
     ualink_stack #(.NUM_PORTS(NP), .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA),
-                   .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS), .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V),
+                   .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS), .TL_AUTH(TL_AUTH), .IS_SWITCH(1'b1),
+                   .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V),
                    .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT), .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT),
                    .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD), .DL_LW_REQ(1'b0)) u_stack (
         .clk, .rst_n,
@@ -193,7 +195,8 @@ module ualink_switch
     assign nb      = (kind == REQ_DATA_WRITE || kind == REQ_DATA_ATOMIC) ? {1'b0, in_req[g].num_beats} + 3'd1
                                                                          : 3'd0;
     assign q_valid = busy_q ? in_orig_v[g] : in_req_v[g];
-    assign q_drop  = busy_q ? drop_q : !q_inc && !q_bc && !rt_allow[0];
+    // CS 3.1.3 / 9.7: drop denied routes and traffic targeting a Link-Down egress port (Switch TL Drop Mode)
+    assign q_drop  = busy_q ? drop_q : !q_inc && !q_bc && (!rt_allow[0] || !link_up[rt_egress[0]]);
     assign xq_v[g]    = q_valid && !q_drop;
     assign xq_dst[g]  = busy_q ? dst_q : q_dst;
     assign xq_last[g] = busy_q ? (rem_q == 3'd1) : (nb == 3'd0);
@@ -228,8 +231,8 @@ module ualink_switch
     assign wr_inc     = in_wr[g].rsp_type == RSP_TYPE_INFO_COLLECTIVE;
     assign rd_bc      = in_rd[g].rsp_type == RSP_TYPE_INFO_BLOCK;
     assign wr_bc      = in_wr[g].rsp_type == RSP_TYPE_INFO_BLOCK;
-    assign rd_ok      = rd_inc || rd_bc || rt_allow[1];
-    assign wr_ok      = wr_inc || wr_bc || rt_allow[2];
+    assign rd_ok      = rd_inc || rd_bc || (rt_allow[1] && link_up[rt_egress[1]]);
+    assign wr_ok      = wr_inc || wr_bc || (rt_allow[2] && link_up[rt_egress[2]]);
     assign xr_v[g]    = in_rd_v[g] && rd_ok;
     assign xr_dst[g]  = rd_inc ? XW'(N) : rd_bc ? XW'(N + 1) : XW'(rt_egress[1]);
     assign xr_last[g] = in_rd[g].last;
@@ -353,12 +356,13 @@ module ualink_switch
       eg_wr[g]           = upli_wrrsp_t'(ow_d[g][WW-GW-1:0]);
       eg_wr[g].port_id   = PORT;
     end
-    assign eg_req_v[g]  = oq_v[g] && !is_data;
-    assign eg_orig_v[g] = oq_v[g] && is_data;
-    assign oq_r[g]      = is_data ? eg_orig_r[g] : eg_req_r[g];
-    assign eg_rd_v[g]   = or_v[g];
-    assign or_r[g]      = eg_rd_r[g];
-    assign eg_wr_v[g]   = ow_v[g];
-    assign ow_r[g]      = eg_wr_r[g];
+    // CS 3.1.3: drain crossbar egress cleanly while port g is Link-Down so it never HOL-blocks healthy ports
+    assign eg_req_v[g]  = oq_v[g] && !is_data && link_up[g];
+    assign eg_orig_v[g] = oq_v[g] && is_data && link_up[g];
+    assign oq_r[g]      = !link_up[g] || (is_data ? eg_orig_r[g] : eg_req_r[g]);
+    assign eg_rd_v[g]   = or_v[g] && link_up[g];
+    assign or_r[g]      = !link_up[g] || eg_rd_r[g];
+    assign eg_wr_v[g]   = ow_v[g] && link_up[g];
+    assign ow_r[g]      = !link_up[g] || eg_wr_r[g];
   end
 endmodule
