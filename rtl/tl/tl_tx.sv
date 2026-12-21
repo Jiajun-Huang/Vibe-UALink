@@ -30,9 +30,17 @@ module tl_tx
     parameter int INIT_RSP_CMD  = 8,
     parameter int INIT_REQ_DATA = 16,
     parameter int INIT_RSP_DATA = 16,
-    parameter bit SEND_INIT     = 1'b1, // send Initial Credit Release Complete
-    parameter int RSP_BACKLOG   = 8,    // this many responses waiting: keep 3 sectors for them, not 2
-    parameter bit AUTH          = 1'b0  // authentication mode: AuthTags HFs
+    parameter bit SEND_INIT       = 1'b1, // send Initial Credit Release Complete
+    parameter int RSP_BACKLOG     = 8,    // this many responses waiting: keep 3 sectors for them, not 2
+    parameter bit AUTH            = 1'b0, // authentication mode: AuthTags HFs
+    parameter bit CACHE_BY_SRC    = 1'b0, // CS 5.5: 0 = DSTACCID (Acc Tx), 1 = SRCACCID (Switch Tx)
+    parameter bit SHARED_DATA_BUF = 1'b0, // CS 5.8: advertise Shared Data Buffer mode in INIT_CREDIT_DONE
+    parameter bit USE_ADDR_CACHE  = 1'b1, // CS 5.10 backoff: enable compressed address cache
+    parameter int MAX_UNC_REQ     = 2,    // CS 5.10 backoff caps per control HF
+    parameter int MAX_CMP_REQ     = 4,
+    parameter int MAX_UNC_RSP     = 4,
+    parameter int MAX_CMP_RSP     = 8,
+    parameter int MAX_FC          = 8
 ) (
     input  logic           clk,
     input  logic           rst_n,
@@ -53,6 +61,7 @@ module tl_tx
     // credits granted by the peer (decoded by the local tl_rx) / freed by the local tl_rx
     input  tl_fc_add_t     fc_add,
     input  tl_cr_ret_t     cr_ret,
+    input  logic           peer_shared_data, // CS 5.8: peer advertised Shared Data Buffer mode
     // TL flits to the DL (flit_ready also gates the start of the next control slot)
     output logic           flit_valid,
     input  logic           flit_ready,
@@ -62,7 +71,7 @@ module tl_tx
 );
   localparam int ROWS = 1 << ROW_BITS;
   localparam logic [255:0] POISON_HF = {248'b0, MSG_DATA_POISONED};
-  localparam logic [255:0] INIT_HF   = {248'b0, MSG_INIT_CREDIT_DONE};
+  localparam logic [255:0] INIT_HF   = {247'b0, SHARED_DATA_BUF, MSG_INIT_CREDIT_DONE};
 
   // ------------------------------------------------------------------ queue entries
   typedef struct packed {
@@ -148,7 +157,7 @@ module tl_tx
                      && (r.attr == (is_rd ? 8'hFF : 8'h00)) && (r.meta_data[7:3] == 5'd0)
                      && (is_rd || r.num_beats == r.len[5:4]);
     q.hi           = r.addr[56:20];
-    q.row          = r.dst_phys_acc_id[ROW_BITS-1:0];
+    q.row          = CACHE_BY_SRC ? r.src_phys_acc_id[ROW_BITS-1:0] : r.dst_phys_acc_id[ROW_BITS-1:0];
     q.nbeats       = (kind == REQ_DATA_WRITE || kind == REQ_DATA_ATOMIC) ? {1'b0, r.num_beats} + 3'd1 : 3'd0;
     q.be           = req_cmd_has_be(r.cmd);
     q.chunk0       = r.addr[7:6];
@@ -193,7 +202,7 @@ module tl_tx
     q.unc.dstaccid = b.dst_phys_acc_id;
     q.unc.rsptype  = b.rsp_type;
     q.cmp    = cmp_rsp(1'b1, single, b.rsp_type, b.vc, b.tag, b.dst_phys_acc_id, b.num_beats, b.offset, b.last);
-    q.cmp_ok = (b.status == 4'd0);
+    q.cmp_ok = (b.status == 4'd0) && (b.rsp_type != 2'b01);
     q.is_rd  = 1'b1;
     q.nbeats = {1'b0, b.num_beats} + 3'd1;
     q.vc     = b.vc;
@@ -212,7 +221,7 @@ module tl_tx
     q.unc.dstaccid = w.dst_phys_acc_id;
     q.unc.rsptype  = w.rsp_type;
     q.cmp    = cmp_rsp(1'b0, 1'b0, w.rsp_type, w.vc, w.tag, w.dst_phys_acc_id, 2'd0, 2'd0, 1'b0);
-    q.cmp_ok = (w.status == 4'd0);
+    q.cmp_ok = (w.status == 4'd0) && (w.rsp_type != 2'b01);
     q.vc     = w.vc;
     q.atag   = AUTH ? w.auth_tag : 64'b0;
     return q;
@@ -378,6 +387,10 @@ module tl_tx
     logic [7:0]   at_v;
     logic [7:0][63:0] at_s;
     int           ai;
+    int           wr_min;
+    logic [CNT_W:0] pool_data;
+    logic [CNT_W-1:0] take_own;
+    logic         has_cr;
 
     ctrl      = '0;
     at_v      = '0;
@@ -401,6 +414,10 @@ module tl_tx
     n_cmp_rsp = 0;
     min_start = 0;
     rd_min    = 0;
+    wr_min    = 0;
+    pool_data = '0;
+    take_own  = '0;
+    has_cr    = 1'b0;
 
     // ---- requests: in order, ascending sectors, stop at the first that cannot go
     reserve = (int'(rsp_cnt) >= RSP_BACKLOG) ? 3 : 2;     // sectors kept for waiting responses
@@ -430,18 +447,21 @@ module tl_tx
         for (int j = 0; j < i; j++) begin
           if (ld_v[j] && ld_row[j] == reqw[i].row) vict = vict + 2'd1;
         end
-        iscmp = reqw[i].cmp_ok && hitv;
-        cload = !iscmp && reqw[i].cmp_cmd;
+        iscmp = USE_ADDR_CACHE && reqw[i].cmp_ok && hitv;
+        cload = USE_ADDR_CACHE && !iscmp && reqw[i].cmp_cmd;
         n     = iscmp ? 2 : 4;
-        // credits: the request's VC first, then pool
+        // credits: the request's VC first, then pool (CS 5.8 Shared Data Buffer pools REQ_DATA[0]+RSP_DATA[0])
         k    = 1 + int'(reqw[i].vc);
         pool = !(cr[CR_REQ_CMD][k] >= 1 && cr[CR_REQ_DATA][k] >= CNT_W'(reqw[i].nbeats));
         if (pool) k = 0;
+        pool_data = {1'b0, cr[CR_REQ_DATA][0]} + (peer_shared_data ? {1'b0, cr[CR_RSP_DATA][0]} : {(CNT_W+1){1'b0}});
+        has_cr    = pool ? (cr[CR_REQ_CMD][0] >= 1 && pool_data >= (CNT_W+1)'(reqw[i].nbeats))
+                         : (cr[CR_REQ_CMD][k] >= 1 && cr[CR_REQ_DATA][k] >= CNT_W'(reqw[i].nbeats));
         start = (n == 4) ? ((min_start == 0) ? 0 : (min_start <= 4) ? 4 : -1)
                          : ((min_start <= 6) ? min_start : -1);
-        if ((n == 4 && n_unc_req >= 2) || (n == 2 && n_cmp_req >= 4)) stop = 1'b1;
+        if ((n == 4 && n_unc_req >= MAX_UNC_REQ) || (n == 2 && n_cmp_req >= MAX_CMP_REQ)) stop = 1'b1;
         else if (8 - $countones(used) - n < reserve) stop = 1'b1;
-        else if (!(cr[CR_REQ_CMD][k] >= 1 && cr[CR_REQ_DATA][k] >= CNT_W'(reqw[i].nbeats))) stop = 1'b1;
+        else if (!has_cr) stop = 1'b1;
         else if (start < 0) stop = 1'b1;
         else if (AUTH && (swap || n_unc_req + n_cmp_req >= 4)) stop = 1'b1;
         else begin
@@ -463,7 +483,13 @@ module tl_tx
           end
           for (int q = 0; q < 8; q++) if (q >= start && q < start + n) used[q] = 1'b1;
           cr[CR_REQ_CMD][k]  = cr[CR_REQ_CMD][k] - CNT_W'(1);
-          cr[CR_REQ_DATA][k] = cr[CR_REQ_DATA][k] - CNT_W'(reqw[i].nbeats);
+          if (pool && peer_shared_data) begin
+            take_own = (cr[CR_REQ_DATA][0] >= CNT_W'(reqw[i].nbeats)) ? CNT_W'(reqw[i].nbeats) : cr[CR_REQ_DATA][0];
+            cr[CR_REQ_DATA][0] = cr[CR_REQ_DATA][0] - take_own;
+            cr[CR_RSP_DATA][0] = cr[CR_RSP_DATA][0] - (CNT_W'(reqw[i].nbeats) - take_own);
+          end else begin
+            cr[CR_REQ_DATA][k] = cr[CR_REQ_DATA][k] - CNT_W'(reqw[i].nbeats);
+          end
           if (cload) begin
             ld_v[i]   = 1'b1;
             ld_row[i] = reqw[i].row;
@@ -489,16 +515,19 @@ module tl_tx
         k    = 1 + int'(rspw[i].vc);
         pool = !(cr[CR_RSP_CMD][k] >= 1 && cr[CR_RSP_DATA][k] >= CNT_W'(rspw[i].nbeats));
         if (pool) k = 0;
-        // read responses stay in ascending sectors: their data leaves rddf in arrival order
+        pool_data = {1'b0, cr[CR_RSP_DATA][0]} + (peer_shared_data ? {1'b0, cr[CR_REQ_DATA][0]} : {(CNT_W+1){1'b0}});
+        has_cr    = pool ? (cr[CR_RSP_CMD][0] >= 1 && pool_data >= (CNT_W+1)'(rspw[i].nbeats))
+                         : (cr[CR_RSP_CMD][k] >= 1 && cr[CR_RSP_DATA][k] >= CNT_W'(rspw[i].nbeats));
+        // read responses stay in ascending sectors (data FIFO order); under AUTH write responses too (CS 8.5.6)
         start = -1;
         for (int q = 7; q >= 0; q--) begin
-          if (!rspw[i].is_rd || q >= rd_min) begin
+          if ((!rspw[i].is_rd || q >= rd_min) && (!(AUTH && !rspw[i].is_rd) || q >= wr_min)) begin
             if (n == 1 && !used[q]) start = q;
             if (n == 2 && (q % 2) == 0 && !used[q] && !used[q+1]) start = q;
           end
         end
-        if (!(cr[CR_RSP_CMD][k] >= 1 && cr[CR_RSP_DATA][k] >= CNT_W'(rspw[i].nbeats))) stop = 1'b1;
-        else if ((n == 1 && n_cmp_rsp >= 8) || (n == 2 && n_unc_rsp >= 4)) stop = 1'b1;
+        if (!has_cr) stop = 1'b1;
+        else if ((n == 1 && n_cmp_rsp >= MAX_CMP_RSP) || (n == 2 && n_unc_rsp >= MAX_UNC_RSP)) stop = 1'b1;
         else if (start < 0) stop = 1'b1;
         else if (AUTH && (swap || n_unc_req + n_cmp_req + n_unc_rsp + n_cmp_rsp >= 4)) stop = 1'b1;
         else begin
@@ -519,12 +548,20 @@ module tl_tx
             n_unc_rsp++;
           end
           cr[CR_RSP_CMD][k]  = cr[CR_RSP_CMD][k] - CNT_W'(1);
-          cr[CR_RSP_DATA][k] = cr[CR_RSP_DATA][k] - CNT_W'(rspw[i].nbeats);
+          if (pool && peer_shared_data) begin
+            take_own = (cr[CR_RSP_DATA][0] >= CNT_W'(rspw[i].nbeats)) ? CNT_W'(rspw[i].nbeats) : cr[CR_RSP_DATA][0];
+            cr[CR_RSP_DATA][0] = cr[CR_RSP_DATA][0] - take_own;
+            cr[CR_REQ_DATA][0] = cr[CR_REQ_DATA][0] - (CNT_W'(rspw[i].nbeats) - take_own);
+          end else begin
+            cr[CR_RSP_DATA][k] = cr[CR_RSP_DATA][k] - CNT_W'(rspw[i].nbeats);
+          end
           if (rspw[i].is_rd) begin
             rd_min       = start + 1;
             seg_v[start] = 1'b1;
             seg_d[start] = '{is_req: 1'b0, nbeats: rspw[i].nbeats, be: 1'b0, chunk0: 2'd0};
             c_hfs = c_hfs + {4'b0, rspw[i].nbeats, 1'b0};
+          end else if (AUTH) begin
+            wr_min = start + n;
           end
           c_nrsp = c_nrsp + 4'd1;
         end
@@ -538,6 +575,7 @@ module tl_tx
       for (int kk = 0; kk < CR_KEYS; kk++) if (ret_q[c][kk] != '0) nz++;
       if (nz > nf) nf = nz;
     end
+    if (nf > MAX_FC) nf = MAX_FC;
     if (nf > 8 - $countones(used)) nf = 8 - $countones(used);
     idx = 0;
     for (int s = 0; s < 8; s++) begin

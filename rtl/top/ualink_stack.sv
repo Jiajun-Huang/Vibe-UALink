@@ -21,6 +21,9 @@ module ualink_stack
     parameter int TL_RSP_DATA     = 16,
     parameter int TL_ROW_BITS     = 4,
     parameter bit TL_AUTH         = 1'b0,
+    parameter bit IS_SWITCH       = 1'b0,
+    parameter bit TX_CACHE_BY_SRC = 1'b0,
+    parameter bit RX_CACHE_BY_SRC = 1'b0,
     parameter int DL_REPLAY       = 16,
     parameter int DL_R2V          = 3,
     parameter int DL_ACK_TIMEOUT  = 4096,
@@ -117,7 +120,7 @@ module ualink_stack
     logic [1:0]    f_rx_m;
     /* verilator lint_off PINCONNECTEMPTY */
     ualink_tl #(.ROW_BITS(TL_ROW_BITS), .AUTH(TL_AUTH), .REQ_Q(TL_REQ_Q), .RSP_Q(TL_RSP_Q), .REQ_DATA(TL_REQ_DATA),
-                .RSP_DATA(TL_RSP_DATA)) u_tl (
+                .RSP_DATA(TL_RSP_DATA), .TX_CACHE_BY_SRC(TX_CACHE_BY_SRC), .RX_CACHE_BY_SRC(RX_CACHE_BY_SRC)) u_tl (
         .clk, .rst_n,
         .tx_req_valid(tx_req_valid[p]), .tx_req_ready(tx_req_ready[p]), .tx_req(tx_req[p]),
         .tx_orig_valid(tx_orig_valid[p]), .tx_orig_ready(tx_orig_ready[p]), .tx_orig(tx_orig[p]),
@@ -135,7 +138,7 @@ module ualink_stack
     localparam int PA = DL_RESIL ? 2 * p : p;      // the DL's PL (A)
     ualink_dl #(.REPLAY(DL_REPLAY), .R2V(DL_R2V), .ACK_TIMEOUT(DL_ACK_TIMEOUT), .REPLAY_LIMIT(DL_REPLAY_LIMIT),
                 .FAULT_DELAY(DL_FAULT_DELAY), .FLIT_TIME(10 * NPL), .LF_HOLD(DL_LF_HOLD), .RESIL(DL_RESIL),
-                .LW_REQ(DL_LW_REQ), .UERR_HOLD(DL_UERR_HOLD)) u_dl (
+                .LW_REQ(DL_LW_REQ), .UERR_HOLD(DL_UERR_HOLD), .DEV_TYPE(IS_SWITCH ? 2'd0 : 2'd1)) u_dl (
         .clk, .rst_n,
         .tl_tx_valid(f_tx_v), .tl_tx_ready(f_tx_r), .tl_tx_flit(f_tx), .tl_tx_m({f_tx_m1, f_tx_m0}),
         .tl_rx_valid(f_rx_v), .tl_rx_flit(f_rx), .tl_rx_m(f_rx_m),

@@ -51,6 +51,17 @@ def test_tl_shared_data_buf():
         dict(REQ_Q=8, RSP_Q=8, REQ_DATA=16, RSP_DATA=16), testcase=["TlSharedDataBufTest"])
 
 
+def test_tl_cache_by_src():
+    run("ualink_tl", TL_SRC, "blk_tl_spec", "blk_tl_cache_by_src",
+        dict(REQ_Q=16, RSP_Q=16, REQ_DATA=16, RSP_DATA=16, TX_CACHE_BY_SRC=1, RX_CACHE_BY_SRC=1),
+        testcase=["TlCacheBySrcTest"])
+
+
+def test_tl_backoff_mode():
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_spec", "blk_tl_backoff_mode",
+        dict(USE_ADDR_CACHE=0, MAX_UNC_REQ=1), testcase=["TlBackoffModeTest"])
+
+
 def test_dl_pair():
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))

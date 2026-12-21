@@ -15,8 +15,11 @@ module ualink_tl
     parameter int TX_REQ     = 8,    // Tx queue depths
     parameter int TX_ORIG    = 16,
     parameter int TX_RSP     = 16,
-    parameter int TX_RD      = 16,
-    parameter bit AUTH       = 1'b0  // UALinkSec authentication mode (AuthTags HFs)
+    parameter int TX_RD           = 16,
+    parameter bit AUTH            = 1'b0, // UALinkSec authentication mode (AuthTags HFs)
+    parameter bit TX_CACHE_BY_SRC = 1'b0, // CS 5.5: 0 = DSTACCID, 1 = SRCACCID
+    parameter bit RX_CACHE_BY_SRC = 1'b0,
+    parameter bit SHARED_DATA_BUF = 1'b0
 ) (
     input  logic             clk,
     input  logic             rst_n,
@@ -64,18 +67,19 @@ module ualink_tl
 );
   tl_fc_add_t fc_add;
   tl_cr_ret_t cr_ret;
+  logic       peer_shared_data;
 
   tl_tx #(
       .REQ_DEPTH(TX_REQ), .ORIG_DEPTH(TX_ORIG), .RSP_DEPTH(TX_RSP), .RD_DEPTH(TX_RD), .ROW_BITS(ROW_BITS),
       .INIT_REQ_CMD(REQ_Q), .INIT_RSP_CMD(RSP_Q), .INIT_REQ_DATA(REQ_DATA), .INIT_RSP_DATA(RSP_DATA),
-      .AUTH(AUTH)
+      .AUTH(AUTH), .CACHE_BY_SRC(TX_CACHE_BY_SRC), .SHARED_DATA_BUF(SHARED_DATA_BUF)
   ) u_tx (
       .clk, .rst_n,
       .req_valid(tx_req_valid), .req_ready(tx_req_ready), .req(tx_req),
       .orig_valid(tx_orig_valid), .orig_ready(tx_orig_ready), .orig(tx_orig),
       .rdrsp_valid(tx_rdrsp_valid), .rdrsp_ready(tx_rdrsp_ready), .rdrsp(tx_rdrsp),
       .wrrsp_valid(tx_wrrsp_valid), .wrrsp_ready(tx_wrrsp_ready), .wrrsp(tx_wrrsp),
-      .fc_add, .cr_ret,
+      .fc_add, .cr_ret, .peer_shared_data,
       .flit_valid(tx_flit_valid), .flit_ready(tx_flit_ready), .flit(tx_flit),
       .flit_m0(tx_flit_m0), .flit_m1(tx_flit_m1)
   );
@@ -83,7 +87,7 @@ module ualink_tl
   /* verilator lint_off PINCONNECTEMPTY */
   tl_rx #(
       .ROW_BITS(ROW_BITS), .REQ_Q(REQ_Q), .RSP_Q(RSP_Q), .REQ_DATA(REQ_DATA), .RSP_DATA(RSP_DATA),
-      .AUTH(AUTH)
+      .AUTH(AUTH), .CACHE_BY_SRC(RX_CACHE_BY_SRC)
   ) u_rx (
       .clk, .rst_n,
       .flit_valid(rx_flit_valid), .flit_ready(), .flit(rx_flit), .flit_m0(rx_flit_m0), .flit_m1(rx_flit_m1),
@@ -91,7 +95,7 @@ module ualink_tl
       .orig_valid(rx_orig_valid), .orig_ready(rx_orig_ready), .orig(rx_orig),
       .rdrsp_valid(rx_rdrsp_valid), .rdrsp_ready(rx_rdrsp_ready), .rdrsp(rx_rdrsp),
       .wrrsp_valid(rx_wrrsp_valid), .wrrsp_ready(rx_wrrsp_ready), .wrrsp(rx_wrrsp),
-      .msg_valid, .msg_hf, .fc_add, .cr_ret, .peer_init_done, .err
+      .msg_valid, .msg_hf, .fc_add, .cr_ret, .peer_init_done, .peer_shared_data, .err
   );
   /* verilator lint_on PINCONNECTEMPTY */
 endmodule

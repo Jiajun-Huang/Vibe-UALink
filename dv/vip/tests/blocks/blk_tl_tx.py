@@ -51,7 +51,7 @@ def new_model():
 
 async def reset(dut):
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for s in ("req_valid", "orig_valid", "rdrsp_valid", "wrrsp_valid", "flit_ready", "fc_add", "cr_ret"):
+    for s in ("req_valid", "orig_valid", "rdrsp_valid", "wrrsp_valid", "flit_ready", "fc_add", "cr_ret", "peer_shared_data"):
         getattr(dut, s).value = 0
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 3)

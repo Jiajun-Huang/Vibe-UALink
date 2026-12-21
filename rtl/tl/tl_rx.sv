@@ -23,8 +23,9 @@ module tl_rx
     parameter int REQ_Q    = 8,    // request headers  = Request CMD credits    (power of 2)
     parameter int RSP_Q    = 8,    // responses        = Response CMD credits   (power of 2)
     parameter int REQ_DATA = 16,   // OrigData beats   = Request Data credits   (power of 2)
-    parameter int RSP_DATA = 16,   // read-data beats  = Response Data credits  (power of 2)
-    parameter bit AUTH     = 1'b0  // authentication mode: AuthTags HFs
+    parameter int RSP_DATA     = 16,   // read-data beats  = Response Data credits  (power of 2)
+    parameter bit AUTH         = 1'b0, // authentication mode: AuthTags HFs
+    parameter bit CACHE_BY_SRC = 1'b0  // CS 5.5: 0 = DSTACCID (Switch Rx), 1 = SRCACCID (Acc Rx)
 ) (
     input  logic                 clk,
     input  logic                 rst_n,
@@ -54,7 +55,8 @@ module tl_rx
     // credits granted by the peer / credits freed here (to the local tl_tx)
     output tl_fc_add_t           fc_add,
     output tl_cr_ret_t           cr_ret,
-    output logic                 peer_init_done,  // Initial Credit Release Complete received
+    output logic                 peer_init_done,   // Initial Credit Release Complete received
+    output logic                 peer_shared_data, // CS 5.8: Shared Data Buffer bit from INIT_CREDIT_DONE
     // sticky protocol errors, see ERR_* below
     output logic [9:0]           err
 );
@@ -333,7 +335,7 @@ module tl_rx
               if (ur.cload) begin
                 li         = (q >= 4) ? 1 : 0;
                 ld_v[li]   = 1'b1;
-                ld_row[li] = ur.dstaccid[ROW_BITS-1:0];
+                ld_row[li] = CACHE_BY_SRC ? ur.srcaccid[ROW_BITS-1:0] : ur.dstaccid[ROW_BITS-1:0];
                 ld_way[li] = ur.cway;
                 ld_hi[li]  = ur.addr[54:18];
               end
@@ -341,7 +343,7 @@ module tl_rx
               cr   = v[63:0];
               cmd  = cmp_to_req_cmd(cr.cmd);
               kind = req_cmd_data_kind(cmd);
-              row  = cr.dstaccid[ROW_BITS-1:0];
+              row  = CACHE_BY_SRC ? cr.srcaccid[ROW_BITS-1:0] : cr.dstaccid[ROW_BITS-1:0];
               // Rx cache, seeing CLOAD loads of earlier requests in this control HF
               hi   = tag_q[row][cr.cway];
               hit  = val_q[row][cr.cway];
@@ -382,6 +384,7 @@ module tl_rx
 
           default: begin  // responses (FTYPE 2, 4..7)
             rs = norm_rsp(f_ft[q], v[63:0]);
+            if (rs.rsptype == 2'b01) d_err_cmd = 1'b1;  // Tables 2-15/2-18 reserved RspTypeInfo
             nb = !rs.rd_wr ? 3'd0 : ((rs.offset != '0 || !rs.last) ? 3'd1 : {1'b0, rs.len} + 3'd1);
             q_rsp_v[q] = 1'b1;
             q_rsp[q].r = rs;
@@ -474,8 +477,10 @@ module tl_rx
   logic [SQ_CW-1:0] rspq_cnt;
   logic             rspq_ovf;
   logic             rspq_pop;
-  rx_seg_t          seg;
-  logic [4:0]       seg_cnt;
+  localparam int SEG_DEPTH = (REQ_Q + RSP_Q > 16) ? (1 << $clog2(REQ_Q + RSP_Q)) : 16;
+  localparam int SEG_CW    = $clog2(SEG_DEPTH + 1);
+  rx_seg_t           seg;
+  logic [SEG_CW-1:0] seg_cnt;
   logic             segq_ovf;
   logic             seg_pop;
   rx_dhf_t [2:0]    dq;
@@ -503,7 +508,7 @@ module tl_rx
       .clk, .rst_n, .in_valid(q_rsp_v & {8{s_fields}}), .in_data(q_rsp), .space(), .overflow(rspq_ovf),
       .out_data(rspq_out), .count(rspq_cnt), .pop(rspq_pop)
   );
-  ualink_mfifo #(.W($bits(rx_seg_t)), .DEPTH(16), .NIN(8), .NOUT(1)) u_segq (
+  ualink_mfifo #(.W($bits(rx_seg_t)), .DEPTH(SEG_DEPTH), .NIN(8), .NOUT(1)) u_segq (
       .clk, .rst_n, .in_valid(q_seg_v & {8{s_fields}}), .in_data(q_seg), .space(), .overflow(segq_ovf),
       .out_data(seg), .count(seg_cnt), .pop(seg_pop)
   );
@@ -647,6 +652,17 @@ module tl_rx
 
   // ------------------------------------------------------------------ state update
   tl_fc_add_t fc_q;
+  logic       shared_q;
+  logic [3:0] auth_tot;
+  logic       auth_pad_nz;
+  assign auth_tot = {1'b0, d_nreq} + d_nrsp;
+  always_comb begin
+    auth_pad_nz = 1'b0;
+    for (int s = 0; s < 4; s++) begin
+      if (4'(s) >= auth_tot && up_q[64*s +: 64] != 64'd0) auth_pad_nz = 1'b1;
+    end
+  end
+  assign peer_shared_data = shared_q;
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       pend_q      <= '0;
@@ -655,6 +671,7 @@ module tl_rx
       val_q       <= '0;
       err_q       <= '0;
       init_q      <= 1'b0;
+      shared_q    <= 1'b0;
       fc_q        <= '0;
       wb_q        <= '0;
       ob_q        <= '0;
@@ -670,8 +687,12 @@ module tl_rx
       if (s_ctrl && pend_q == 8'd1 && up_msg) err_q[ERR_SWAP_MSG] <= 1'b1;
       if (s_ctrl && pend_q == 8'd0 && (!s_fields || d_hfs == '0) && !m1_q && up_q != '0 && !s_auth)
         err_q[ERR_NOP] <= 1'b1;
+      if (s_auth && auth_pad_nz) err_q[ERR_NOP] <= 1'b1;
       for (int l = 0; l < 2; l++) begin
-        if (msg_valid[l] && msg_hf[l][7:0] == MSG_INIT_CREDIT_DONE) init_q <= 1'b1;
+        if (msg_valid[l] && msg_hf[l][7:0] == MSG_INIT_CREDIT_DONE) begin
+          init_q   <= 1'b1;
+          shared_q <= msg_hf[l][8];
+        end
       end
       if (s_fields) begin
         if (d_err_ftype) err_q[ERR_FTYPE] <= 1'b1;
@@ -679,6 +700,8 @@ module tl_rx
         if (d_err_cmd) err_q[ERR_CMD] <= 1'b1;
         if (d_err_fc) err_q[ERR_FC_OR] <= 1'b1;
         if ({1'b0, d_nreq} > 4'd4 - cur_req || d_nrsp > 4'd8 - cur_rsp) err_q[ERR_RATE] <= 1'b1;
+        if (AUTH && auth_tot > 4'd4) err_q[ERR_RATE] <= 1'b1;
+        if (AUTH && pend_q == 8'd1 && auth_tot != '0) err_q[ERR_FTYPE] <= 1'b1;
         req_out_q <= cur_req + {1'b0, d_nreq};
         rsp_out_q <= cur_rsp + d_nrsp;
         for (int j = 0; j < 2; j++) begin
