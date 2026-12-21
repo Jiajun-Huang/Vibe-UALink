@@ -562,3 +562,13 @@ def test_full_stack_coverage_merge(tmp_path):
     assert c > 0 and n > c
     assert covreport.main(files + ["--min-pct", "1"]) == 0
     assert covreport.main(files + ["--min-pct", "99.9"]) == 1
+
+    # Verify VCS URG-style HTML report + optional LCOV RTL info integration
+    fake_info = tmp_path / "rtl.info"
+    fake_info.write_text("TN:\nSF:/repo/rtl/tl/tl_tx.sv\nDA:1,5\nDA:2,0\nLF:2\nLH:1\nBRF:2\nBRH:1\nend_of_record\n")
+    html_dir = tmp_path / "html"
+    assert covreport.main(files + ["--html", str(html_dir), "--rtl-info", str(fake_info)]) == 0
+    index_html = (html_dir / "index.html").read_text(encoding="utf-8")
+    assert "UALink 2.0 Verification Coverage Report" in index_html
+    assert "rtl/tl/tl_tx.sv" in index_html
+    assert "__COV_DATA__" not in index_html

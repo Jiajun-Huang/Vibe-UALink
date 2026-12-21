@@ -9,7 +9,7 @@ WAVES  ?= 0
 SURFER ?= surfer
 export WAVES
 
-.PHONY: help check-env gen gen-check lint formal test synth waves regress clean
+.PHONY: help check-env gen gen-check lint formal test cov synth waves regress clean
 
 help:
 	@echo "make check-env   print tool versions"
@@ -17,6 +17,7 @@ help:
 	@echo "make gen-check   check that generated files are up to date"
 	@echo "make lint        slang (full elaboration) + Verible + Verilator lint"
 	@echo "make test        run model unit tests + VIP tests (pyuvm on cocotb) (SIM=$(SIM)); K=<pytest -k>, WAVES=1 for FST"
+	@echo "make cov         run full-stack coverage regression -> build/cov/html/index.html (CODE_COV=1 for RTL code cov)"
 	@echo "make waves T=x   open build/x/dump.fst in Surfer (after make test WAVES=1)"
 	@echo "make formal      SymbiYosys proofs (flows/oss/formal/*.sby)"
 	@echo "make synth SYNTH_TOP=x   Yosys + yosys-slang generic synthesis of one block"
@@ -71,6 +72,9 @@ formal:
 
 test:
 	$(PY) -m pytest -q dv $(if $(K),-k '$(K)')
+
+cov:
+	bash dv/vip/cov_regress.sh 1 $(if $(filter 1,$(CODE_COV)),--rtl,)
 
 waves:
 	@test -n "$(T)" || { echo "usage: make waves T=<test build dir, e.g. station2>"; ls build/*/dump.fst 2>/dev/null; exit 1; }

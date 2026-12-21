@@ -1,13 +1,15 @@
 """Building and running a VIP test bench from pytest (cocotb runner), shared by every test entry.
 
-  SIM       simulator (default verilator)
-  WAVES=1   FST waveform into build/<name>/dump.fst (Verilator --trace-fst, structs kept); open it with
-            `make waves T=<name>` (Surfer)
-  SEED      passed through to the test
+  SIM        simulator (default verilator)
+  WAVES=1    FST waveform into build/<name>/dump.fst (Verilator --trace-fst, structs kept); open it with
+             `make waves T=<name>` (Surfer)
+  CODE_COV=1 Verilator RTL code coverage (--coverage: line + toggle + branch) into $COV_DIR/rtl_dat/<name>.dat
+  SEED       passed through to the test
 """
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 from pathlib import Path
 
@@ -16,9 +18,18 @@ SIM = os.environ.get("SIM", "verilator")
 WAVES = os.environ.get("WAVES", "0") not in ("", "0")
 
 
+def code_cov_enabled() -> bool:
+    return os.environ.get("CODE_COV", "0") not in ("", "0") and SIM == "verilator"
+
+
 def wave_args():
     """Extra Verilator build arguments for FST waveforms (empty unless WAVES=1)."""
     return ["--trace-fst", "--trace-structs"] if WAVES and SIM == "verilator" else []
+
+
+def cov_build_args():
+    """Extra Verilator build arguments for RTL code coverage (empty unless CODE_COV=1)."""
+    return ["--coverage"] if code_cov_enabled() else []
 
 
 def pythonpath(*extra):
@@ -31,16 +42,27 @@ def run(top, sources, module, name, params=None, env=None, testcase=None, test_d
     (found in test_dir; params also go to the test as environment variables)."""
     from cocotb_tools.runner import get_runner
     runner = get_runner(SIM)
-    build_dir = ROOT / "build" / name
+    ccov = code_cov_enabled()
+    build_dir = ROOT / "build" / (f"{name}_cov" if ccov else name)
     params = dict(params or {})
     runner.build(sources=[str(s) for s in sources], hdl_toplevel=top, build_dir=build_dir, parameters=params,
-                 build_args=(["--assert"] if assertions else []) + ["-Wno-PINCONNECTEMPTY"] + wave_args(),
+                 build_args=(["--assert"] if assertions else []) + ["-Wno-PINCONNECTEMPTY"] + wave_args()
+                 + cov_build_args(),
                  always=always)
     path = pythonpath(*([test_dir] if test_dir else []))
     for d in reversed(path.split(os.pathsep)):     # the runner passes the parent's sys.path to the simulator
         if d not in sys.path:
             sys.path.insert(0, d)
+    cov_dat = build_dir / "coverage.dat"
+    if ccov and cov_dat.exists():
+        cov_dat.unlink()
     runner.test(hdl_toplevel=top, test_module=module, test_dir=build_dir, build_dir=build_dir, testcase=testcase,
                 extra_env={"PYTHONPATH": path,
                            "SEED": os.environ.get("SEED", "1"),
                            **{k: str(v) for k, v in params.items()}, **{k: str(v) for k, v in (env or {}).items()}})
+    if ccov and cov_dat.exists():
+        cov_dir = os.environ.get("COV_DIR")
+        if cov_dir:
+            dat_dir = Path(cov_dir) / "rtl_dat"
+            dat_dir.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(cov_dat, dat_dir / f"{name}.dat")

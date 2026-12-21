@@ -32,7 +32,8 @@ ualink_vip/
                   ordering across a DUT), UpliEnv
   seq_lib/        UpliRandRwSeq (command mix with atomics, doubleword-granular ranges, ByteEnable patterns,
                   poison), UpliAtomicCheckSeq, UpliWriteReadSeq
-  covreport.py    merges full-stack YAML coverage files by layer & group, reports holes, --min-pct gate
+  covreport.py    merges full-stack YAML coverage files by layer & group, reports holes, --html & --min-pct
+  covhtml.py      VCS URG-style interactive HTML dashboard (Functional + optional Verilator/LCOV RTL coverage)
   dl/             DlTxChecker + DlCoverage (CRC, op x payload, explicit spacing, seq/wrap, replay, msgs)
   pl/             link / channel models below the DL: StationPl, RsPl (+ RsTxChecker/RsCoverage),
                   PmaPl (+ PcsTxChecker/PcsCoverage with RS(544,514) FEC, AM/RAM, 256b/257b, TDM)
@@ -49,7 +50,7 @@ ualink_vip/
 selftest/         VIP <-> VIP on a DUT-less harness, with the dv/sva checkers bound in
 tests/            the IP's tests: station_tests.py / accel_tests.py / switch_tests.py / b2b_tests.py /
                   efficiency_tests.py / blocks/, pytest entries test_*.py, source lists srcs.py, harnesses tb/
-cov_regress.sh    full-stack coverage regression across UPLI/TL/SEC/DL/RS/PCS/INC/BC/APB -> build/cov/report.md
+cov_regress.sh    full-stack coverage regression -> build/cov/html/index.html & report.md (--rtl for RTL code cov)
 ```
 
 ## Using it on a DUT

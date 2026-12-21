@@ -1,19 +1,27 @@
 #!/usr/bin/env bash
-# Full-stack VIP functional coverage regression across UPLI, TL, SEC, DL, RS, PCS, INC, BC, and APB/CSR.
-#   bash dv/vip/cov_regress.sh [seeds]   (default 1; pass --full for multi-port & SEC/switch sweeps)
-# Produces build/cov/merged.yml and build/cov/report.md.
+# Full-stack VIP functional (+ optional RTL code) coverage regression with VCS URG-style HTML report.
+#   bash dv/vip/cov_regress.sh [seeds] [--full] [--rtl]
+#   CODE_COV=1 bash dv/vip/cov_regress.sh   (same as --rtl: also builds Verilator --coverage + genhtml)
+# Produces:
+#   build/cov/html/index.html   interactive VCS URG-style HTML dashboard (+ build/cov/html/rtl/ if --rtl)
+#   build/cov/report.md         Markdown summary
+#   build/cov/merged.yml        merged YAML database
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source env.sh >/dev/null
 FULL=0
 SEEDS=1
+RTL_COV=${CODE_COV:-0}
 for arg in "$@"; do
   if [[ "$arg" == "--full" ]]; then
     FULL=1
+  elif [[ "$arg" == "--rtl" ]]; then
+    RTL_COV=1
   else
     SEEDS="$arg"
   fi
 done
+export CODE_COV="$RTL_COV"
 export COV_DIR="$PWD/build/cov"
 rm -rf "$COV_DIR"
 mkdir -p "$COV_DIR"
@@ -49,6 +57,20 @@ if [[ "$FULL" == "1" ]]; then
   python3 -m pytest -q -p no:cacheprovider "dv/vip/tests/test_switch.py::test_switch[2]"
 fi
 
+RTL_ARGS=()
+if [[ "$RTL_COV" != "0" ]] && compgen -G "$COV_DIR/rtl_dat/*.dat" >/dev/null; then
+  echo "== Merging Verilator RTL code coverage (verilator_coverage + lcov + genhtml)"
+  verilator_coverage --write-info "$COV_DIR/rtl_raw.info" "$COV_DIR"/rtl_dat/*.dat
+  lcov --quiet --extract "$COV_DIR/rtl_raw.info" "*/rtl/*" --output-file "$COV_DIR/rtl.info" \
+    --ignore-errors unused,empty
+  mkdir -p "$COV_DIR/html/rtl"
+  genhtml --quiet "$COV_DIR/rtl.info" --output-directory "$COV_DIR/html/rtl" \
+    --title "UALink 2.0 RTL Code Coverage" --prefix "$PWD" --legend \
+    --ignore-errors source,corrupt || true
+  RTL_ARGS=(--rtl-info "$COV_DIR/rtl.info" --rtl-html-rel "rtl/index.html")
+fi
+
 PYTHONPATH="dv/model:dv/vip" python3 -m ualink_vip.covreport "$COV_DIR"/*.yml \
-  --merged "$COV_DIR/merged.yml" --md "$COV_DIR/report.md"
-echo "report: $COV_DIR/report.md"
+  --merged "$COV_DIR/merged.yml" --md "$COV_DIR/report.md" --html "$COV_DIR/html" "${RTL_ARGS[@]}"
+echo "markdown: $COV_DIR/report.md"
+echo "html:     $COV_DIR/html/index.html"

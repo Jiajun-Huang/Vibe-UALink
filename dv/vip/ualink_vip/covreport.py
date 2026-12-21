@@ -18,6 +18,7 @@ import yaml
 
 from .apb.coverage import GROUP_SPEC as APB_SPEC
 from .coll.coverage import GROUP_SPEC as COLL_SPEC
+from .covhtml import build_payload, parse_lcov_info, write_html_report
 from .dl.coverage import GROUP_SPEC as DL_SPEC
 from .pl.coverage import PCS_GROUP_SPEC as PCS_SPEC
 from .pl.coverage import RS_GROUP_SPEC as RS_SPEC
@@ -144,10 +145,16 @@ def report(runs, items):
 
 
 def main(argv=None):
+    from pathlib import Path
+
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("files", nargs="+")
     ap.add_argument("--merged", help="write the merged database (YAML)")
     ap.add_argument("--md", help="write the report (Markdown); default: stdout")
+    ap.add_argument("--html", help="write VCS URG-style interactive HTML report directory (<dir>/index.html)")
+    ap.add_argument("--rtl-info", help="optional LCOV .info file (verilator_coverage --write-info) for RTL tab")
+    ap.add_argument("--rtl-html-rel", default="rtl/index.html",
+                    help="relative path from --html dir to genhtml RTL source browser (default: rtl/index.html)")
     ap.add_argument("--by-instance", action="store_true", help="do not fold per-instance prefixes")
     ap.add_argument("--min-pct", type=float, default=0.0, help="exit non-zero if total coverage is below this %")
     a = ap.parse_args(argv)
@@ -156,12 +163,20 @@ def main(argv=None):
         with open(a.merged, "w") as f:
             yaml.safe_dump({"runs": runs, "items": {k: {"at_least": v["at_least"], "bins": dict(v["bins"])}
                                                    for k, v in items.items()}}, f, sort_keys=True)
+    if a.html:
+        repo_root = Path(__file__).resolve().parents[3]
+        rtl_info = parse_lcov_info(a.rtl_info, repo_root=repo_root) if a.rtl_info else None
+        rtl_rel = a.rtl_html_rel if (rtl_info and (Path(a.html) / a.rtl_html_rel).is_file()) else None
+        payload = build_payload(runs, items, GROUP_SPEC, LAYER_ORDER, layer_of,
+                                rtl_info=rtl_info, rtl_html_rel=rtl_rel)
+        idx = write_html_report(a.html, payload)
+        print(f"html report: {idx}")
     text = report(runs, items)
     if a.md:
         with open(a.md, "w") as f:
             f.write(text)
         print(text.split("\n## Points")[0])
-    else:
+    elif not a.html:
         sys.stdout.write(text)
     if a.min_pct > 0.0:
         c, n = totals(items)
