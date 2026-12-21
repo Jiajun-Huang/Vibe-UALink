@@ -29,8 +29,8 @@ from ualink.inc.reduce import (STATUS_OKAY, beats_for, decode_ropdt, legal, read
 from ..upli import rules
 from ..upli.mem import init_line
 from ..upli.items import UpliReqItem
-from .world import (APTR, BAD, BAD_DE, BAD_STATUS, BC_BAD_DE, BC_BAD_ST, BC_BAD_WR, DE, IN, OUT, RO, SIZES, ST, STS,
-                    WB, atomic_add, base_of, bc_region, inc_region, init_block)
+from .world import (APTR, BAD, BAD_DE, BAD_STATUS, BAD_WR, BC_BAD_DE, BC_BAD_ST, BC_BAD_WR, DE, IN, OUT, RO, SIZES,
+                    ST, STS, WB, atomic_add, base_of, bc_region, inc_region, init_block)
 
 ALL_BE = (1 << 64) - 1
 LEGAL_ROPS = [c for c in range(128) if decode_ropdt(c) is not None]
@@ -111,7 +111,9 @@ class IncSeq(_CollSeq):
                            src_field=(rm << 7) | code)
         else:
             nb = 1 if kind == "anr" else rng.randint(1, 4)
-            addr = inc_region(me) + 256 * rng.randint(0, 7) + 64 * rng.randint(0, 4 - nb)
+            bad_wr = rng.random() < 0.25
+            base = (BAD_WR + (me << 12)) if bad_wr else inc_region(me)
+            addr = base + 256 * rng.randint(0, 7) + 64 * rng.randint(0, 4 - nb)
             cmd = {"wm": ReqCmd.WRITE_MULTICAST, "wfm": ReqCmd.WRITE_FULL_MULTICAST,
                    "anr": ReqCmd.ATOMIC_NR_MULTICAST}[kind]
             attr = (rng.getrandbits(2) << 2) if kind == "anr" else 0
@@ -154,7 +156,13 @@ class IncSeq(_CollSeq):
                    f"members {members}")
             it.coll = ("rr", (data, st, read_reduce_errors(op, it.addr, it.ln, errs), why), gid)
         else:
+            bad_wr = it.addr & ~0xFFFFF == BAD_WR & ~0xFFFFF
+            st = STATUS_OKAY
             for m in members:
+                if bad_wr and m in BAD_STATUS:
+                    st = reduce_status(st, BAD_STATUS[m])
+                    continue
+                st = reduce_status(st, STATUS_OKAY)
                 ref = w.ref_mem(m, p)
                 for i, (d, b) in enumerate(beats):
                     a = it.addr + 64 * i
@@ -163,7 +171,7 @@ class IncSeq(_CollSeq):
                     else:
                         ref.write(a, d, b)
                     w.mc_lines[(m, p)].add(a)
-            it.coll = ("mw", 0, gid)
+            it.coll = ("mw", st, gid)
         return it
 
 

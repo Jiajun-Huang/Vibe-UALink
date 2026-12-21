@@ -58,7 +58,7 @@ def merge(files, by_instance: bool = False):
     for f in files:
         with open(f) as fh:
             d = yaml.safe_load(fh)
-        if not d or "items" not in d:
+        if not d or "items" not in d or ("runs" in d and "meta" not in d):
             continue
         tag = d.get("meta", {}).get("tag", f)
         if tag not in seen_runs:

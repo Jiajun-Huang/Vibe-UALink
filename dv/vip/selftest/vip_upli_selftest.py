@@ -23,10 +23,11 @@ import cocotb
 import pyuvm
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles
-from pyuvm import ConfigDB, uvm_factory, uvm_test
+from pyuvm import ConfigDB, uvm_factory, uvm_sequence, uvm_test
 
 from ualink._gen import ReqCmd, UpliWrrsp
 from ualink_vip import UpliCfg
+from ualink_vip.upli.items import UpliReqItem
 from ualink_vip.cfg import COMPLETER, ORIGINATOR
 from ualink_vip.env import UpliEnv
 from ualink_vip.seq_lib import FULL_MIX, UpliAtomicCheckSeq, UpliRandRwSeq, UpliWriteReadSeq
@@ -146,6 +147,101 @@ class UpliIsolateTest(_B2bTest):
         drv = self.env.originator().driver
         assert drv.iso is not None and drv.cmpto > 0, "the Originator did not go into Isolation Mode"
         self.logger.info(f"Isolation Mode at c{drv.iso[1]}: {drv.cmpto} dummy CMPTO, {drv.issued} requests sent")
+
+
+class _UpliCovSeq(uvm_sequence):
+    """Directed sequence closing UPLI_WRITE_MSG, VDC_READ/WRITE/ATOMIC, all atomic op x size bins, and auth_tag!=0."""
+
+    async def body(self):
+        base = 0x4000_0000
+
+        async def go(it):
+            await self.start_item(it)
+            await self.finish_item(it)
+
+        # Authenticated reads & writes (non-zero auth_tag on Req, RdRsp, and WrRsp)
+        for p in range(NP):
+            a = base + 256 * p
+            await go(UpliReqItem("wr_auth", cmd=ReqCmd.WRITE_FULL, addr=a, nb=1, vc=p & 3, dst_id=COMP_ID,
+                                 data=[0xA5A5_5A5A_1234_5678 + p], byte_en=[rules.ALL_BE], auth_tag=0x1111_0000 + p + 1))
+            await go(UpliReqItem("rd_auth", cmd=ReqCmd.READ, addr=a, nb=1, vc=p & 3, dst_id=COMP_ID,
+                                 auth_tag=0x2222_0000 + p + 1))
+
+        # UPLI_WRITE_MSG (1 beat and 2 beats)
+        for nb in (1, 2):
+            it = UpliReqItem("wmsg", cmd=ReqCmd.UPLI_WRITE_MSG, addr=0, nb=nb, vc=0, dst_id=COMP_ID,
+                             data=[0xDEAD_BEEF + i for i in range(nb)], byte_en=[rules.ALL_BE] * nb,
+                             auth_tag=0x3333_0000 + nb)
+            it.num_beats = nb - 1
+            await go(it)
+
+        # Vendor-defined commands: VDC_READ (8..15), VDC_WRITE (44..47), VDC_ATOMIC (60..63)
+        await go(UpliReqItem("vdc_rd", cmd=8, addr=0, nb=1, vc=1, dst_id=COMP_ID, auth_tag=0x4444_0001))
+        await go(UpliReqItem("vdc_wr", cmd=44, addr=0, nb=1, vc=2, dst_id=COMP_ID,
+                             data=[0xCAFE_BABE], byte_en=[rules.ALL_BE], auth_tag=0x4444_0002))
+        await go(UpliReqItem("vdc_at", cmd=60, addr=0, nb=1, vc=3, dst_id=COMP_ID,
+                             data=[0xFACE_FEED], byte_en=[rules.ALL_BE], auth_tag=0x4444_0003))
+
+        # Every (add, swap, cas) x (1, 2, 4, 8) B atomic (unsupported 1/2 B returns TARGET_ABORT legally)
+        idx = 0
+        for op_type in (0, 1, 2):
+            for sz in (1, 2, 4, 8):
+                attr = rules.atomic_attr(op_type, sz)
+                ln = 15 if op_type == 2 else (1 if sz == 8 else 0)
+                be = rules.ALL_BE if op_type == 2 else ((1 << max(sz, 4)) - 1)
+                a = base + 0x10000 + 256 * idx
+                idx += 1
+                await go(UpliReqItem(f"at_{op_type}_{sz}", cmd=ReqCmd.ATOMIC_R, addr=a, vc=idx & 3, dst_id=COMP_ID,
+                                     ln=ln, attr=attr, data=[0x0102_0304_0506_0708 + idx], byte_en=[be],
+                                     auth_tag=0x5555_0000 + idx))
+
+
+@pyuvm.test()
+class UpliCovClosureTest(_B2bTest):
+    """Directed UPLI coverage closure: auth_tag!=0, UPLI_WRITE_MSG, VDC_*, all atomic op x size combinations."""
+    ORIG_KW = dict(auth=True)
+    COMP_KW = dict(auth=True, rsp_errors_ok=True)
+
+    async def stimulus(self, seqr):
+        await _UpliCovSeq("upli_cov").start(seqr)
+
+
+class _ParityCovOrig(UpliOriginatorDriver):
+    """Injects exactly one control parity error (req) and one data parity error (orig)."""
+
+    def build_phase(self):
+        super().build_phase()
+        self._did_ctl = False
+        self._did_data = False
+
+    def mutate_par(self, ch, v):
+        if ch == "req" and v and not self._did_ctl:
+            self._did_ctl = True
+            return v ^ 0b010
+        if ch == "orig" and v and not self._did_data:
+            self._did_data = True
+            return v ^ (1 << 5)
+        return v
+
+
+@pyuvm.test()
+class UpliParityCovTest(_B2bTest):
+    """Controlled control + data parity error injection exporting upli.parity.result = {clean, ctl_err, data_err}."""
+    COVERAGE = True
+
+    def build_phase(self):
+        uvm_factory().set_type_override_by_type(UpliOriginatorDriver, _ParityCovOrig)
+        super().build_phase()
+
+    async def stimulus(self, seqr):
+        await UpliRandRwSeq("rw_par", n=24, dst_ids=(COMP_ID,), seed=SEED).start(seqr)
+
+    def extract_phase(self):
+        errs = [e for m in self.monitors() for e in m.chk.errors]
+        assert any("[UPLI-PAR-1]" in e for e in errs), f"UPLI-PAR-1 not observed: {errs[:3]}"
+        assert any("[UPLI-PAR-2]" in e for e in errs), f"UPLI-PAR-2 not observed: {errs[:3]}"
+        for m in self.monitors():
+            m.chk.errors[:] = [e for e in m.chk.errors if "[UPLI-PAR-1]" not in e and "[UPLI-PAR-2]" not in e]
 
 
 # ---------------------------------------------------------------------- negative tests

@@ -144,7 +144,9 @@ class UpliCoverage(uvm_component):
             pt("rsp.order", "order", ["in_order", "out_of_order"]),
             pt("rsp.kind", "kind", ["read", "write"]),
             CoverCross(f"{r}.rsp.kind_x_order", items=[f"{r}.rsp.kind", f"{r}.rsp.order"]),
-            CoverCross(f"{r}.rsp.rd_mode_x_beats", items=[f"{r}.rsp.rd_mode", f"{r}.rsp.rd_beats"]),
+            # Single-beat mode (NumBeats=0 with Offset!=0 or Last=0) requires >= 2 beats (CS 2.7.5.3)
+            CoverCross(f"{r}.rsp.rd_mode_x_beats", items=[f"{r}.rsp.rd_mode", f"{r}.rsp.rd_beats"],
+                       ign_bins=[("single", "1")]),
         )(_sink)
         self._credit = coverage_section(*[
             pt(f"credit.{ch}_{what}", f"{ch}_{what}", bins)

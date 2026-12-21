@@ -10,7 +10,8 @@ PCS_GROUP_SPEC = {
     "pcs": "PL 3.3, 3.4 (256b/257b, RS(544,514), TDM)",
 }
 
-RS_FLIT_BINS = ("data", "ctrl_idle", "ctrl_lf", "ctrl_rf", "ctrl_pwrdn", "am_ctrl")
+# DL/PL 3.2.6: RS TX transmits data, idle, rf (in response to RX LF), pwrdn, and AM/RAM; LF is RX-only from PHY
+RS_FLIT_BINS = ("data", "ctrl_idle", "ctrl_rf", "ctrl_pwrdn", "am_ctrl")
 RS_PLID_BINS = ("no_plid", "with_plid")
 RS_MARK_BINS = ("AM", "RAM")
 

@@ -254,7 +254,8 @@ class UpliCompleterDriver(_UpliDriverBase):
         """Memory behaviour. Returns a list of RdRsp beats, one WrRsp, or None (no response). An error status (cfg.rsp_err, an
         unsupported atomic) means the request had no effect; error reads carry all-ones data."""
         rng, cfg = self.rng, self.cfg
-        common = dict(port_id=0, auth_tag=0, src_phys_acc_id=hdr.dst_phys_acc_id,
+        atag = (rng.getrandbits(64) or 1) if cfg.auth else 0
+        common = dict(port_id=0, auth_tag=atag, src_phys_acc_id=hdr.dst_phys_acc_id,
                       dst_phys_acc_id=hdr.src_phys_acc_id, tag=hdr.tag, rsp_type=0, vc=hdr.vc, pool=0)
         kind, ch = rules.data_kind(hdr.cmd), rules.rsp_channel(hdr.cmd)
         to_rd = ch == "read" or (ch == "either" and kind == "none")

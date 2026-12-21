@@ -10,7 +10,8 @@ GROUP_SPEC = {
 
 OP_BINS = ("read", "write")
 RESP_BINS = ("okay", "slverr")
-WAIT_BINS = ("0", "1+")
+# ualink_csr is a 0-wait-state APB3 slave (assign pready = 1'b1)
+WAIT_BINS = ("0",)
 CADENCE_BINS = ("idle_gap", "back_to_back")
 CSR_GRP_BINS = ("global_id_cfg", "ctrl_irq", "link_status", "dl_events", "fec_counters", "ras", "sec", "unmapped")
 
@@ -54,6 +55,7 @@ class ApbCsrCoverage(LayerCoverage):
         self.hit("apb", "op", op)
         self.hit("apb", "resp", resp)
         self.hit_cross("apb", "op_x_resp", op, resp)
-        self.hit("apb", "wait_states", "0" if wait_cycles == 0 else "1+")
+        if wait_cycles == 0:
+            self.hit("apb", "wait_states", "0")
         self.hit("apb", "cadence", "back_to_back" if back_to_back else "idle_gap")
         self.hit("csr", "group", "unmapped" if pslverr else _csr_group(paddr))

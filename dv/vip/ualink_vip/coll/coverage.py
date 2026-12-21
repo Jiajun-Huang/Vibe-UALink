@@ -29,7 +29,7 @@ BC_CTYPE_BINS = (
 )
 BC_STATUS_BINS = ("alloc_ok", "alloc_err", "invoke_ok", "invoke_err", "invoke_terminated")
 
-_RMODE_NAME = {0: "rne", 1: "rna", 2: "rtz", 3: "rtp", 4: "rtn", 5: "sr"}
+_RMODE_NAME = {0: "rne", 1: "rna", 2: "rtz", 3: "rtp", 4: "rtn", 7: "sr"}
 _KIND_NAME = {0: "BROADCAST", 1: "REDUCE", 2: "ALL_REDUCE"}
 
 

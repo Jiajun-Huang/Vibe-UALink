@@ -15,6 +15,7 @@ from ualink._gen import (
 )
 from ualink.sec.engine import SEC_TAG_BASE, tag_type
 from ualink.sec.fields import KEYROLL_RDRSP, KEYROLL_REQ, KEYROLL_WRRSP
+from ualink.tl.items import TlReq, TlRsp
 from ualink.tl.resources import CREDIT_CLASSES, POOL
 
 from ..covbase import LayerCoverage
@@ -34,9 +35,10 @@ CACHE_BINS = ("hit_cmp", "miss_unc_cload", "unc_noload")
 WAY_BINS = ("0", "1", "2", "3")
 FC_CLS_BINS = tuple(CREDIT_CLASSES)
 FC_VC_BINS = ("pool", "vc0", "vc1", "vc2", "vc3")
-SHAPE_BINS = ("ctrl_nop", "ctrl_data", "data_ctrl_swap", "data_data", "msg_ctrl", "msg_nop", "ctrl_auth")
+SHAPE_BINS = ("ctrl_nop", "ctrl_data", "data_ctrl_swap", "data_data", "msg_msg", "msg_nop", "ctrl_auth")
 ITEM_CNT_BINS = ("0", "1", "2", "3", "4", "5+")
-DATA_HF_BINS = ("0", "1", "2", "3-4", "5-8")
+# Each 64 B UPLI data beat is 2 data HFs (+1 optional BE HF), so 1 data HF is impossible
+DATA_HF_BINS = ("0", "2", "3-4", "5+")
 
 SEC_MODE_BINS = ("plain", "auth_active")
 SEC_SLOTS_BINS = ("1", "2", "3", "4")
@@ -102,7 +104,7 @@ class TlCoverage(LayerCoverage):
         elif prev_pending == 1:
             self.hit("tl", "flit_shape", "data_ctrl_swap")
         elif m0:
-            self.hit("tl", "flit_shape", "msg_nop" if (hi == 0 and not m1) else "msg_ctrl")
+            self.hit("tl", "flit_shape", "msg_nop" if (hi == 0 and not m1) else "msg_msg")
         elif new_ctrl is not None and auth and new_ctrl.items():
             self.hit("tl", "flit_shape", "ctrl_auth")
         elif hi == 0 and not m1:
@@ -133,23 +135,26 @@ class TlCoverage(LayerCoverage):
             elif isinstance(f, TlCmpReq):
                 self.hit("tl", "cache", "hit_cmp")
                 self.hit("tl", "cway", str(f.cway))
-            data_hfs += len(s.data)
+            if isinstance(f, (TlUncReq, TlCmpReq)):
+                data_hfs += TlReq.data_hf_count(f)
+            elif isinstance(f, (TlUncRsp, TlCmpRspMb, TlCmpRspSb, TlCmpRspMbBlk, TlCmpRspSbBlk)):
+                data_hfs += TlRsp.data_hf_count(f)
         if data_hfs == 0:
             self.hit("tl", "data_hfs", "0")
-        elif data_hfs <= 2:
-            self.hit("tl", "data_hfs", str(data_hfs))
+        elif data_hfs == 2:
+            self.hit("tl", "data_hfs", "2")
         elif data_hfs <= 4:
             self.hit("tl", "data_hfs", "3-4")
         else:
-            self.hit("tl", "data_hfs", "5-8")
+            self.hit("tl", "data_hfs", "5+")
 
-    def sample_msg(self, mtype: int):
+    def sample_msg(self, mtype: int, payload: int = 0):
         if mtype == int(TlMsg.NOP):
             self.hit("tl", "msg", "NOP")
         elif mtype == int(TlMsg.INIT_CREDIT_DONE):
             self.hit("tl", "msg", "INIT_CREDIT_DONE")
-            if self._seen_req_data_fc:
-                self.hit("tl", "init_mode", "dedicated_data" if self._seen_rsp_data_fc else "shared_data")
+            shared = bool(payload & 1) or (self._seen_req_data_fc and not self._seen_rsp_data_fc)
+            self.hit("tl", "init_mode", "shared_data" if shared else "dedicated_data")
         elif mtype == int(TlMsg.DATA_POISONED):
             self.hit("tl", "msg", "DATA_POISONED")
 

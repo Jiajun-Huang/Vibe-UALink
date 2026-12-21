@@ -41,7 +41,11 @@ echo "== Two-station UALinkSec + Resiliency + Accel (PMA/PCS/RS/DL/TL/SEC/APB)"
 python3 -m pytest -q -p no:cacheprovider \
   dv/vip/tests/test_station.py::test_station_sec \
   "dv/vip/tests/test_station.py::test_station_resil[1]" \
-  "dv/vip/tests/test_station.py::test_accel[1]"
+  "dv/vip/tests/test_station.py::test_accel[1]" \
+  dv/vip/tests/test_station.py::test_accel_sec
+
+echo "== Directed TL/SEC/DL coverage closure"
+python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_cov_closure.py
 
 echo "== Switch INC + Block Collectives"
 python3 -m pytest -q -p no:cacheprovider \

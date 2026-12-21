@@ -27,6 +27,7 @@ SWITCH_CMDS = tuple(int(c) for c in INC_CMDS + BLOCK_ACCESS + BC_CMDS)
 BASE = 0x1_2345_6700_0000
 RO = BASE + (0xC0 << 20)
 BAD = BASE + (0xEE << 20)
+BAD_WR = BASE + (0xEF << 20)                   # multicast writes: members in BAD_STATUS return error -> INC_MIXED
 BAD_STATUS = {1: 3, 3: 2}                      # member ID -> status it answers in the BAD region
 BAD_DE = 0                                     # member ID that marks beat 0 with a data error there
 SIZES = {0: 4, 1: 8, 2: 2, 3: 1}               # ReqAttr[3:2] -> AtomicNR operand bytes

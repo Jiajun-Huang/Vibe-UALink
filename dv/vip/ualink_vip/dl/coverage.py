@@ -93,7 +93,7 @@ class DlCoverage(LayerCoverage):
     def sample_msg(self, mt: str | None, dw: int):
         if mt is None:
             return
-        self.hit("dl", "msg_type", mt)
+        self.hit("dl", "msg_type", "UART" if mt.startswith("UART") else mt)
         if mt in ("CHANNEL", "LINK_WIDTH"):
             cmd = _MCMD_NAME.get(msg_field(dw, "command"))
             if cmd is not None:

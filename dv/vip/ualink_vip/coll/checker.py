@@ -82,7 +82,7 @@ class CollChecker(uvm_component):
             self.fail("COLL-RSP-1", f"{where}: not a COLLECTIVE response to the Requester: {beats}")
             return
         if kind in ("mw", "ta_wr"):
-            st = STATUS_OKAY if kind == "mw" else STATUS_TARGET_ABORT
+            st = want if kind == "mw" else STATUS_TARGET_ABORT
             self.cov.sample_inc_rsp(m.cmd, kind, m.src_field, r.wr.status, False)
             if r.wr.status != st:
                 self.fail("COLL-RSP-1", f"{where}: status {r.wr.status}, expected {st}")

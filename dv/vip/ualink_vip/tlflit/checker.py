@@ -88,7 +88,7 @@ class TlFlitChecker:
             if int(msg.mtype) not in VALID_TL_MSGS:
                 self.chk.fail("TL-INIT-1", f"{self.name}: undefined TL message type {msg.mtype:#04x} at HF {idx}")
             else:
-                self.cov.sample_msg(int(msg.mtype))
+                self.cov.sample_msg(int(msg.mtype), int(msg.payload))
             if int(msg.mtype) == int(TlMsg.INIT_CREDIT_DONE):
                 self.init_seen = True
 

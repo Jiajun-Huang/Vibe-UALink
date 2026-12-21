@@ -12,8 +12,8 @@ from ualink._gen import ReqCmd, UpliRdrsp, UpliWrrsp
 from ualink.inc.reduce import beats_for
 
 from ..upli.drivers import UpliCompleterDriver
-from .world import (BAD, BAD_DE, BAD_STATUS, BC_BAD_DE, BC_BAD_ST, BC_BAD_WR, BLOCK_RSP, COLLECTIVE, DE, INC_CMDS,
-                    SIZES, ST, WB, atomic_add, bc_region)
+from .world import (BAD, BAD_DE, BAD_STATUS, BAD_WR, BC_BAD_DE, BC_BAD_ST, BC_BAD_WR, BLOCK_RSP, COLLECTIVE, DE,
+                    INC_CMDS, SIZES, ST, WB, atomic_add, bc_region)
 
 
 class CollCompleterDriver(UpliCompleterDriver):
@@ -42,6 +42,9 @@ class CollCompleterDriver(UpliCompleterDriver):
             nb, line = beats_for(h.addr, h.len), h.addr & ~63
             return [UpliRdrsp(num_beats=nb - 1, data=mem.read(line + 64 * i), offset=i, last=int(i == nb - 1),
                               status=st, data_error=int(bad and me == BAD_DE and i == 0), **c) for i in range(nb)]
+        bad_wr = h.addr & ~0xFFFFF == BAD_WR & ~0xFFFFF
+        if bad_wr and me in BAD_STATUS:
+            return UpliWrrsp(status=BAD_STATUS[me], **c)
         for i, b in enumerate(beats):
             if h.cmd == ReqCmd.ATOMIC_NR_MULTICAST:
                 atomic_add(mem, h.addr + 64 * i, b.data, b.byte_en, SIZES[(h.attr >> 2) & 3])

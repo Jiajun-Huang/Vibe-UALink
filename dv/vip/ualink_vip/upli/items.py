@@ -25,12 +25,13 @@ class UpliReqItem(uvm_sequence_item):
     Observed fields: hdr (UpliReq) and beats (UpliOrigdata) as seen on the wire, cycle of the Req beat."""
 
     def __init__(self, name="upli_req", cmd=ReqCmd.READ, addr=0, nb=1, vc=0, dst_id=0, port=None,
-                 data=None, byte_en=None, ln=None, attr=None, poison=None, meta=0):
+                 data=None, byte_en=None, ln=None, attr=None, poison=None, meta=0, auth_tag=0):
         super().__init__(name)
         self.cmd, self.addr, self.vc, self.dst_id, self.port = int(cmd), addr, vc, dst_id, port
         self.ln = 16 * nb - 1 if ln is None else ln
         self.attr = (0xFF if not has_data(cmd) else 0) if attr is None else attr
         self.meta = meta
+        self.auth_tag = auth_tag
         self.data = list(data or [])
         self.byte_en = list(byte_en or [])
         self.poison = list(poison or [])
@@ -70,7 +71,7 @@ class UpliReqItem(uvm_sequence_item):
     @classmethod
     def from_wire(cls, hdr: UpliReq, cycle):
         it = cls("upli_req_mon", cmd=hdr.cmd, addr=hdr.addr, vc=hdr.vc, dst_id=hdr.dst_phys_acc_id,
-                 port=hdr.port_id, ln=hdr.len, attr=hdr.attr, meta=hdr.meta_data)
+                 port=hdr.port_id, ln=hdr.len, attr=hdr.attr, meta=hdr.meta_data, auth_tag=hdr.auth_tag)
         it.num_beats = hdr.num_beats
         it.src_id, it.tag, it.hdr, it.cycle = hdr.src_phys_acc_id, hdr.tag, hdr, cycle
         it.asi = hdr.asi
@@ -80,7 +81,7 @@ class UpliReqItem(uvm_sequence_item):
         """-> (UpliReq, [UpliOrigdata]) with PortID / Pool left for the driver to set per beat."""
         n = self.data_beats
         src = self.src_id if self.src_field is None else self.src_field
-        hdr = UpliReq(port_id=0, asi=self.asi, auth_tag=0, src_phys_acc_id=src, dst_phys_acc_id=self.dst_id,
+        hdr = UpliReq(port_id=0, asi=self.asi, auth_tag=self.auth_tag, src_phys_acc_id=src, dst_phys_acc_id=self.dst_id,
                       tag=self.tag, num_beats=max(n - 1, 0), addr=self.addr, cmd=self.cmd, len=self.ln,
                       attr=self.attr, meta_data=self.meta, vc=self.vc, pool=0)
         dflt = (lambda i: rules.range_be(self.addr, self.ln, i)) if self.cmd in rules.PARTIAL_WRITE_CMDS \
