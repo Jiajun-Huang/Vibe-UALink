@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl
+from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, switch_src
 from ualink_vip import sim
 
 R = sim.ROOT
@@ -143,3 +143,16 @@ def test_sec_port_spec():
 def test_csr_lw_nack_spec():
     run("tb_apb_csr", [R / "rtl/top/ualink_csr.sv", TB / "tb_apb_csr.sv"], "blk_upli_sec_ras_spec",
         "blk_csr_lw_nack_spec", testcase=["CsrLwNackStickyTest"])
+
+
+def test_sw_bc_spec():
+    run("sw_bc", INC_SRC + [R / "rtl/switch/sw_bc.sv"], "blk_switch_spec", "blk_sw_bc_spec",
+        dict(N=4, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcSpecTest"])
+
+
+def test_switch_devtype_drop_spec():
+    sim.run("ualink_switch", switch_src(), "blk_switch_spec", "blk_switch_devtype_drop",
+            params=dict(NUM_STATIONS=2, NUM_PORTS=1, RT_ENTRIES=16, TL_REQ_Q=4, TL_RSP_Q=4,
+                        TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3,
+                        DL_FAULT_DELAY=128, DL_LF_HOLD=64),
+            testcase=["SwitchDevTypeAndDropTest"], test_dir=BLOCKS)
