@@ -8,9 +8,12 @@ the packing rules (DL-TX-7) and, with sent_tl given, carries exactly the TL flit
 """
 from __future__ import annotations
 
-from ualink.dl.flit import DlFlit, DlRuleError, msg_type
+from ualink._gen import DlMcmd, DlOp
+from ualink.dl.flit import DlFlit, DlRuleError, msg_field, msg_type
 from ualink.dl.llr import seq_inc
 from ualink.dl.packer import DlUnpacker
+
+VALID_MCMD = {int(DlMcmd.REQUEST), int(DlMcmd.ACK), int(DlMcmd.NACK), int(DlMcmd.PENDING)}
 
 
 class DlTxChecker:
@@ -48,6 +51,10 @@ class DlTxChecker:
         self.hist = (self.hist + [f"{h.op}{'P' if h.payload else 'n'}{h.seq}/{h.ack_req_seq}"])[-24:]
         if h.reserved_op():
             self.fail("DL-TX-2", f"reserved op {h.op}")
+        if not h.explicit and h.ack_req_seq == 0:
+            self.fail("DL-SEQ-1", f"command flit op {h.op} carries illegal ack_req_seq 0")
+        elif h.explicit and h.seq == 0:
+            self.fail("DL-SEQ-1", f"explicit flit op {h.op} carries illegal flitSeqNo 0")
         self.flits += 1
         self.since_expl = 0 if h.explicit else self.since_expl + 1
         if self.since_expl >= 7:
@@ -59,6 +66,8 @@ class DlTxChecker:
                 self.fail("DL-TX-4", "NOP flit with a payload")
             return
         seq = h.seq if h.explicit else seq_inc(self.cur)
+        if seq == 0:
+            self.fail("DL-SEQ-1", f"payload flit sequence number 0 out of legal 1..511 range")
         if seq & 7 != h.seq & 7:
             self.fail("DL-TX-5", f"flitSeqLo {h.seq & 7} != {seq & 7} (cur {self.cur}, last new {self.last_new}); "
                       f"recent op/payload/seq/ackreq: {' '.join(self.hist)}")
@@ -73,7 +82,16 @@ class DlTxChecker:
             except DlRuleError as e:
                 self.fail("DL-TX-7", f"packing rule broken: {e}")
                 return
-            self.msgs += [msg_type(d) for d in msgs]
+            for d in msgs:
+                mt = msg_type(d)
+                if mt is None:
+                    self.fail("DL-MSG-1", f"undefined DL message DWord {d:#010x}")
+                else:
+                    if msg_field(d, "compressed"):
+                        self.fail("DL-MSG-1", f"{mt} message has compressed bit set ({d:#010x})")
+                    if mt in ("CHANNEL", "LINK_WIDTH") and msg_field(d, "command") not in VALID_MCMD:
+                        self.fail("DL-MSG-1", f"{mt} message has illegal command {msg_field(d, 'command')}")
+                self.msgs.append(mt)
             self.tl_count += len(tl)
             if self.tl_chk is not None:
                 for raw, m in tl:
@@ -98,3 +116,7 @@ class DlTxChecker:
             self.tl_out.append(i)
         else:
             self.fail("DL-TX-8", "unexpected TL flit packed")
+
+    def end_check(self):
+        if self.tl_chk is not None:
+            self.tl_chk.end_check()

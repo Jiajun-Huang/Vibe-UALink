@@ -24,7 +24,9 @@ from ualink.pl.pcs import PcsLink
 
 from ..dl import DlTxChecker
 from ..tlflit import TlFlitChecker
+from .pcscheck import PcsTxChecker
 from .pma_channel import PmaLink
+from .rscheck import RsTxChecker
 from .words import pack_word, unpack_word
 
 EV_IDLE, EV_RF, EV_BAD, EV_LF = 0x1, 0x2, 0xE, 0xF
@@ -192,7 +194,8 @@ class StationPl:
         self.rx_post[dst][k + 10] = (err, 0)
 
     def end_check(self, fail):
-        pass
+        for c in self.chk.values():
+            c.end_check()
 
 
 class RsPlCfg:
@@ -222,6 +225,7 @@ class RsPl:
         dls = [(s, p) for s in "ab" for p in range(np)]
         self.chk = {k: DlTxChecker(f"{k[0]}{k[1]}", chk, tl_chk=TlFlitChecker(f"{k[0]}{k[1]}", chk, auth=auth))
                     for k in dls}
+        self.rs_chk = {k: RsTxChecker(f"{k[0]}{k[1]}", chk) for k in keys}
         self.cap = {k: None for k in keys}
         self.order = {k: [] for k in dls}                  # PLs of the DL's flits in progress, by start
         self.done = {k: {} for k in dls}
@@ -308,12 +312,17 @@ class RsPl:
         self.sig(r, "pcs_rx_n").value = len(blks)
         self.sig(r, "pcs_rx_blk").value = pack_word(blks + [(0, 0)] * (8 - len(blks)))
         if int(self.sig(s, "pcs_tx_valid").value):
-            lk.tx_word(unpack_word(int(self.sig(s, "pcs_tx_blk").value)), int(self.sig(s, "pcs_tx_flit_start").value),
-                       int(self.sig(s, "pcs_tx_am").value))
+            tx_blks = unpack_word(int(self.sig(s, "pcs_tx_blk").value))
+            fs = bool(int(self.sig(s, "pcs_tx_flit_start").value))
+            am = bool(int(self.sig(s, "pcs_tx_am").value))
+            self.rs_chk[(s, q)].word(tx_blks, fs, am)
+            lk.tx_word(tx_blks, fs, am)
         else:
             lk.tx_word(None, False, False)
 
     def end_check(self, fail):
+        for c in self.chk.values():
+            c.end_check()
         for s in "ab":
             if int(self.sig(s, "rs_err").value):
                 fail("SYS-ERR-1", f"{s}: rs_err {self.sig(s, 'rs_err').value}")
@@ -330,6 +339,7 @@ class PmaPl(RsPl):
     def __init__(self, dut, np: int, cfg: RsPlCfg, rng, chk, resil=False, auth=False):
         super().__init__(dut, np, cfg, rng, chk, resil=resil, auth=auth)
         self.sd = {k: 0 for k in self.link}
+        self.pcs_chk = {s: PcsTxChecker(s, self.npl, chk) for s in "ab"}
 
     def make_link(self, s, q, cfg, rng):
         p_sym, p_fec = cfg.p_sym, cfg.p_fec
@@ -360,7 +370,10 @@ class PmaPl(RsPl):
     def channel(self, s, q, on):
         r = self.peer[s]
         if int(self.sig(s, "pma_tx_valid").value):
-            self.link[(s, int(self.sig(s, "pma_tx_port_id").value))].tx_word(int(self.sig(s, "pma_tx_data").value))
+            pid = int(self.sig(s, "pma_tx_port_id").value)
+            w_tx = int(self.sig(s, "pma_tx_data").value)
+            self.pcs_chk[s].word(pid, w_tx, cycle=self.c)
+            self.link[(s, pid)].tx_word(w_tx)
         lk = self.link[(s, q)]
         t = lk.words
         lk.words = lk.t = t + 1

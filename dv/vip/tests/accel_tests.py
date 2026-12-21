@@ -36,7 +36,7 @@ class AccelLink(PmaPl):
     def __init__(self, dut, np, cfg, rng, chk, init=(), dev_ids=None, auth=False):
         super().__init__(dut, np, cfg, rng, chk, auth=auth)
         self.fw = {s: Firmware(dut, s, np, dev_id=(dev_ids or {}).get(s, 5),
-                               init=init[s] if isinstance(init, dict) else init) for s in "ab"}
+                               init=init[s] if isinstance(init, dict) else init, chk=chk) for s in "ab"}
         self.firmware = self
 
     def step(self, link_state=None):

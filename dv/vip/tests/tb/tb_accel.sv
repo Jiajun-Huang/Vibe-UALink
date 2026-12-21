@@ -124,6 +124,24 @@ module tb_accel
       .psel(P``_psel), .penable(P``_penable), .pwrite(P``_pwrite), .paddr(P``_paddr), .pwdata(P``_pwdata), \
       .prdata(P``_prdata), .pready(P``_pready), .pslverr(P``_pslverr), .irq(P``_irq) \
   ); \
+  upli_if_chk #(.CNT_W(10), .INIT_HOLD(2)) u_``P``_o_chk ( \
+      .clk, .rst_n, \
+      .orig_clk_req(P``_o_orig_clk_req), .orig_clk_ack(P``_o_orig_clk_ack), \
+      .comp_clk_req(P``_o_comp_clk_req), .comp_clk_ack(P``_o_comp_clk_ack), \
+      .req_vld(P``_o_req_vld), .req(P``_o_req), .orig_vld(P``_o_orig_vld), .orig(P``_o_orig), \
+      .req_cr(P``_o_req_cr), .orig_cr(P``_o_orig_cr), \
+      .rd_vld(P``_o_rd_vld), .rd(P``_o_rd), .wr_vld(P``_o_wr_vld), .wr(P``_o_wr), \
+      .rd_cr(P``_o_rd_cr), .wr_cr(P``_o_wr_cr) \
+  ); \
+  upli_if_chk #(.CNT_W(10), .INIT_HOLD(2)) u_``P``_c_chk ( \
+      .clk, .rst_n, \
+      .orig_clk_req(P``_c_orig_clk_req), .orig_clk_ack(P``_c_orig_clk_ack), \
+      .comp_clk_req(P``_c_comp_clk_req), .comp_clk_ack(P``_c_comp_clk_ack), \
+      .req_vld(P``_c_req_vld), .req(P``_c_req), .orig_vld(P``_c_orig_vld), .orig(P``_c_orig), \
+      .req_cr(P``_c_req_cr), .orig_cr(P``_c_orig_cr), \
+      .rd_vld(P``_c_rd_vld), .rd(P``_c_rd), .wr_vld(P``_c_wr_vld), .wr(P``_c_wr), \
+      .rd_cr(P``_c_rd_cr), .wr_cr(P``_c_wr_cr) \
+  ); \
   logic [NUM_PORTS-1:0][1:0] P``_link_state; \
   logic [NUM_PORTS-1:0] P``_link_up; \
   logic [NUM_PORTS-1:0][7:0] P``_dl_ev; \

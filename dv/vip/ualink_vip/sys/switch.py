@@ -167,6 +167,7 @@ class SwitchCtl(uvm_component):
         dut, np = cocotb.top, self.sc.np
         self.checked = True
         for k, c in self.link.chk.items():
+            c.end_check()
             self.logger.info(f"DL {k}: tx flits {c.flits} (payload {c.payload}, replayed {c.replayed}), TL flits "
                              f"{c.tl_count}, bad rx {self.ev[k][0]}, replays {self.ev[k][1]}")
         drops_q = [bits(int(dut.drop_req_cnt.value), g, 16) for g in range(4 * np)]

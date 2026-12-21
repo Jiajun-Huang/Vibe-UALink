@@ -10,6 +10,8 @@ from cocotb.triggers import FallingEdge
 
 from ualink.csr_map import FIELDS, REGS
 
+from .checker import ApbChecker
+
 
 def addr(reg):
     return REGS[reg][0]
@@ -92,9 +94,10 @@ class Firmware:
     and writes CTRL.dl_fw_enable for a port seen in DL Idle on two polls in a row (again every 50 polls if
     it stays there). Also counts the DL events itself (from the station's status) to check the counters."""
 
-    def __init__(self, dut, s, np, dev_id=5, init=()):
+    def __init__(self, dut, s, np, dev_id=5, init=(), chk=None):
         self.dut, self.s, self.np = dut, s, np
         self.apb = Apb(dut, s)
+        self.apb_chk = ApbChecker(f"{s}_apb", chk) if chk is not None else None
         self.apb.write(addr("CFG"), val(cfg_dev_id=dev_id, cfg_rs_ram_en=1, cfg_recover_en=1, ras_en=1))
         for reg, v in init:
             self.apb.write(addr(reg), v)
@@ -126,6 +129,13 @@ class Firmware:
             self.idle[p] = 0
 
     def step(self):
+        if self.apb_chk is not None:
+            a = self.apb
+            self.apb_chk.sample(
+                int(a.sig("psel").value), int(a.sig("penable").value), int(a.sig("pwrite").value),
+                int(a.sig("paddr").value), int(a.sig("pwdata").value),
+                int(a.sig("pready").value), int(a.sig("pslverr").value),
+            )
         if self.poll and not self.apb.busy():
             p = self.p
             self.apb.read(addr(f"LINK_P{p}"), lambda v, e, p=p: self.on_link(p, v, e))
@@ -147,4 +157,4 @@ class Firmware:
         await self.apb.xfer(True, addr(reg), v)
 
 
-__all__ = ["Apb", "Firmware", "addr", "field", "val"]
+__all__ = ["Apb", "ApbChecker", "Firmware", "addr", "field", "val"]

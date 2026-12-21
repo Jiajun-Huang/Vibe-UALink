@@ -60,9 +60,31 @@ RULES = {
     "DL-TX-6": ("DL", "a payload flit is new or a replay identical to the original"),
     "DL-TX-7": ("DL", "new payload flits unpack under the packing rules"),
     "DL-TX-8": ("DL", "the TL flits carried are the TL flits handed to the DL, in order"),
+    "DL-MSG-1": ("DL 2.4", "every transmitted DL message DWord is a defined uncompressed message with legal command"),
+    "DL-SEQ-1": ("DL 2.6.6.1", "flit sequence numbers and Ack/ReplayReq sequence numbers are in 1..511 (never 0)"),
     "DLPL-1": ("DL App. B", "DL-PL interface: a flit starts only between flits and is 10 beats long"),
     # TL: every TL flit unpacked from a transmitted DL flit (ualink.tl model)
     "TL-FLIT-1": ("5.1-5.9, 8.5", "every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules"),
+    "TL-INIT-1": ("5.8, Table 5-4", "every TL message has a defined type and INIT_CREDIT_DONE precedes transactions"),
+    "TL-FC-1": ("5.8", "every TL flow-control field grants a positive count to a legal credit class and VC"),
+    "TL-DRAIN-1": ("5.1-5.3", "at end of test no partial multi-half-flit TL request or response remains open"),
+    # UALinkSec wire protocol (CS 8.5)
+    "SEC-WIRE-1": ("8.5.7.4.1, 8.7", "KeyDerive requests use CMD_WRITE_MSG, reserved tag, legal MetaData/Attr, 1 beat"),
+    "SEC-WIRE-2": ("8.5.1, 8.5.7", "KeyDerive responses use matching channel and protected items carry valid AuthTags"),
+    # Reconciliation Sublayer: 64B/66B stream (DL/PL 3.2, 3.3.7)
+    "RS-TX-1": ("DL/PL 3.2", "every transmitted 64B/66B block has a valid sync header (01 data or 10 control)"),
+    "RS-TX-2": ("DL/PL 3.2.4", "every transmitted control block uses a defined UALink block type and ordered set"),
+    "RS-TX-3": ("DL/PL 3.2.4", "every 80-block Flit Code Sequence aligns on 10-word boundaries and never mixes data and control"),
+    "RS-TX-4": ("DL/PL 3.2.4.6, 3.3.7", "pcs_tx_am matches Start Flit header blocks (0..7) and never asserts on a data flit"),
+    # PCS / RS(544,514) FEC at the 544-bit PMA interface (DL/PL 3.3, 3.4)
+    "PCS-TX-1": ("DL/PL 3.4.2.4", "every transmitted 5440-bit PMA codeword is a valid RS(544,514) codeword (zero parity residual)"),
+    "PCS-TX-2": ("DL/PL 3.3.7, 3.4.2.3", "every transmitted AM/RAM codeword matches all 20 lane marker patterns, complements, and padding"),
+    "PCS-TX-3": ("DL/PL 3.4.2.1-2", "every non-AM 257-bit block de-transcodes and descrambles into 4 valid 64B/66B blocks"),
+    "PCS-TX-4": ("DL/PL 3.3", "pma_tx_port_id stays within 0..NPL-1 and follows the locked TDM phase"),
+    # APB3 management bus (AMBA APB3 / CS 3.1)
+    "APB-1": ("APB3", "penable only asserts one cycle after psel setup and drops or starts new setup after pready"),
+    "APB-2": ("APB3", "paddr, pwrite, and write pwdata stay stable throughout an APB transfer until pready"),
+    "APB-3": ("APB3", "pslverr only asserts when psel, penable, and pready are all high"),
     # collectives (CS chapter 6)
     "COLL-RSP-1": ("6.2, 6.3, Table 6-1", "collective response type, reduced status, reduced ReadReduce data/error marks, or TARGET ABORT"),
     "COLL-REP-1": ("6.2.2", "every group member receives exact expected collective replicas and non-members receive none"),

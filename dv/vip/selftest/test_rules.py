@@ -22,7 +22,13 @@ def ids(errs):
 
 def test_rule_ids_known():
     for e in ("UPLI-REQ-1", "UPLI-ATOM-1", "UPLI-PAR-2", "UPLI-ORD-1", "UPLI-CR-4",
-              "TL-FLIT-1", "COLL-RSP-1", "COLL-REP-1", "COLL-MEM-1", "COLL-BLK-1", "COLL-BLK-2"):
+              "DL-MSG-1", "DL-SEQ-1",
+              "TL-FLIT-1", "TL-INIT-1", "TL-FC-1", "TL-DRAIN-1",
+              "SEC-WIRE-1", "SEC-WIRE-2",
+              "RS-TX-1", "RS-TX-2", "RS-TX-3", "RS-TX-4",
+              "PCS-TX-1", "PCS-TX-2", "PCS-TX-3", "PCS-TX-4",
+              "APB-1", "APB-2", "APB-3",
+              "COLL-RSP-1", "COLL-REP-1", "COLL-MEM-1", "COLL-BLK-1", "COLL-BLK-2"):
         assert e in RULES
 
 
@@ -40,30 +46,244 @@ def test_coll_checker_rules_report_cleanly():
 
 def test_tl_flit_checker():
     import logging
-    from ualink.tl import AddrCache, ControlHF, Flit, ListSource, PackerConfig, Slot, TlReq, TlTxPacker, TxSequencer
+    from ualink._gen import TlMsg
+    from ualink.sec.engine import sec_tag
+    from ualink.sec.fields import KEYROLL_RDRSP, KEYROLL_REQ
+    from ualink.tl import (AddrCache, ControlHF, Flit, ListSource, PackerConfig, Slot, TlMessage, TlReq, TlRsp,
+                           TlTxPacker, TxSequencer)
     from ualink_vip.checks import Checker
     from ualink_vip.tlflit import TlFlitChecker
 
-    # Valid TL stream passes both standard and auth modes
+    # Valid TL stream with INIT_CREDIT_DONE passes both standard and auth modes
     for auth in (False, True):
         chk = Checker(logging.getLogger("test_tl"), "tl")
         tc = TlFlitChecker("a0", chk, auth=auth, rows=16)
-        pk = TlTxPacker(PackerConfig(auth=auth), AddrCache(rows=16))
+        pk = TlTxPacker(PackerConfig(auth=auth, send_init=True), AddrCache(rows=16))
         pk.push_req(TlReq(cmd=ReqCmd.READ, tag=1, addr=0x1000, len=15, attr=0xFF, dst=1, src=2,
                           auth_tag=0x1234 if auth else 0))
         for f in TxSequencer(pk, auth=auth).run():
             tc.flit(f.raw, int(f.m0) | (int(f.m1) << 1))
+        tc.end_check()
         assert chk.errors == []
-        assert tc.flits > 0
+        assert tc.flits > 0 and tc.init_seen
 
-    # Non-zero upper HF without data (violates mandatory NOP) is caught as TL-FLIT-1
+    # TL-FLIT-1: non-zero upper HF without data (violates mandatory NOP)
     chk = Checker(logging.getLogger("test_tl_bad"), "tl")
-    tc = TlFlitChecker("a0", chk, auth=False, rows=16)
+    tc = TlFlitChecker("a0", chk, auth=False, rows=16, expect_init=False)
     r = TlReq(cmd=ReqCmd.READ, tag=1, addr=0x1000, len=15, attr=0xFF, dst=1, src=2)
     f0 = TxSequencer(ListSource([ControlHF([Slot(4, r.to_unc_field(), [], 0, "R", r)])])).run()[0]
-    bad = Flit.of(f0.lower, 1)
-    tc.flit(bad.raw, 0)
+    tc.flit(Flit.of(f0.lower, 1).raw, 0)
     assert len(chk.errors) == 1 and "[TL-FLIT-1]" in chk.errors[0]
+
+    # TL-INIT-1: transaction before INIT_CREDIT_DONE and undefined message type
+    chk = Checker(logging.getLogger("test_tl_init"), "tl")
+    tc = TlFlitChecker("a0", chk, auth=False, rows=16, expect_init=True)
+    tc.flit(f0.raw, 0)
+    assert any("[TL-INIT-1]" in e for e in chk.errors)
+    chk2 = Checker(logging.getLogger("test_tl_msg"), "tl")
+    tc2 = TlFlitChecker("a0", chk2, auth=False, rows=16, expect_init=False)
+    bad_msg = Flit.of(TlMessage(0x55).pack(), 0, m0=True)
+    tc2.flit(bad_msg.raw, 1)
+    assert any("[TL-INIT-1]" in e for e in chk2.errors)
+
+    # TL-DRAIN-1: truncated multi-HF write left open at end_check
+    chk = Checker(logging.getLogger("test_tl_drain"), "tl")
+    tc = TlFlitChecker("a0", chk, auth=False, rows=16, expect_init=False)
+    w = TlReq(cmd=ReqCmd.WRITE_FULL, tag=2, addr=0x1000, len=15, attr=0, dst=1, src=2, data=[0xAA])
+    flits = TxSequencer(ListSource([ControlHF([Slot(4, w.to_unc_field(), w.data_hfs(), 0, "W", w)])])).run()
+    tc.flit(flits[0].raw, int(flits[0].m0) | (int(flits[0].m1) << 1))
+    tc.end_check()
+    assert any("[TL-DRAIN-1]" in e for e in chk.errors)
+
+    # TL-FC-1: illegal credit return (zero count)
+    chk = Checker(logging.getLogger("test_tl_fc"), "tl")
+    tc = TlFlitChecker("a0", chk, auth=False, rows=16, expect_init=False)
+    tc.dec.credits.append(NS(cls="req_cmd", vc=0, count=0))
+    tc._check_new()
+    assert any("[TL-FC-1]" in e for e in chk.errors)
+
+    # SEC-WIRE-1: reserved SEC tag on non-WriteMsg command
+    chk = Checker(logging.getLogger("test_sec1"), "tl")
+    tc = TlFlitChecker("a0", chk, auth=True, rows=16, expect_init=False)
+    bad_kr = TlReq(cmd=ReqCmd.READ, tag=sec_tag(0, KEYROLL_REQ), addr=0x1000, len=15, attr=0xFF, dst=1, src=2,
+                   auth_tag=0xABCD)
+    for f in TxSequencer(ListSource([ControlHF([Slot(4, bad_kr.to_unc_field(), [], bad_kr.auth_tag, "K", bad_kr)])]),
+                         auth=True).run():
+        tc.flit(f.raw, int(f.m0) | (int(f.m1) << 1))
+    assert any("[SEC-WIRE-1]" in e for e in chk.errors)
+
+    # SEC-WIRE-2: KEYROLL_RDRSP answered on WrRsp instead of RdRsp
+    chk = Checker(logging.getLogger("test_sec2"), "tl")
+    tc = TlFlitChecker("a0", chk, auth=True, rows=16, expect_init=False)
+    bad_rsp = TlRsp(is_read=False, tag=sec_tag(0, KEYROLL_RDRSP), status=0, dst=1, src=2, auth_tag=0x1234)
+    for f in TxSequencer(ListSource([ControlHF([Slot(0, bad_rsp.to_unc_field(), [], bad_rsp.auth_tag, "R", bad_rsp)])]),
+                         auth=True).run():
+        tc.flit(f.raw, int(f.m0) | (int(f.m1) << 1))
+    assert any("[SEC-WIRE-2]" in e for e in chk.errors)
+
+
+def test_dl_msg_and_seq_checker():
+    import logging
+    from ualink._gen import DlMcmd, DlOp
+    from ualink.dl.flit import DlFlit, FlitHdr, SegHdr, msg
+    from ualink_vip.checks import Checker
+    from ualink_vip.dl import DlTxChecker
+
+    # Valid CHANNEL message + payload seq 1 passes
+    chk = Checker(logging.getLogger("test_dl_ok"), "dl")
+    dc = DlTxChecker("a0", chk)
+    sec = [0] * 157
+    sec[0] = msg("CHANNEL", command=int(DlMcmd.REQUEST), target=0b1000)
+    sh = [SegHdr(alt=True).pack()] + [0] * 4
+    dc.flit(DlFlit(FlitHdr(DlOp.ORG, True, seq=1), sh, sec).to_bytes())
+    assert chk.errors == []
+
+    # DL-MSG-1: undefined message DWord
+    chk = Checker(logging.getLogger("test_dl_msg"), "dl")
+    dc = DlTxChecker("a0", chk)
+    sec = [0] * 157
+    sec[0] = 0x0000_00F0
+    dc.flit(DlFlit(FlitHdr(DlOp.ORG, True, seq=1), sh, sec).to_bytes())
+    assert any("[DL-MSG-1]" in e for e in chk.errors)
+
+    # DL-SEQ-1: command flit with illegal ack_req_seq = 0 and explicit flit with seq = 0
+    chk = Checker(logging.getLogger("test_dl_seq"), "dl")
+    dc = DlTxChecker("a0", chk)
+    dc.flit(DlFlit(FlitHdr(DlOp.REQ, False, seq=1, ack_req_seq=0)).to_bytes())
+    assert any("[DL-SEQ-1]" in e for e in chk.errors)
+    chk2 = Checker(logging.getLogger("test_dl_seq2"), "dl")
+    dc2 = DlTxChecker("a0", chk2)
+    dc2.flit(DlFlit(FlitHdr(DlOp.ORG, False, seq=0)).to_bytes())
+    assert any("[DL-SEQ-1]" in e for e in chk2.errors)
+
+
+def test_rs_tx_checker():
+    import logging
+    from ualink.pl.rs import K_IDLE, SH_CTRL, SH_DATA, ctrl_flit, flit_blocks
+    from ualink_vip.checks import Checker
+    from ualink_vip.pl import RsTxChecker
+
+    # Valid AM control flit + valid data flit pass
+    chk = Checker(logging.getLogger("test_rs_ok"), "rs")
+    rc = RsTxChecker("a0", chk)
+    am_f = ctrl_flit(K_IDLE, start=True, mark=0)
+    for w in range(10):
+        rc.word(am_f[8 * w:8 * w + 8], w == 0, True)
+    data_f = flit_blocks(bytes(640))
+    for w in range(10):
+        rc.word(data_f[8 * w:8 * w + 8], w == 0, False)
+    assert chk.errors == [] and rc.am_flits == 1 and rc.data_flits == 1
+
+    # RS-TX-1: invalid sync header 0b00
+    chk = Checker(logging.getLogger("test_rs1"), "rs")
+    bad = list(data_f)
+    bad[5] = (0, 0)
+    RsTxChecker("a0", chk).check_flit(bad, am=False)
+    assert any("[RS-TX-1]" in e for e in chk.errors)
+
+    # RS-TX-2: undefined control block type 0xAA
+    chk = Checker(logging.getLogger("test_rs2"), "rs")
+    bad = list(am_f)
+    bad[10] = (SH_CTRL, 0xAA)
+    RsTxChecker("a0", chk).check_flit(bad, am=True)
+    assert any("[RS-TX-2]" in e for e in chk.errors)
+
+    # RS-TX-3: mixed data and control blocks in one flit
+    chk = Checker(logging.getLogger("test_rs3"), "rs")
+    bad = list(data_f)
+    bad[12] = am_f[12]
+    RsTxChecker("a0", chk).check_flit(bad, am=False)
+    assert any("[RS-TX-3]" in e for e in chk.errors)
+
+    # RS-TX-4: am asserted on a data flit
+    chk = Checker(logging.getLogger("test_rs4"), "rs")
+    RsTxChecker("a0", chk).check_flit(data_f, am=True)
+    assert any("[RS-TX-4]" in e for e in chk.errors)
+
+
+def test_pcs_tx_checker():
+    import logging
+    from ualink.pl.pcs_phy import PcsTx, cw_words
+    from ualink.pl.rs import K_IDLE, ctrl_flit, flit_blocks
+    from ualink_vip.checks import Checker
+    from ualink_vip.pl import PcsTxChecker
+
+    # Valid AM codeword + valid data codeword pass RS(544,514), AM pattern, 256b/257b, scrambler, and RS checks
+    chk = Checker(logging.getLogger("test_pcs_ok"), "pcs")
+    pc = PcsTxChecker("a", 1, chk)
+    tx = PcsTx()
+    for blks, am in ((ctrl_flit(K_IDLE, start=True, mark=0), True), (flit_blocks(bytes(640)), False)):
+        cw = tx.codeword(blks, am)
+        for w in cw_words(cw):
+            pc.word(0, w)
+    assert chk.errors == [] and pc.cws[0] == 2 and pc.ams[0] == 1 and pc.rs[0].data_flits == 1
+
+    # PCS-TX-1: corrupted parity bit fails RS(544,514) check
+    chk = Checker(logging.getLogger("test_pcs1"), "pcs")
+    pc = PcsTxChecker("a", 1, chk)
+    bad_cw = PcsTx().codeword(flit_blocks(bytes(640)), False) ^ (1 << 5400)
+    for w in cw_words(bad_cw):
+        pc.word(0, w)
+    assert any("[PCS-TX-1]" in e for e in chk.errors)
+
+    # PCS-TX-2: bad AM lane complement byte (re-encoded with valid FEC so PCS-TX-1 passes and PCS-TX-2 catches it)
+    from ualink.pl import fec
+    chk = Checker(logging.getLogger("test_pcs2"), "pcs")
+    pc = PcsTxChecker("a", 1, chk)
+    cw_am = PcsTx().codeword(ctrl_flit(K_IDLE, start=True, mark=0), True)
+    # flip B3 of lane 1 (not in POST_MASK, so is_marker stays True, but exact AM check catches it)
+    msg_bad = (cw_am ^ (1 << (64 + 24))) & ((1 << 5140) - 1)
+    cw_bad_am = fec.syms_to_bits(fec.encode(fec.bits_to_syms(msg_bad, fec.K)))
+    for w in cw_words(cw_bad_am):
+        pc.word(0, w)
+    assert any("[PCS-TX-2]" in e for e in chk.errors)
+
+    # PCS-TX-3: valid FEC codeword whose 257-bit block has contradictory header (bit0=0 control, bits[4:1]=0xF all data)
+    chk = Checker(logging.getLogger("test_pcs3"), "pcs")
+    pc = PcsTxChecker("a", 1, chk)
+    cw_bad_x = fec.syms_to_bits(fec.encode(fec.bits_to_syms(0b11110, fec.K)))
+    for w in cw_words(cw_bad_x):
+        pc.word(0, w)
+    assert any("[PCS-TX-3]" in e for e in chk.errors)
+
+    # PCS-TX-4: out-of-order TDM port_id
+    chk = Checker(logging.getLogger("test_pcs4"), "pcs")
+    pc = PcsTxChecker("a", 2, chk)
+    pc.word(0, 0)
+    pc.word(0, 0)
+    assert any("[PCS-TX-4]" in e for e in chk.errors)
+
+
+def test_apb_checker():
+    import logging
+    from ualink_vip.apb import ApbChecker
+    from ualink_vip.checks import Checker
+
+    # Valid setup -> access (1 wait state) -> ready with pslverr passes
+    chk = Checker(logging.getLogger("test_apb_ok"), "apb")
+    ac = ApbChecker("a_apb", chk)
+    ac.sample(1, 0, 1, 0x10, 0xDEAD, 0, 0)
+    ac.sample(1, 1, 1, 0x10, 0xDEAD, 0, 0)
+    ac.sample(1, 1, 1, 0x10, 0xDEAD, 1, 1)
+    ac.sample(0, 0, 0, 0, 0, 0, 0)
+    assert chk.errors == [] and ac.xfers == 1 and ac.slverrs == 1
+
+    # APB-1: penable without psel
+    chk = Checker(logging.getLogger("test_apb1"), "apb")
+    ApbChecker("a_apb", chk).sample(0, 1, 0, 0, 0, 0, 0)
+    assert any("[APB-1]" in e for e in chk.errors)
+
+    # APB-2: paddr changes between setup and access
+    chk = Checker(logging.getLogger("test_apb2"), "apb")
+    ac = ApbChecker("a_apb", chk)
+    ac.sample(1, 0, 0, 0x10, 0, 0, 0)
+    ac.sample(1, 1, 0, 0x14, 0, 1, 0)
+    assert any("[APB-2]" in e for e in chk.errors)
+
+    # APB-3: pslverr during setup phase
+    chk = Checker(logging.getLogger("test_apb3"), "apb")
+    ApbChecker("a_apb", chk).sample(1, 0, 0, 0x10, 0, 1, 1)
+    assert any("[APB-3]" in e for e in chk.errors)
 
 
 def test_geometry():

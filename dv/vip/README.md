@@ -5,8 +5,9 @@ here knows about a DUT: an agent binds to a set of signals by prefix, plays a co
 checks the protocol on whatever is on the wire. Built on [pyuvm](https://github.com/pyuvm/pyuvm)
 (UVM class library in Python on cocotb), so it runs on Verilator and, unchanged, on commercial simulators.
 
-Status: the UPLI agent is complete for the commands below (self-test, coverage and one injected violation
-per rule); the TL flit agent is a placeholder.
+Status: full-stack protocol checking is active across every UALink layer: UPLI (with `dv/sva` bound on all
+system testbenches), UALinkSec wire checks, TL flit stream (`TlFlitChecker`), DL (`DlTxChecker`), RS 64B/66B
+(`RsTxChecker`), PCS / RS(544,514) FEC (`PcsTxChecker`), Collectives (`CollChecker`), and APB3 (`ApbChecker`).
 
 ## Layout
 
@@ -31,16 +32,18 @@ ualink_vip/
   seq_lib/        UpliRandRwSeq (command mix with atomics, doubleword-granular ranges, ByteEnable patterns,
                   poison), UpliAtomicCheckSeq, UpliWriteReadSeq
   covreport.py    merges coverage files, reports holes per group with spec sections
-  dl/             DlTxChecker: every DL flit one DL transmits against the DL rules (DL-TX-1..8)
-  pl/             link / channel models below the DL: DL-PL level (StationPl), 64B/66B (RsPl), PMA (PmaPl)
-  apb/            APB master and firmware model (link bring-up through the register space)
+  dl/             DlTxChecker: every DL flit one DL transmits (CRC, op, explicit spacing, NOP, sequence/replay,
+                  packing, DL messages, TL order, forwarding unpacked TL flits to TlFlitChecker)
+  pl/             link / channel models below the DL: DL-PL level (StationPl), 64B/66B (RsPl + RsTxChecker),
+                  PMA (PmaPl + PcsTxChecker with RS(544,514) FEC, AM/RAM, 256b/257b, scrambler, nested RS)
+  apb/            APB3 master, ApbChecker (APB-1..3), and firmware model (link bring-up through CSRs)
   sys/            system environments: StationEnv (two stations, UPLI agents on both sides, end-of-test
                   error / link / security checks), SwitchEnv (four accelerators through the switch)
   coll/           collectives: CollWorld (member memories), INC / Block Collective sequences, a Completer
                   that answers INC / Block accesses, CollChecker (every status buffer, every output line)
   block.py        BlockTest: base of the block-level tests (an RTL block against its Python model)
   sim.py          build-and-run helper on cocotb_tools.runner (build/<name>, WAVES=1 for FST)
-  tlflit/         TL stimulus helpers (stim.py); TL <-> DL flit agent (placeholder)
+  tlflit/         TlFlitChecker (TL-FLIT-1, TL-INIT-1, TL-FC-1, TL-DRAIN-1, SEC-WIRE-1..2) and stimulus helpers
 selftest/         VIP <-> VIP on a DUT-less harness, with the dv/sva checkers bound in
 tests/            the IP's tests: station_tests.py / accel_tests.py / switch_tests.py (system level) and
                   blocks/ (block level), pytest entries test_*.py, source lists srcs.py, harnesses tb/
@@ -120,11 +123,44 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | UPLI-PAR-1 | 3.1.1, 3.1.2 | control parity: *Vld, Req / ReqAddr / OrigData fields / RdRsp / WrRsp, CreditVld and Credit fields |
 | UPLI-PAR-2 | 3.1.1, 3.1.2 | data parity: OrigData, OrigDataByteEn, RdRspData |
 | UPLI-ORD-1 | 2.7.9 | requests of one source/destination pair, VC and 256 B region arrive in order |
+| UPLI-ROUTE-1 | 2.7.4 | a request reaches the Completer whose ID it names (ReqDstPhysAccID) |
 | SB-DATA-1 | - | read data matches what was written (scoreboard) |
+| SB-RSP-1 | - | no error response (status or DataError) unless the test allows one (scoreboard) |
+| TL-FLIT-1 | 5.1-5.9, 8.5 | every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules |
+| TL-INIT-1 | 5.8, Table 5-4 | every TL message has a defined type and INIT_CREDIT_DONE precedes transactions |
+| TL-FC-1 | 5.8 | every TL flow-control field grants a positive count to a legal credit class and VC |
+| TL-DRAIN-1 | 5.1-5.3 | at end of test no partial multi-half-flit TL request or response remains open |
+| SEC-WIRE-1 | 8.5.7.4.1, 8.7 | KeyDerive requests use CMD_WRITE_MSG, reserved tag, legal MetaData/Attr, 1 beat |
+| SEC-WIRE-2 | 8.5.1, 8.5.7 | KeyDerive responses use matching channel and protected items carry valid AuthTags |
+| DL-TX-1..8 | DL 2.4-2.6 | CRC, op, explicit spacing, NOP, seq continuity, replay identity, packing, TL stream order |
+| DL-MSG-1 | DL 2.4 | every transmitted DL message DWord is a defined uncompressed message with legal command |
+| DL-SEQ-1 | DL 2.6.6.1 | flit sequence numbers and Ack/ReplayReq sequence numbers are in 1..511 (never 0) |
+| DLPL-1 | DL App. B | DL-PL interface: a flit starts only between flits and is 10 beats long |
+| RS-TX-1 | DL/PL 3.2 | every transmitted 64B/66B block has a valid sync header (01 data or 10 control) |
+| RS-TX-2 | DL/PL 3.2.4 | every transmitted control block uses a defined UALink block type and ordered set |
+| RS-TX-3 | DL/PL 3.2.4 | every 80-block Flit Code Sequence aligns on 10-word boundaries and never mixes data and control |
+| RS-TX-4 | DL/PL 3.2.4.6, 3.3.7 | pcs_tx_am matches Start Flit header blocks (0..7) and never asserts on a data flit |
+| PCS-TX-1 | DL/PL 3.4.2.4 | every transmitted 5440-bit PMA codeword is a valid RS(544,514) codeword (zero parity residual) |
+| PCS-TX-2 | DL/PL 3.3.7, 3.4.2.3 | every transmitted AM/RAM codeword matches all 20 lane marker patterns, complements, and padding |
+| PCS-TX-3 | DL/PL 3.4.2.1-2 | every non-AM 257-bit block de-transcodes and descrambles into 4 valid 64B/66B blocks |
+| PCS-TX-4 | DL/PL 3.3 | pma_tx_port_id stays within 0..NPL-1 and follows the locked TDM phase |
+| APB-1 | APB3 | penable only asserts one cycle after psel setup and drops or starts new setup after pready |
+| APB-2 | APB3 | paddr, pwrite, and write pwdata stay stable throughout an APB transfer until pready |
+| APB-3 | APB3 | pslverr only asserts when psel, penable, and pready are all high |
+| COLL-RSP-1 | 6.2, 6.3, Table 6-1 | collective response type, reduced status, reduced ReadReduce data/error marks, or TARGET ABORT |
+| COLL-REP-1 | 6.2.2 | every group member receives exact expected collective replicas and non-members receive none |
+| COLL-MEM-1 | 6.2 | multicast write and AtomicNR member memory matches the reference model |
+| COLL-BLK-1 | 6.3 | BlockRead / BlockWriteFull address, alignment, length, attributes and context match the Block Collective |
+| COLL-BLK-2 | 6.3 | Block Collective status buffers and output lines match the reference model |
+| SYS-ERR-1 | - | no block reports an error on its status outputs (UPLI, TL, DL, RS, resiliency) |
+| SYS-LINK-1 | - | no link goes down unless the test expects it |
+| SYS-SEC-1 | - | UALinkSec: every port ready, no failure, no authentication failure, keys rolled |
 
-Every rule except UPLI-CONN-1..3, CR-1, CR-3 and ORD-1 has an injected violation in the self-test
-(`selftest/vip_upli_injections.py`, 28 of them); UPLI-ORD-1 is unit tested (`selftest/test_rules.py`);
-connection and credit-init rules are also checked by the SVA in `dv/sva` on the same harness.
+Every UPLI rule except UPLI-CONN-1..3, CR-1, CR-3 and ORD-1 has an injected violation in the self-test
+(`selftest/vip_upli_injections.py`, 28 of them); UPLI-ORD-1, TL-*, SEC-WIRE-*, DL-MSG-1, DL-SEQ-1,
+RS-TX-1..4, PCS-TX-1..4, APB-1..3, and COLL-* are unit-tested with negative injections in
+`selftest/test_rules.py`; UPLI connection and credit rules are also checked by `dv/sva/upli_if_chk.sv`
+bound on the self-test and all five system testbenches.
 
 ## Coverage
 
@@ -189,5 +225,5 @@ python -m pytest -q dv/vip/tests/test_station.py -k rs # one family
 
 ## Next
 
-1. Remaining coverage holes: UPLI Write Messages and VDC (need vendor definitions).
-2. TL flit agent on top of `ualink.tl` (packer / decoder), then DL and switch-port agents.
+1. Remaining UPLI coverage holes: UPLI Write Messages and VDC (need vendor definitions).
+2. Active TL-DL / switch-port stimulus agents (the passive full-stack checkers are live on all system testbenches).
