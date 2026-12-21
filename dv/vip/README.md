@@ -37,6 +37,8 @@ ualink_vip/
   pl/             link / channel models below the DL: DL-PL level (StationPl), 64B/66B (RsPl + RsTxChecker),
                   PMA (PmaPl + PcsTxChecker with RS(544,514) FEC, AM/RAM, 256b/257b, scrambler, nested RS)
   apb/            APB3 master, ApbChecker (APB-1..3), and firmware model (link bring-up through CSRs)
+  b2b/            configurable layer-by-layer B2B environment (B2bEnv, B2bCtl, UpliStationPort,
+                  TlPeer/DlPeer/RsPeer/PlPeer) supporting upli/tl/dl/rs/pl x vip2vip/vip2ip/ip2ip
   sys/            system environments: StationEnv (two stations, UPLI agents on both sides, end-of-test
                   error / link / security checks), SwitchEnv (four accelerators through the switch)
   coll/           collectives: CollWorld (member memories), INC / Block Collective sequences, a Completer
@@ -222,8 +224,11 @@ python -m pytest -q dv/vip/tests/test_station.py -k rs # one family
 | `test_station.py` | two `ualink_station` nodes (DL-PL level, RS, PMA level, resilient links, security, accelerator top with firmware): clean / mixed / atomic / lossy / fault / rate match / FEC / stress / containment / LOS / RAS / resiliency |
 | `test_switch.py` | four accelerators through `ualink_switch`: all-to-all, hot spot, impaired links, unrouted IDs (drop counters), In-Network Collectives, Block Collectives |
 | `test_blocks.py` | TL tx / rx / loopback, DL pair, RS, PCS, security core / port, INC ALU, UPLI credit / connection / TDM, `ualink_pkg` bit order |
+| `test_b2b.py` | identical UPLI stimulus (`B2bTrafficTest`) across all 15 `(layer, mode)` combinations (`upli`, `tl`, `dl`, `rs`, `pl` x `vip2vip`, `vip2ip`, `ip2ip`) with full-stack protocol checking |
+| `test_apb_csr.py` | standalone `ualink_csr` APB3 register suite driven from `spec/yaml/csr.yaml`: reset values, `const`/`rw`/`wo`/`wp`/`ro`/`w1c`/`cnt` fields, IRQ masking, unmapped `pslverr`, and `ApbChecker` (`APB-1..3`) |
+| `test_efficiency.py` | sustained bandwidth and protocol efficiency across `upli`/`tl`/`dl`/`pl` (`ip2ip` and `vip2ip`) for 256 B writes, 64 B writes, 256 B reads, and full-duplex 256 B writes with enforced UPLI / TL / DL / PMA wire floors |
 
 ## Next
 
 1. Remaining UPLI coverage holes: UPLI Write Messages and VDC (need vendor definitions).
-2. Active TL-DL / switch-port stimulus agents (the passive full-stack checkers are live on all system testbenches).
+2. Switch-port active B2B peers (multi-port switch topology extensions on `ualink_vip/b2b`).
