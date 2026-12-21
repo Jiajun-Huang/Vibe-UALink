@@ -137,7 +137,7 @@ module rs_rx
         if (mode_n == R_CTRL && (k == C_DATA || (k == C_AM && !clast_am_n) ||
                                  (k != C_AM && k != C_START && base_n != C_START && base_n != k))) begin
           ev = chunk_event(cam_n, base_n, cnt_n, cplid_v_n, cplid_n, 1'b1);
-          if (ev == EV_AM0 || ev == EV_AM1) plid_seen_n = plid_seen_n || fs_n == F_FAULT;
+          if (ev == EV_AM0 || ev == EV_AM1) plid_seen_n = plid_seen_n || lf_n == LF_LOCAL;
           if (ev != EV_NOP) begin
             evs[3'(nev)] = ev;
             nev      = nev + 4'd1;
@@ -180,7 +180,7 @@ module rs_rx
           in_am      = cam_n;
           if (cnt_n == 7'(FLIT_BLOCKS)) begin
             ev = chunk_event(cam_n, base_n, cnt_n, cplid_v_n, cplid_n, 1'b0);
-            if (ev == EV_AM0 || ev == EV_AM1) plid_seen_n = plid_seen_n || fs_n == F_FAULT;
+            if (ev == EV_AM0 || ev == EV_AM1) plid_seen_n = plid_seen_n || lf_n == LF_LOCAL;
             if (ev != EV_NOP) begin
               evs[3'(nev)] = ev;
               nev      = nev + 4'd1;
@@ -211,14 +211,19 @@ module rs_rx
             col_n     = '0;
           end
         end else if (!in_am) begin
-          col_n = col_n + 8'd1;
-          if (int'(col_n) > COL_MAX && fs_n != F_INIT &&
-              !(fs_n == F_FAULT && lf_n == LF_LOCAL && cfg_resil && !plid_seen_n)) begin
-            fs_n      = F_INIT;
-            lf_n      = LF_OK;
-            lseq_n    = LF_OK;
-            seq_cnt_n = '0;
-            col_n     = '0;
+          if (col_n <= 8'(COL_MAX)) col_n = col_n + 8'd1;
+          if (int'(col_n) > COL_MAX && fs_n != F_INIT) begin
+            if (lf_n == LF_LOCAL && cfg_resil && !plid_seen_n) begin
+              fs_n      = F_FAULT;
+              lseq_n    = LF_LOCAL;
+              seq_cnt_n = '0;
+            end else begin
+              fs_n      = F_INIT;
+              lf_n      = LF_OK;
+              lseq_n    = LF_OK;
+              seq_cnt_n = '0;
+              col_n     = '0;
+            end
           end
         end
       end
