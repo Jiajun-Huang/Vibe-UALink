@@ -36,6 +36,21 @@ def test_tl_loop(auth):
     run("tb_tl_loop", TL_SRC + [TB / "tb_tl_loop.sv"], "blk_tl_loop", f"blk_tl_loop_auth{auth}", {"AUTH": auth})
 
 
+def test_tl_auth_wrrsp_order():
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_spec", "blk_tl_auth_wrrsp_order",
+        dict(AUTH=1), testcase=["TlAuthWrRspOrderTest"])
+
+
+def test_tl_rx_spec_checks():
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_spec", "blk_tl_rx_spec_checks",
+        dict(AUTH=1), testcase=["TlRxSpecChecksTest"])
+
+
+def test_tl_shared_data_buf():
+    run("ualink_tl", TL_SRC, "blk_tl_spec", "blk_tl_shared_data_buf",
+        dict(REQ_Q=8, RSP_Q=8, REQ_DATA=16, RSP_DATA=16), testcase=["TlSharedDataBufTest"])
+
+
 def test_dl_pair():
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))
