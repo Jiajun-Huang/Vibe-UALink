@@ -174,7 +174,7 @@ module sec_port
                 j.mask[8*pos +: 32] = 32'h3FFF;
                 pos += 4;
               end
-              if (hbe && !t.err[i]) begin
+              if (hbe) begin
                 j.msg[8*pos +: 64]  = t.be[i];
                 j.mask[8*pos +: 64] = '1;
                 pos += 8;
@@ -229,7 +229,7 @@ module sec_port
               am = o[8*pos +: 32];
               pos += 4;
             end
-            if (hbe && !t.err[i]) begin
+            if (hbe) begin
               t.be[i] = o[8*pos +: 64];
               pos += 8;
             end
@@ -613,7 +613,7 @@ module sec_port
           if (ta_orig_pop || ta_rdc_pop) begin
             tb_q.dat[tcnt_q[1:0]]  <= ta_orig_pop ? (a_orig.error ? 512'b0 : a_orig.data)
                                                   : (a_rd.data_error ? 512'b0 : a_rd.data);
-            tb_q.be[tcnt_q[1:0]]   <= (ta_orig_pop && !a_orig.error) ? a_orig.byte_en : 64'b0;
+            tb_q.be[tcnt_q[1:0]]   <= ta_orig_pop ? a_orig.byte_en : 64'b0;
             tb_q.err[tcnt_q[1:0]]  <= ta_orig_pop ? a_orig.error : a_rd.data_error;
             tb_q.off[tcnt_q[1:0]]  <= ta_orig_pop ? a_orig.offset : a_rd.offset;
             tb_q.last[tcnt_q[1:0]] <= ta_orig_pop ? a_orig.last : a_rd.last;

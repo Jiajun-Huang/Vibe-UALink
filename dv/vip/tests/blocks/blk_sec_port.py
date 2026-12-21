@@ -201,7 +201,7 @@ def expect(t: Txn) -> Txn:
     """What the far accelerator must see: the original, poisoned beats zeroed (8.5.5)."""
     if t.kind == "req":
         return Txn("req", replace(t.hdr, auth_tag=0),
-                   [replace(b, data=0, byte_en=0) if b.poison else b for b in t.beats])
+                   [replace(b, data=0) if b.poison else b for b in t.beats])
     return Txn(t.kind, replace(t.hdr, auth_tag=0))
 
 
@@ -295,7 +295,8 @@ async def run(dut, cfg: SecCfg, n: int, swap_at: int | None = None, tamper_at: i
                                  f"{ {pid: [(d.stage, d.ctr) for d in p.rx.values()] for pid, p in peers.items()} } tx "
                                  f"{ {pid: [(d.stage, d.ctr) for d in p.tx.values()] for pid, p in peers.items()} }; "
                                  f"rb kind {(rb >> (bits(dut.rb_q).bit_length() and 0))}")
-        if issued < n and len(expected) < 24 and rng.random() < 0.3:
+        live = sum(1 for k in expected if not (stopped and k[0] == X and k[2] == "rsp" and k[1] in x_to_c))
+        if issued < n and live < 24 and rng.random() < 0.3:
             issued += 1
             if rng.random() < 0.5:                     # X -> a peer
                 dst = rng.choice(PEERS)[0]

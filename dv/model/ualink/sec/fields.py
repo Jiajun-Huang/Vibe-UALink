@@ -146,7 +146,7 @@ def req_msg(r: Req, beats: list[Beat]) -> bytes:
             out += data_bytes(b.data)
         if i == 0:
             out += addr_msg(r.addr)
-        if has_be(r.cmd) and not b.poison:
+        if has_be(r.cmd):
             out += be_bytes(b.byte_en)
     return out
 

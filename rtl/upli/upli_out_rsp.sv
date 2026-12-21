@@ -64,7 +64,6 @@ module upli_out_rsp
   end
 
   logic [NUM_PORTS-1:0][1:0] rem_q;
-  logic [NUM_PORTS-1:0]      cls_q;
   logic [1:0]                p;
   logic [PW-1:0]             pi;     // index of the per-port arrays
   logic                      act_rd, act_wr, rd_pool_sel, rd_ok;
@@ -85,12 +84,12 @@ module upli_out_rsp
     rb_pop      = '0;
     in_wr_ready = '0;
     g           = {1'b0, rb_head[pi].num_beats} + 3'd1;
-    rd_pool_sel = rd_vcc[p][rb_head[pi].vc] < CNT_W'(g);
-    rd_ok       = rd_vcc[p][rb_head[pi].vc] >= CNT_W'(g) || rd_pool[p] >= CNT_W'(g);
+    rd_pool_sel = rd_vcc[p][rb_head[pi].vc] == '0;
+    rd_ok       = ({1'b0, rd_vcc[p][rb_head[pi].vc]} + {1'b0, rd_pool[p]}) >= (CNT_W + 1)'(g);
     if (act_rd) begin
       if (rem_q[pi] != 2'd0) begin
         rd_vld  = 1'b1;
-        rd.pool = cls_q[pi];
+        rd.pool = rd_pool_sel;
       end else if (rb_valid[pi] && rd_ok && rb_cnt[pi] >= {1'b0, g}) begin
         rd_vld  = 1'b1;
         rd.pool = rd_pool_sel;
@@ -109,13 +108,11 @@ module upli_out_rsp
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       rem_q <= '0;
-      cls_q <= '0;
     end else if (rd_vld) begin
       if (rem_q[pi] != 2'd0) begin
         rem_q[pi] <= rem_q[pi] - 2'd1;
       end else begin
         rem_q[pi] <= 2'(g - 3'd1);
-        cls_q[pi] <= rd_pool_sel;
       end
     end
   end

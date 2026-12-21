@@ -71,7 +71,6 @@ module upli_out_req
 
   // ------------------------------------------------------------------ issue for port `phase`
   logic [NUM_PORTS-1:0][1:0] rem_q;      // OrigData beats still to send for the write in progress
-  logic [NUM_PORTS-1:0]      cls_q;      // its OrigData credit class (1 = pool)
   logic [NUM_PORTS-1:0][1:0] vc_q;       // ... and VC (the request's)
   logic [1:0]                p;
   logic [PW-1:0]             pi;     // index of the per-port arrays
@@ -97,13 +96,13 @@ module upli_out_req
     nb          = is_wr ? {1'b0, h.num_beats} + 3'd1 : 3'd0;
     rq_pool_sel = rq_vc[p][h.vc] == '0;
     rq_ok       = rq_vc[p][h.vc] != '0 || rq_pool[p] != '0;
-    od_pool_sel = od_vc[p][h.vc] < CNT_W'(nb);
-    od_ok       = od_vc[p][h.vc] >= CNT_W'(nb) || od_pool[p] >= CNT_W'(nb);
+    od_pool_sel = od_vc[p][h.vc] == '0;
+    od_ok       = ({1'b0, od_vc[p][h.vc]} + {1'b0, od_pool[p]}) >= (CNT_W + 1)'(nb);
     req.pool    = rq_pool_sel;
     if (act) begin
-      if (rem_q[pi] != 2'd0) begin                   // write in progress: next OrigData beat
+      if (rem_q[pi] != 2'd0) begin                   // write in progress: next OrigData beat (VC first, else pool)
         orig_vld  = 1'b1;
-        orig.pool = cls_q[pi];
+        orig.pool = (od_vc[p][vc_q[pi]] == '0);
         orig.vc   = vc_q[pi];
         ob_pop[pi] = 1'b1;
       end
@@ -125,13 +124,11 @@ module upli_out_req
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       rem_q <= '0;
-      cls_q <= '0;
       vc_q  <= '0;
     end else if (act) begin
       if (rem_q[pi] != 2'd0) rem_q[pi] <= rem_q[pi] - 2'd1;
       if (req_vld && is_wr) begin
         rem_q[pi] <= 2'(nb - 3'd1);
-        cls_q[pi] <= od_pool_sel;
         vc_q[pi]  <= h.vc;
       end
     end

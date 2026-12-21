@@ -46,7 +46,7 @@ def expect(t):
     """What the far accelerator must see: the original, poisoned beats zeroed (8.5.5)."""
     if t.kind == "req":
         return Txn("req", replace(t.hdr, auth_tag=0),
-                   [replace(b, data=0, byte_en=0) if b.poison else b for b in t.beats])
+                   [replace(b, data=0) if b.poison else b for b in t.beats])
     if t.kind == "rdrsp":
         return Txn("rdrsp", replace(t.hdr, auth_tag=0))
     return Txn("wrrsp", replace(t.hdr, auth_tag=0))

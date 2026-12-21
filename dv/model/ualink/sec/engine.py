@@ -157,7 +157,7 @@ class SecPort:
             if i == 0:
                 r.addr = addr_from_msg(r.addr, msg[pos:pos + 4])
                 pos += 4
-            if has_be(r.cmd) and not b.poison:
+            if has_be(r.cmd):
                 b.byte_en = int.from_bytes(msg[pos:pos + 8], "little")
                 pos += 8
             out.append(b)
@@ -165,7 +165,7 @@ class SecPort:
 
     @staticmethod
     def _poison_clear(beats: list[Beat]) -> list[Beat]:
-        return [replace(b, data=0, byte_en=0) if b.poison else b for b in beats]
+        return [replace(b, data=0) if b.poison else b for b in beats]
 
     def _protect(self, t: Txn, peer: int, stream: int, d: Dir) -> Txn:
         iv = iv_acc(self.id, peer, self.port, stream, self.vc, d.ctr[stream])
