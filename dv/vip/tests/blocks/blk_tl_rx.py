@@ -20,7 +20,7 @@ from ualink_vip.tlflit.stim import bits, rand_rdrsp, rand_req, rand_req_m5, rand
 from ualink._gen import TlMsg
 from ualink.tl import AddrCache, Flit, PackerConfig, RxDecoder, TlMessage, TlTxPacker, TxCredits, TxSequencer
 from ualink.tl.halfflit import POISON_MSG
-from ualink.tl.m4 import rdrsp_to_tl, req_to_tl, tl_to_upli_req, tl_to_upli_rsp, wrrsp_to_tl
+from ualink.tl.upli import rdrsp_to_tl, req_to_tl, tl_to_upli_req, tl_to_upli_rsp, wrrsp_to_tl
 
 SEED = int(os.environ.get("SEED", "1"))
 

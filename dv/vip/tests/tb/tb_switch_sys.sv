@@ -1,5 +1,5 @@
 // Four accelerators (ualink_station a0..a3) and one ualink_switch of four stations (s0..s3), NUM_PORTS
-// ports each, for cocotb (dv/cocotb/cocotb_switch.py). Port p of accelerator a is linked to port p of
+// ports each, for cocotb (dv/vip/tests/switch_tests.py). Port p of accelerator a is linked to port p of
 // switch station PERM[a] through a Python PL model; Python agents drive the accelerators' UPLI and
 // Python programs the switch Route Tables.
 module tb_switch_sys

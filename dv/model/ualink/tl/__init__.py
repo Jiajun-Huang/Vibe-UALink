@@ -11,3 +11,5 @@ from .items import TlReq, TlRsp, has_byte_enables  # noqa: F401
 from .packer import PackerConfig, TlTxPacker  # noqa: F401
 from .resources import AddrCache, CreditReturn, CreditReturnQueue, RateLimiter, TxCredits  # noqa: F401
 from .stream import ListSource, RxDecoder, TxSequencer, efficiency  # noqa: F401
+from .upli import (BYTE_EN_ALL, be_chunk, rdrsp_to_tl, req_to_tl, tl_to_upli_req, tl_to_upli_rsp,  # noqa: F401
+                   wrrsp_to_tl)

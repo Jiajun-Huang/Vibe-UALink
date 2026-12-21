@@ -1,4 +1,4 @@
-// ualink_rs alone for cocotb (dv/cocotb/cocotb_rs.py): Python drives the DL side and loops each port's
+// ualink_rs alone for cocotb (dv/vip/tests/blocks/blk_rs.py): Python drives the DL side and loops each port's
 // PCS output back to its input through a PCS / channel model. Blocks are flattened for cocotb.
 module tb_rs
   import rs_pkg::*;

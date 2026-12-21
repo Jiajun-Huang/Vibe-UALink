@@ -1,5 +1,5 @@
 // Two ualink_dl (single port each) for cocotb; the PL between them is modelled in Python
-// (dv/cocotb/cocotb_dl_pair.py). Ports of DL a are prefixed a_, of DL b b_.
+// (dv/vip/tests/blocks/blk_dl_pair.py). Ports of DL a are prefixed a_, of DL b b_.
 module tb_dl_pair #(
     parameter int REPLAY       = 16,
     parameter int R2V          = 3,

@@ -20,7 +20,7 @@ from cocotb.triggers import ClockCycles, FallingEdge
 
 from ualink_vip.tlflit.stim import bits, drive_stream, rand_req_m5, rand_rsp_m5
 from ualink.tl import AddrCache, Flit, RxDecoder, TxCredits, TxSequencer
-from ualink.tl.m4 import rdrsp_to_tl, req_to_tl, tl_to_upli_req, tl_to_upli_rsp, wrrsp_to_tl
+from ualink.tl.upli import rdrsp_to_tl, req_to_tl, tl_to_upli_req, tl_to_upli_rsp, wrrsp_to_tl
 from ualink.tl.packer import PackerConfig, TlTxPacker
 from ualink.tl.resources import CREDIT_CLASSES, CREDIT_KEYS
 

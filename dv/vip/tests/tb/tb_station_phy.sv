@@ -1,6 +1,6 @@
 // Two ualink_station_phy (a, b) for cocotb: like tb_station_rs, but each station ends at its own PCS and
 // RS-FEC, and Python links PL q of a and b at the PMA interface through the PMA / SerDes / channel model
-// (544-bit words: dv/cocotb/phy_pl.py).
+// (544-bit words: ualink_vip.pl.PmaPl).
 // DL_RESIL = 1: Link Resiliency, each DL on two PLs (2 x NUM_PORTS PLs, PL q of a linked to PL q of b).
 module tb_station_phy
   import ualink_pkg::*;

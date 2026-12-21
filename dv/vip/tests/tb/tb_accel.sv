@@ -1,5 +1,5 @@
-// Two ualink_accel (a, b) for cocotb, linked PL by PL at the PMA (dv/cocotb/phy_pl.py). Management only
-// through each station's APB register space (firmware model: dv/cocotb/apb_fw.py). The testbench adds UPLI
+// Two ualink_accel (a, b) for cocotb, linked PL by PL at the PMA (ualink_vip.pl.PmaPl). Management only
+// through each station's APB register space (firmware model: ualink_vip.apb.Firmware). The testbench adds UPLI
 // parity for the accelerator agents' beats and credit returns, checks the parity the stations generate
 // (P_par_bad, sticky), and injects one parity error on request (P_inj: 1 = OrigData data parity on the
 // next OrigData beat, 2 = Req control parity on the next Req beat; P_inj_done counts injections).

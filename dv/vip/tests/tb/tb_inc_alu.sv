@@ -1,4 +1,4 @@
-// inc_pkg::inc_alu as a combinational block for cocotb (dv/cocotb/cocotb_inc_alu.py).
+// inc_pkg::inc_alu as a combinational block for cocotb (dv/vip/tests/blocks/blk_inc_alu.py).
 module tb_inc_alu
   import inc_pkg::*;
 (

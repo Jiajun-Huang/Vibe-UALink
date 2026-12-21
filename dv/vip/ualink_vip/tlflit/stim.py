@@ -1,6 +1,6 @@
-"""Random UPLI-level stimulus for the M4 TL tests, plus cocotb stream drivers and monitors.
+"""Random UPLI-level stimulus for TL block tests, plus cocotb stream drivers and monitors.
 
-Transactions are UPLI payloads (generated BitStructs); ualink.tl.m4 maps them to TL items.
+Transactions are UPLI payloads (generated BitStructs); ualink.tl.upli maps them to TL items.
 """
 from __future__ import annotations
 

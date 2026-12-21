@@ -22,7 +22,7 @@ from cocotb.triggers import ClockCycles, FallingEdge
 from ualink_vip.tlflit.stim import ALL_BE, bits
 from ualink._gen import ReqCmd, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
 from ualink.tl import AddrCache, Flit, RxDecoder
-from ualink.tl.m4 import tl_to_upli_req
+from ualink.tl.upli import tl_to_upli_req
 
 SEED = int(os.environ.get("SEED", "1"))
 N_REQ = int(os.environ.get("N_REQ", "300"))

@@ -1,6 +1,6 @@
 // Two ualink_station_rs (a, b) for cocotb: like tb_station_pair, but each station ends at its own
 // Reconciliation Sublayer, and Python links port p of a and b at the RS-PCS interface through the PCS /
-// channel model (64B/66B blocks: dv/cocotb/rs_pl.py). Blocks are flattened for cocotb.
+// channel model (64B/66B blocks: ualink_vip.pl.RsPl). Blocks are flattened for cocotb.
 // DL_RESIL = 1: Link Resiliency, each DL on two PLs (2 x NUM_PORTS PLs, PL q of a linked to PL q of b).
 module tb_station_rs
   import ualink_pkg::*;

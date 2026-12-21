@@ -4,18 +4,11 @@ import os
 from pathlib import Path
 
 import pytest
-from cocotb_tools.runner import get_runner
 
+from ualink_vip import sim
 from vip_upli_injections import INJECT_NAMES
 
-SIM = os.environ.get("SIM", "verilator")
-
-
-def wave_args():
-    """FST waveforms with WAVES=1 (the convention of ualink_vip.sim)."""
-    return ["--trace-fst", "--trace-structs"] if os.environ.get("WAVES", "0") not in ("", "0") else []
-
-ROOT = Path(__file__).resolve().parents[3]
+ROOT = sim.ROOT
 HERE = Path(__file__).parent
 
 SOURCES = [
@@ -24,7 +17,6 @@ SOURCES = [
     ROOT / "dv/sva/upli_credit_chk.sv",
     HERE / "tb_upli_vip_b2b.sv",
 ]
-
 
 POSITIVE = ["UpliSmokeTest", "UpliRandTest", "UpliAtomicTest", "UpliIsolateTest", "UpliStressTest"]
 
@@ -45,22 +37,13 @@ def test_upli_vip_inject(inject):
 
 
 def run(chk, np, tests, **env):
-    runner = get_runner(SIM)
-    build_dir = ROOT / "build" / f"vip_upli_chk{chk}"
-    runner.build(
-        sources=SOURCES,
-        hdl_toplevel="tb_upli_vip_b2b",
-        build_dir=build_dir,
-        parameters=dict(CHK=chk),
-        build_args=["--assert", "-Wno-PINCONNECTEMPTY"] + wave_args(),
-    )
-    runner.test(
-        hdl_toplevel="tb_upli_vip_b2b",
-        test_module="vip_upli_selftest",
-        test_dir=build_dir,
-        build_dir=build_dir,
+    sim.run(
+        "tb_upli_vip_b2b",
+        SOURCES,
+        "vip_upli_selftest",
+        f"vip_upli_chk{chk}",
+        params=dict(CHK=chk),
+        env=dict(NUM_PORTS=np, COV_DIR=os.environ.get("COV_DIR", str(ROOT / "build" / "cov")), **env),
         testcase=tests,
-        extra_env={"PYTHONPATH": os.pathsep.join([str(ROOT / "dv/model"), str(ROOT / "dv/vip"), str(HERE)]),
-                   "NUM_PORTS": str(np), "SEED": os.environ.get("SEED", "1"),
-                   "COV_DIR": os.environ.get("COV_DIR", str(ROOT / "build" / "cov")), **env},
+        test_dir=HERE,
     )

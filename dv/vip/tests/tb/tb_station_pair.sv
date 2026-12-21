@@ -1,5 +1,5 @@
 // Two ualink_station (a, b) for cocotb. Port p of station a is linked to port p of station b through
-// a Python PL model; Python accelerator agents drive both UPLI sides (dv/cocotb/cocotb_station.py).
+// a Python PL model; pyuvm accelerator agents drive both UPLI sides (dv/vip/tests/station_tests.py).
 module tb_station_pair
   import ualink_pkg::*;
 #(
