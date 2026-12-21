@@ -4,7 +4,7 @@ from __future__ import annotations
 import cocotb
 import pyuvm
 from cocotb.clock import Clock
-from cocotb.triggers import ClockCycles, FallingEdge
+from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly
 
 from ualink._gen import ReqCmd, RspTypeInfo, UpliReq, UpliWrrsp, WrrspStatus
 from ualink.csr_map import REGS
@@ -73,7 +73,7 @@ async def upli_out_rsp_isolate_pool(dut):
 async def sec_port_spec(dut):
     """CS 8.5.1.1 / 8.5.7.8: unconfigured-peer response bypasses R_GCM; reserved tag >=0x7C0 is blocked."""
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "start", "swap_req",
+    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "start", "swap_req", "cfg_swap_delay",
               "cfg_acc_id", "cfg_port_num", "cfg_peer_id", "cfg_peer_port", "cfg_peer_en",
               "cfg_threshold", "cfg_master",
               "a_req_v", "a_req", "a_orig_v", "a_orig", "a_rd_v", "a_rd", "a_wr_v", "a_wr",
@@ -108,53 +108,60 @@ async def sec_port_spec(dut):
             break
     assert int(dut.ready.value) == 1, "sec_port never became ready"
 
+    async def send_hs(v_sig, r_sig, d_sig, val):
+        v_sig.value = 1
+        d_sig.value = val
+        while True:
+            await ReadOnly()
+            accepted = bool(int(r_sig.value))
+            await FallingEdge(dut.clk)
+            if accepted:
+                break
+        v_sig.value = 0
+
     # Part A (SEC-5): Send request to unconfigured peer dst=15 (passes in clear), then receive plaintext WrRsp
     u_req = UpliReq(port_id=0, src_phys_acc_id=3, dst_phys_acc_id=15, tag=0x20, addr=0x100,
                     cmd=int(ReqCmd.READ), len=15, num_beats=0, attr=0xFF, meta_data=0, vc=0, asi=0)
-    dut.a_req_v.value = 1
-    dut.a_req.value = u_req.pack()
-    await FallingEdge(dut.clk)
-    while not int(dut.a_req_r.value):
-        await FallingEdge(dut.clk)
-    dut.a_req_v.value = 0
+    await send_hs(dut.a_req_v, dut.a_req_r, dut.a_req, u_req.pack())
     await ClockCycles(dut.clk, 10)
     await FallingEdge(dut.clk)
 
     # Return plaintext WrRsp for tag 0x20 -> must bypass R_GCM, no auth_fail, delivered on d_wr!
     u_wr = UpliWrrsp(port_id=0, src_phys_acc_id=15, dst_phys_acc_id=3, tag=0x20,
                      status=int(WrrspStatus.OKAY), rsp_type=int(RspTypeInfo.UNICAST), vc=0)
+    got_d_wr = False
     dut.r_wr_v.value = 1
     dut.r_wr.value = u_wr.pack()
-    got_d_wr = False
-    await FallingEdge(dut.clk)
-    while not int(dut.r_wr_r.value):
+    while True:
+        await ReadOnly()
+        accepted = bool(int(dut.r_wr_r.value))
         await FallingEdge(dut.clk)
+        if accepted:
+            break
     dut.r_wr_v.value = 0
     for _ in range(80):
-        await FallingEdge(dut.clk)
+        await ReadOnly()
         if int(dut.d_wr_v.value):
             got_d_wr = True
             break
+        await FallingEdge(dut.clk)
     assert int(dut.st_auth_fail.value) == 0 and int(dut.st_failed.value) == 0, \
         f"SEC-5: plaintext response for unconfigured peer triggered false auth_fail={int(dut.st_auth_fail.value)} " \
         f"st_failed={int(dut.st_failed.value):#x}"
     assert got_d_wr, "SEC-5: plaintext response for unconfigured peer was dropped"
 
     # Part B (SEC-7c): Accelerator request with reserved KeyDerive tag >= 0x7C0 must be blocked from t_req!
+    await FallingEdge(dut.clk)
     bad_req = UpliReq(port_id=0, src_phys_acc_id=3, dst_phys_acc_id=7, tag=0x7F0, addr=0x100,
                       cmd=int(ReqCmd.READ), len=15, num_beats=0, attr=0xFF, meta_data=0, vc=0, asi=0)
-    dut.a_req_v.value = 1
-    dut.a_req.value = bad_req.pack()
+    await send_hs(dut.a_req_v, dut.a_req_r, dut.a_req, bad_req.pack())
     tx_saw_rsvd = False
-    await FallingEdge(dut.clk)
-    while not int(dut.a_req_r.value):
-        await FallingEdge(dut.clk)
-    dut.a_req_v.value = 0
     for _ in range(100):
-        await FallingEdge(dut.clk)
+        await ReadOnly()
         if int(dut.t_req_v.value) and UpliReq.unpack(int(dut.t_req.value)).tag == 0x7F0:
             tx_saw_rsvd = True
             break
+        await FallingEdge(dut.clk)
     assert (int(dut.st_err.value) >> 1) & 1, "SEC-7c: reserved tag did not set st_err[1]"
     assert not tx_saw_rsvd, "SEC-7c: accelerator request with reserved tag 0x7F0 was transmitted on t_req"
 

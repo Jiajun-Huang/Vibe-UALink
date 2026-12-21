@@ -19,6 +19,7 @@ module ualink_csr (
     output logic [0:0] cfg_rs_ram_en,
     output logic [0:0] cfg_recover_en,
     output logic [0:0] ras_en,
+    output logic [0:0] ras_data_as_ctl,
     output logic [3:0] dl_fw_enable,
     output logic [3:0] dl_err_inject,
     output logic [3:0] lw_req,
@@ -28,9 +29,13 @@ module ualink_csr (
     output logic [0:0] cnt_clr,
     output logic [15:0] lw_tgt,
     output logic [3:0] lw_prio,
-    output logic [5:0] irq_en,
-    output logic [5:0] irq_status,
-    output logic [18:0] par_err_log,
+    output logic [8:0] irq_en,
+    output logic [8:0] irq_status,
+    output logic [0:0] lw_nack0,
+    output logic [0:0] lw_nack1,
+    output logic [0:0] lw_nack2,
+    output logic [0:0] lw_nack3,
+    output logic [21:0] par_err_log,
     output logic [0:0] sec_en,
     output logic [0:0] sec_enc,
     output logic [0:0] sec_auth,
@@ -44,6 +49,7 @@ module ualink_csr (
     output logic [9:0] sec_peer_id1,
     output logic [9:0] sec_peer_port1,
     output logic [0:0] sec_peer_en1,
+    output logic [15:0] sec_swap_delay,
     output logic [31:0] sec_mk0,
     output logic [31:0] sec_mk1,
     output logic [31:0] sec_mk2,
@@ -83,7 +89,7 @@ module ualink_csr (
     input  logic [3:0][31:0] fec_corr_sym,
     input  sec_cfg_pkg::sec_stat_t sec_stat,
     input  ras_pkg::ras_stat_t ras_stat,
-    input  logic [18:0] par_err,
+    input  logic [21:0] par_err,
     output logic        irq
 );
   logic wr;
@@ -147,6 +153,8 @@ module ualink_csr (
   localparam logic [11:0] A_SEC_PEER1 = 12'h40c;
   localparam logic [11:0] A_SEC_STATUS = 12'h410;
   localparam logic [11:0] A_SEC_SWAPS = 12'h414;
+  localparam logic [11:0] A_SEC_SWAPS2 = 12'h418;
+  localparam logic [11:0] A_SEC_SWAP_DELAY = 12'h41c;
   localparam logic [11:0] A_SEC_CNT_P0 = 12'h420;
   localparam logic [11:0] A_SEC_CNT_P1 = 12'h424;
   localparam logic [11:0] A_SEC_CNT_P2 = 12'h428;
@@ -168,19 +176,32 @@ module ualink_csr (
   localparam logic [11:0] A_SEC_MK14 = 12'h478;
   localparam logic [11:0] A_SEC_MK15 = 12'h47c;
 
-  logic       first_q;
+  logic       first_q, sec_af_q, tl_e_q, rs_e_q;
   logic [3:0] up_q;
-  logic [5:0] irq_set;
+  logic [8:0] irq_set;
+  logic       sec_af_now, tl_e_now, rs_e_now;
+  assign sec_af_now = (sec_stat.auth_fail[0] != '0) || (sec_stat.auth_fail[1] != '0) ||
+                      (sec_stat.auth_fail[2] != '0) || (sec_stat.auth_fail[3] != '0);
+  assign tl_e_now   = (|tl_err[0]) || (|tl_err[1]) || (|tl_err[2]) || (|tl_err[3]);
+  assign rs_e_now   = (|rs_err[0]) || (|rs_err[1]) || (|rs_err[2]) || (|rs_err[3]) ||
+                      (|dl_res_err[0]) || (|dl_res_err[1]) || (|dl_res_err[2]) || (|dl_res_err[3]);
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      first_q <= 1'b0;
-      up_q    <= '0;
+      first_q  <= 1'b0;
+      sec_af_q <= 1'b0;
+      tl_e_q   <= 1'b0;
+      rs_e_q   <= 1'b0;
+      up_q     <= '0;
     end else begin
-      first_q <= ras_stat.first_vld;
-      up_q    <= link_up;
+      first_q  <= ras_stat.first_vld;
+      sec_af_q <= sec_af_now;
+      tl_e_q   <= tl_e_now;
+      rs_e_q   <= rs_e_now;
+      up_q     <= link_up;
     end
   end
-  assign irq_set = {link_up ^ up_q, |par_err, ras_stat.first_vld && !first_q};
+  assign irq_set = {rs_e_now && !rs_e_q, tl_e_now && !tl_e_q, sec_af_now && !sec_af_q,
+                    link_up ^ up_q, |par_err, ras_stat.first_vld && !first_q};
 
   always_ff @(posedge clk) begin
     if (!rst_n) cfg_dev_id <= 10'd0;
@@ -197,6 +218,10 @@ module ualink_csr (
   always_ff @(posedge clk) begin
     if (!rst_n) ras_en <= 1'd1;
     else if (wr && paddr == A_CFG) ras_en <= pwdata[18:18];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) ras_data_as_ctl <= 1'd0;
+    else if (wr && paddr == A_CFG) ras_data_as_ctl <= pwdata[19:19];
   end
   always_ff @(posedge clk) begin
     if (!rst_n) dl_fw_enable <= '0;
@@ -235,12 +260,28 @@ module ualink_csr (
     else if (wr && paddr == A_LW_CFG) lw_prio <= pwdata[19:16];
   end
   always_ff @(posedge clk) begin
-    if (!rst_n) irq_en <= 6'd0;
-    else if (wr && paddr == A_IRQ_EN) irq_en <= pwdata[5:0];
+    if (!rst_n) irq_en <= 9'd0;
+    else if (wr && paddr == A_IRQ_EN) irq_en <= pwdata[8:0];
   end
   always_ff @(posedge clk) begin
     if (!rst_n) irq_status <= '0;
-    else irq_status <= (irq_status & ~((wr && paddr == A_IRQ_STATUS) ? pwdata[5:0] : '0)) | 6'(irq_set);
+    else irq_status <= (irq_status & ~((wr && paddr == A_IRQ_STATUS) ? pwdata[8:0] : '0)) | 9'(irq_set);
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) lw_nack0 <= '0;
+    else lw_nack0 <= (lw_nack0 & ~((wr && paddr == A_LINK_P0) ? pwdata[6:6] : '0)) | 1'(lw_nack[0]);
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) lw_nack1 <= '0;
+    else lw_nack1 <= (lw_nack1 & ~((wr && paddr == A_LINK_P1) ? pwdata[6:6] : '0)) | 1'(lw_nack[1]);
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) lw_nack2 <= '0;
+    else lw_nack2 <= (lw_nack2 & ~((wr && paddr == A_LINK_P2) ? pwdata[6:6] : '0)) | 1'(lw_nack[2]);
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) lw_nack3 <= '0;
+    else lw_nack3 <= (lw_nack3 & ~((wr && paddr == A_LINK_P3) ? pwdata[6:6] : '0)) | 1'(lw_nack[3]);
   end
   logic [15:0] ev_bad_rx0;
   always_ff @(posedge clk) begin
@@ -404,7 +445,7 @@ module ualink_csr (
   end
   always_ff @(posedge clk) begin
     if (!rst_n) par_err_log <= '0;
-    else par_err_log <= (par_err_log & ~((wr && paddr == A_PAR_ERR) ? pwdata[18:0] : '0)) | 19'(par_err);
+    else par_err_log <= (par_err_log & ~((wr && paddr == A_PAR_ERR) ? pwdata[21:0] : '0)) | 22'(par_err);
   end
   always_ff @(posedge clk) begin
     if (!rst_n) sec_en <= 1'd0;
@@ -457,6 +498,10 @@ module ualink_csr (
   always_ff @(posedge clk) begin
     if (!rst_n) sec_peer_en1 <= 1'd0;
     else if (wr && paddr == A_SEC_PEER1) sec_peer_en1 <= pwdata[31:31];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_swap_delay <= 16'd0;
+    else if (wr && paddr == A_SEC_SWAP_DELAY) sec_swap_delay <= pwdata[15:0];
   end
   always_ff @(posedge clk) begin
     if (!rst_n) sec_mk0 <= 32'd0;
@@ -537,6 +582,7 @@ module ualink_csr (
         prdata[16:16] = cfg_rs_ram_en;
         prdata[17:17] = cfg_recover_en;
         prdata[18:18] = ras_en;
+        prdata[19:19] = ras_data_as_ctl;
       end
       A_CTRL: begin
       end
@@ -545,10 +591,10 @@ module ualink_csr (
         prdata[19:16] = lw_prio;
       end
       A_IRQ_EN: begin
-        prdata[5:0] = irq_en;
+        prdata[8:0] = irq_en;
       end
       A_IRQ_STATUS: begin
-        prdata[5:0] = irq_status;
+        prdata[8:0] = irq_status;
       end
       A_UPLI_ERR: begin
         prdata[7:0] = upli_err;
@@ -559,7 +605,7 @@ module ualink_csr (
         prdata[3:3] = tl_peer_init_done[0];
         prdata[4:4] = lw_busy[0];
         prdata[5:5] = lw_lock[0];
-        prdata[6:6] = lw_nack[0];
+        prdata[6:6] = lw_nack0;
         prdata[11:8] = lw_cur[0];
         prdata[14:12] = dl_sub_state[0][0];
         prdata[18:16] = dl_sub_state[0][1];
@@ -571,7 +617,7 @@ module ualink_csr (
         prdata[3:3] = tl_peer_init_done[1];
         prdata[4:4] = lw_busy[1];
         prdata[5:5] = lw_lock[1];
-        prdata[6:6] = lw_nack[1];
+        prdata[6:6] = lw_nack1;
         prdata[11:8] = lw_cur[1];
         prdata[14:12] = dl_sub_state[1][0];
         prdata[18:16] = dl_sub_state[1][1];
@@ -583,7 +629,7 @@ module ualink_csr (
         prdata[3:3] = tl_peer_init_done[2];
         prdata[4:4] = lw_busy[2];
         prdata[5:5] = lw_lock[2];
-        prdata[6:6] = lw_nack[2];
+        prdata[6:6] = lw_nack2;
         prdata[11:8] = lw_cur[2];
         prdata[14:12] = dl_sub_state[2][0];
         prdata[18:16] = dl_sub_state[2][1];
@@ -595,7 +641,7 @@ module ualink_csr (
         prdata[3:3] = tl_peer_init_done[3];
         prdata[4:4] = lw_busy[3];
         prdata[5:5] = lw_lock[3];
-        prdata[6:6] = lw_nack[3];
+        prdata[6:6] = lw_nack3;
         prdata[11:8] = lw_cur[3];
         prdata[14:12] = dl_sub_state[3][0];
         prdata[18:16] = dl_sub_state[3][1];
@@ -758,7 +804,7 @@ module ualink_csr (
         prdata[31:0] = ras_stat.poison_cnt;
       end
       A_PAR_ERR: begin
-        prdata[18:0] = par_err_log;
+        prdata[21:0] = par_err_log;
       end
       A_SEC_CTRL: begin
         prdata[0:0] = sec_en;
@@ -787,6 +833,13 @@ module ualink_csr (
       A_SEC_SWAPS: begin
         prdata[15:0] = sec_stat.swaps[0];
         prdata[31:16] = sec_stat.swaps[1];
+      end
+      A_SEC_SWAPS2: begin
+        prdata[15:0] = sec_stat.swaps[2];
+        prdata[31:16] = sec_stat.swaps[3];
+      end
+      A_SEC_SWAP_DELAY: begin
+        prdata[15:0] = sec_swap_delay;
       end
       A_SEC_CNT_P0: begin
         prdata[15:0] = sec_stat.rolls[0];

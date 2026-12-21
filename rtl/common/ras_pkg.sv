@@ -5,10 +5,11 @@
 package ras_pkg;
   // control, from configuration (ualink_csr) and the UPLI parity checker (upli_parity)
   typedef struct packed {
-    logic en;             // enter TL Drop Mode on errors (else errors are only logged)
-    logic clr;            // pulse: leave Drop Mode, clear the log (firmware recovery, after the cleanup)
-    logic ext_ctl_err;    // pulse: UPLI Control Error found at the interface (parity)
-    logic ext_poison;     // pulse: a UPLI Data Error poisoned a beat
+    logic       en;              // enter TL Drop Mode on errors (else errors are only logged)
+    logic       clr;             // pulse: leave Drop Mode, clear the log (firmware recovery, after the cleanup)
+    logic       data_err_as_ctl; // CS 3.1.4.1: escalate UPLI Data Errors to Control Errors (Drop Mode)
+    logic       ext_ctl_err;     // pulse: UPLI Control Error found at the interface (parity)
+    logic [1:0] ext_poison;      // per-channel pulses: [0] OrigData data/BE error, [1] RdRsp data error
   } ras_ctl_t;
 
   localparam logic RAS_LINK_DOWN = 1'b0;   // first error types

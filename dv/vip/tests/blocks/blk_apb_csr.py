@@ -255,15 +255,17 @@ class ApbCsrRoW1cIrqTest(ApbCsrBase):
         assert (await self.rd("PAR_ERR")) == (0, 0)
 
         irq_st, _ = await self.rd("IRQ_STATUS")
-        assert irq_st == ((0b1011 << 2) | 0b10), f"IRQ_STATUS={irq_st:#x}"
+        # link_up (0b1011 << 2) | par_err (bit 1) | tl_err (bit 7)
+        exp_irq = (0b1011 << 2) | 0b10 | (1 << 7)
+        assert irq_st == exp_irq, f"IRQ_STATUS={irq_st:#x}, expected {exp_irq:#x}"
         assert int(dut.irq.value) == 0, "irq asserted while IRQ_EN == 0"
         await self.wr("IRQ_EN", 0b00_0010)
         assert int(dut.irq.value) == 1, "irq not asserted after enabling pending bit"
         await self.wr("IRQ_STATUS", 0b00_0010)
         await FallingEdge(dut.clk)
         assert int(dut.irq.value) == 0, "irq stayed high after clearing enabled bit"
-        assert (await self.rd("IRQ_STATUS")) == (0b1011 << 2, 0)
-        await self.wr("IRQ_STATUS", 0x3F)
+        assert (await self.rd("IRQ_STATUS")) == (exp_irq & ~0b10, 0)
+        await self.wr("IRQ_STATUS", 0x1FF)
         assert (await self.rd("IRQ_STATUS")) == (0, 0)
 
         await self.stop_apb()
@@ -311,7 +313,7 @@ class ApbCsrCntAndUnmappedTest(ApbCsrBase):
         # 2. Unmapped address sweep: read and write must return pslverr=1 in access phase ONLY (APB-3)
         mapped = {a for a, _ in REGS.values()}
         unmapped = [0x001, 0x002, 0x01C, 0x020, 0x03C, 0x050, 0x070, 0x090, 0x0FC,
-                    0x10C, 0x140, 0x240, 0x310, 0x3FC, 0x418, 0x430, 0x480, 0x800, 0xFFC]
+                    0x10C, 0x140, 0x240, 0x310, 0x3FC, 0x430, 0x480, 0x800, 0xFFC]
         for a in unmapped:
             assert a not in mapped
             got, err = await self.rd(a)

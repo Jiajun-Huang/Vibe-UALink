@@ -10,14 +10,16 @@ module tb_apb_csr (
 
   // CSR outputs
   logic [9:0]  cfg_dev_id;
-  logic [0:0]  cfg_rs_ram_en, cfg_recover_en, ras_en;
+  logic [0:0]  cfg_rs_ram_en, cfg_recover_en, ras_en, ras_data_as_ctl;
   logic [3:0]  dl_fw_enable, dl_err_inject, lw_req, lw_lock_clr;
   logic [0:0]  ras_clr, fec_cnt_clr, cnt_clr;
   logic [15:0] lw_tgt;
   logic [3:0]  lw_prio;
-  logic [5:0]  irq_en, irq_status;
-  logic [18:0] par_err_log;
+  logic [8:0]  irq_en, irq_status;
+  logic [0:0]  lw_nack0, lw_nack1, lw_nack2, lw_nack3;
+  logic [21:0] par_err_log;
   logic [0:0]  sec_en, sec_enc, sec_auth, sec_pcrc, sec_start, sec_swap;
+  logic [15:0] sec_swap_delay;
   logic [31:0] sec_threshold;
   logic [9:0]  sec_peer_id0, sec_peer_port0, sec_peer_id1, sec_peer_port1;
   logic [0:0]  sec_peer_en0, sec_peer_en1;
@@ -38,17 +40,17 @@ module tb_apb_csr (
   logic [3:0][31:0]     fec_corr_cw, fec_uncorr_cw, fec_corr_sym;
   sec_cfg_pkg::sec_stat_t sec_stat;
   ras_pkg::ras_stat_t     ras_stat;
-  logic [18:0]          par_err;
+  logic [21:0]          par_err;
 
   ualink_csr u_dut (
       .clk, .rst_n,
       .psel(a_psel), .penable(a_penable), .pwrite(a_pwrite), .paddr(a_paddr),
       .pwdata(a_pwdata), .prdata(a_prdata), .pready(a_pready), .pslverr(a_pslverr),
-      .cfg_dev_id, .cfg_rs_ram_en, .cfg_recover_en, .ras_en,
+      .cfg_dev_id, .cfg_rs_ram_en, .cfg_recover_en, .ras_en, .ras_data_as_ctl,
       .dl_fw_enable, .dl_err_inject, .lw_req, .lw_lock_clr,
       .ras_clr, .fec_cnt_clr, .cnt_clr, .lw_tgt, .lw_prio,
-      .irq_en, .irq_status, .par_err_log,
-      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_start, .sec_swap,
+      .irq_en, .irq_status, .lw_nack0, .lw_nack1, .lw_nack2, .lw_nack3, .par_err_log,
+      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_start, .sec_swap, .sec_swap_delay,
       .sec_threshold,
       .sec_peer_id0, .sec_peer_port0, .sec_peer_en0,
       .sec_peer_id1, .sec_peer_port1, .sec_peer_en1,

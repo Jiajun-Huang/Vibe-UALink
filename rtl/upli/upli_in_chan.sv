@@ -40,7 +40,7 @@ module upli_in_chan #(
 
   logic [3:0]      free_vld, free_pool;
   logic [3:0][1:0] free_vc;
-  logic [3:0]      rcv_err, r_vld;
+  logic [3:0]      rcv_err, r_vld, r_init_done;
   logic            bad_port, ovf;
   logic [NUM_PORTS-1:0] in_rdy;
 
@@ -72,12 +72,13 @@ module upli_in_chan #(
       .clk, .rst_n, .credit_en,
       .beat_vld, .beat_port, .beat_vc, .beat_pool,
       .free_vld, .free_pool, .free_vc,
-      .cr_vld(r_vld), .cr_pool, .cr_vc, .cr_num, .cr_init_done, .err(rcv_err),
+      .cr_vld(r_vld), .cr_pool, .cr_vc, .cr_num, .cr_init_done(r_init_done), .err(rcv_err),
       .dbg_pend(), .dbg_grant()
   );
   /* verilator lint_on PINCONNECTEMPTY */
   for (genvar p = 0; p < 4; p++) begin : g_cr
-    assign cr_vld[p] = r_vld[p] && p < NUM_PORTS;
+    assign cr_vld[p]       = r_vld[p] && p < NUM_PORTS;
+    assign cr_init_done[p] = r_init_done[p] && p < NUM_PORTS;
   end
 
   assign bad_port = beat_vld && int'(beat_port) >= NUM_PORTS;

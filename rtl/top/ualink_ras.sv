@@ -28,11 +28,14 @@ module ualink_ras
   logic          ctl_q, pois_q, fvld_q, ftype_q;
   logic [1:0]    fport_q;
   logic [31:0]   dcnt_q, pcnt_q;
-  logic          err_now;
+  logic          err_now, poison_any;
   logic [1:0]    down_port;
+  logic [5:0]    poison_inc;
 
-  assign down_ev = up_q & ~link_up;
-  assign err_now = |down_ev || int_ctl_err || ctl.ext_ctl_err;
+  assign down_ev    = up_q & ~link_up;
+  assign poison_any = |ctl.ext_poison;
+  assign poison_inc = {5'b0, ctl.ext_poison[0]} + {5'b0, ctl.ext_poison[1]};
+  assign err_now    = |down_ev || int_ctl_err || ctl.ext_ctl_err || (ctl.data_err_as_ctl && poison_any);
 
   always_comb begin
     down_port = '0;
@@ -60,8 +63,8 @@ module ualink_ras
       pcnt_q  <= '0;
     end else begin
       ldown_q <= ldown_q | down_ev;
-      ctl_q   <= ctl_q | int_ctl_err | ctl.ext_ctl_err;
-      pois_q  <= pois_q | ctl.ext_poison;
+      ctl_q   <= ctl_q | int_ctl_err | ctl.ext_ctl_err | (ctl.data_err_as_ctl && poison_any);
+      pois_q  <= pois_q | poison_any;
       if (ctl.en && err_now) drop_q <= '1;
       iso_q   <= (iso_q & ~iso_ready) | (ctl.en ? down_ev : '0);
       isent_q <= isent_q | (iso_q & iso_ready);
@@ -71,7 +74,7 @@ module ualink_ras
         fport_q <= down_port;
       end
       dcnt_q <= sat_add(dcnt_q, drop_beats);
-      pcnt_q <= sat_add(pcnt_q, 6'(ctl.ext_poison));
+      pcnt_q <= sat_add(pcnt_q, poison_inc);
     end
   end
 

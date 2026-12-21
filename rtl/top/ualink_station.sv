@@ -197,13 +197,41 @@ module ualink_station
       .cr_init_done(c_wr_cr.init_done), .err(in_err[3])
   );
 
+  // Keep already-admitted write/read-response data beats flowing while the link is up so tl_tx
+  // never leaves an open multi-HF transaction wedged on the TL wire when Control-Error Drop Mode fires.
+  logic signed [NP-1:0][6:0] orig_bal_q;
+  logic        [NP-1:0][2:0] rd_rem_q;
+  logic        [NP-1:0]      drop_orig, drop_rd;
+  for (genvar p = 0; p < NP; p++) begin : g_drop_fin
+    logic req_has_data;
+    logic signed [6:0] o_add, o_sub;
+    assign req_has_data = req_cmd_data_kind(tl_req_d[p].cmd) != REQ_DATA_NONE;
+    assign drop_orig[p] = drop[p] && !(link_up[p] && ($signed(orig_bal_q[p]) > 7'sd0));
+    assign drop_rd[p]   = drop[p] && !(link_up[p] && (rd_rem_q[p] != '0));
+    assign o_add        = (tl_req_v[p] && tl_req_r[p] && req_has_data)
+                        ? $signed({4'b0, tl_req_d[p].num_beats} + 7'd1) : 7'sd0;
+    assign o_sub        = (tl_orig_v[p] && tl_orig_r[p]) ? 7'sd1 : 7'sd0;
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        orig_bal_q[p] <= '0;
+        rd_rem_q[p]   <= '0;
+      end else begin
+        orig_bal_q[p] <= $signed(orig_bal_q[p]) + o_add - o_sub;
+        if (tl_rd_v[p] && tl_rd_r[p]) begin
+          if (rd_rem_q[p] == '0) rd_rem_q[p] <= {1'b0, tl_rd_d[p].num_beats};
+          else                   rd_rem_q[p] <= rd_rem_q[p] - 3'd1;
+        end
+      end
+    end
+  end
+
   assign tl_req_v  = up_req_v & ~drop;
-  assign tl_orig_v = up_orig_v & ~drop;
-  assign tl_rd_v   = up_rd_v & ~drop;
+  assign tl_orig_v = up_orig_v & ~drop_orig;
+  assign tl_rd_v   = up_rd_v & ~drop_rd;
   assign tl_wr_v   = up_wr_v & ~drop;
   assign up_req_r  = tl_req_r | drop;
-  assign up_orig_r = tl_orig_r | drop;
-  assign up_rd_r   = tl_rd_r | drop;
+  assign up_orig_r = tl_orig_r | drop_orig;
+  assign up_rd_r   = tl_rd_r | drop_rd;
   assign up_wr_r   = tl_wr_r | drop;
 
   // TDM checks on the inbound channels (Req locks, OrigData is checked against it; responses each)
@@ -309,6 +337,7 @@ module ualink_station
           .cfg_peer_en(sec_cfg.peer_en), .cfg_peer_id(sec_cfg.peer_id),
           .cfg_peer_port(peer_port(sec_cfg.peer_port_base, 10'(p))),
           .cfg_master(sec_cfg.master), .start(sec_cfg.start), .swap_req(sec_cfg.swap),
+          .cfg_swap_delay(sec_cfg.swap_delay),
           .ready(sec_ready[p]), .st_rolls(sec_rolls[p]), .st_swaps(sec_swaps[p]), .st_auth_fail(sec_afail[p]),
           .st_failed(sec_failed[p]), .st_err(sec_err[p]),
           .a_req_v(tl_req_v[p]), .a_req_r(tl_req_r[p]), .a_req(tl_req_d[p]),
@@ -398,8 +427,8 @@ module ualink_station
   always_comb begin
     drop_beats = '0;
     for (int p = 0; p < NP; p++) begin
-      drop_beats = drop_beats + 6'(drop[p] && up_req_v[p]) + 6'(drop[p] && up_orig_v[p])
-                 + 6'(drop[p] && up_rd_v[p]) + 6'(drop[p] && up_wr_v[p])
+      drop_beats = drop_beats + 6'(drop[p] && up_req_v[p]) + 6'(drop_orig[p] && up_orig_v[p])
+                 + 6'(drop_rd[p] && up_rd_v[p]) + 6'(drop[p] && up_wr_v[p])
                  + 6'(drop[p] && rx_req_v[p]) + 6'(drop[p] && rx_orig_v[p])
                  + 6'(drop[p] && rx_rd_v[p]) + 6'(drop[p] && rx_wr_v[p]);
     end

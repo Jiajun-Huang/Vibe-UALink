@@ -47,10 +47,10 @@ module tb_accel
   logic P``_psel, P``_penable, P``_pwrite, P``_pready, P``_pslverr, P``_irq; \
   logic [11:0] P``_paddr; \
   logic [31:0] P``_pwdata, P``_prdata; \
-  logic [2:0] P``_o_req_par, P``_c_req_par; \
+  logic [3:0] P``_o_req_par, P``_c_req_par; \
   logic [10:0] P``_o_orig_par, P``_c_orig_par; \
-  logic [9:0] P``_o_rd_par, P``_c_rd_par; \
-  logic [1:0] P``_o_wr_par, P``_c_wr_par; \
+  logic [10:0] P``_o_rd_par, P``_c_rd_par; \
+  logic [2:0] P``_o_wr_par, P``_c_wr_par; \
   logic [3:0][1:0] P``_cr_par_in, P``_cr_par_out; \
   logic [3:0] P``_inj; \
   logic [1:0] P``_inj_pend; \
@@ -73,20 +73,21 @@ module tb_accel
       end \
     end \
   end \
-  assign P``_o_req_par = {req_addr_parity(P``_o_req), \
+  assign P``_o_req_par = {req_auth_tag_parity(P``_o_req), req_addr_parity(P``_o_req), \
                           req_parity(P``_o_req) ^ (P``_inj_pend[1] && P``_o_req_vld), P``_o_req_vld}; \
   assign P``_o_orig_par = {origdata_parity(P``_o_orig) ^ 8'(P``_inj_pend[0] && P``_o_orig_vld), \
                            origdata_byte_en_parity(P``_o_orig), origdata_fields_parity(P``_o_orig), P``_o_orig_vld}; \
-  assign P``_c_rd_par = {rdrsp_data_parity(P``_c_rd), rdrsp_parity(P``_c_rd), P``_c_rd_vld}; \
-  assign P``_c_wr_par = {wrrsp_parity(P``_c_wr), P``_c_wr_vld}; \
+  assign P``_c_rd_par = {rdrsp_auth_tag_parity(P``_c_rd), rdrsp_data_parity(P``_c_rd), rdrsp_parity(P``_c_rd), P``_c_rd_vld}; \
+  assign P``_c_wr_par = {wrrsp_auth_tag_parity(P``_c_wr), wrrsp_parity(P``_c_wr), P``_c_wr_vld}; \
   assign P``_cr_par_in = {cr_par(P``_o_wr_cr), cr_par(P``_o_rd_cr), cr_par(P``_c_orig_cr), cr_par(P``_c_req_cr)}; \
   always_ff @(posedge clk) begin \
     if (!rst_n) P``_par_bad <= 1'b0; \
     else if ((P``_o_rd_par[0] != P``_o_rd_vld) || (P``_o_rd_vld && P``_o_rd_par != \
-               {rdrsp_data_parity(P``_o_rd), rdrsp_parity(P``_o_rd), 1'b1}) || \
-             (P``_o_wr_par[0] != P``_o_wr_vld) || (P``_o_wr_vld && P``_o_wr_par[1] != wrrsp_parity(P``_o_wr)) || \
+               {rdrsp_auth_tag_parity(P``_o_rd), rdrsp_data_parity(P``_o_rd), rdrsp_parity(P``_o_rd), 1'b1}) || \
+             (P``_o_wr_par[0] != P``_o_wr_vld) || (P``_o_wr_vld && P``_o_wr_par != \
+               {wrrsp_auth_tag_parity(P``_o_wr), wrrsp_parity(P``_o_wr), 1'b1}) || \
              (P``_c_req_par[0] != P``_c_req_vld) || (P``_c_req_vld && P``_c_req_par != \
-               {req_addr_parity(P``_c_req), req_parity(P``_c_req), 1'b1}) || \
+               {req_auth_tag_parity(P``_c_req), req_addr_parity(P``_c_req), req_parity(P``_c_req), 1'b1}) || \
              (P``_c_orig_par[0] != P``_c_orig_vld) || (P``_c_orig_vld && P``_c_orig_par != \
                {origdata_parity(P``_c_orig), origdata_byte_en_parity(P``_c_orig), \
                 origdata_fields_parity(P``_c_orig), 1'b1}) || \

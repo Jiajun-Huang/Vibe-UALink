@@ -97,10 +97,18 @@ module upli_out_rsp
       rb_pop[pi] = rd_vld;
     end
     if (act_wr && in_wr_valid[pi]) begin
-      wr.pool = wr_vcc[p][in_wr[pi].vc] == '0;
-      if (wr_vcc[p][in_wr[pi].vc] != '0 || wr_pool[p] != '0) begin
-        wr_vld         = 1'b1;
-        in_wr_ready[pi] = 1'b1;
+      if (in_wr[pi].status == WRRSP_STATUS_ISOLATE && in_wr[pi].pool) begin
+        wr.pool = 1'b1;
+        if (wr_pool[p] != '0) begin
+          wr_vld          = 1'b1;
+          in_wr_ready[pi] = 1'b1;
+        end
+      end else begin
+        wr.pool = wr_vcc[p][in_wr[pi].vc] == '0;
+        if (wr_vcc[p][in_wr[pi].vc] != '0 || wr_pool[p] != '0) begin
+          wr_vld          = 1'b1;
+          in_wr_ready[pi] = 1'b1;
+        end
       end
     end
   end

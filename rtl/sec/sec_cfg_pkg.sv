@@ -9,6 +9,7 @@ package sec_cfg_pkg;
     logic                          pcrc;            // PCRC (with authentication)
     logic                          start;           // pulse: derive the initial keys
     logic                          swap;            // pulse: SW key swap
+    logic [15:0]                   swap_delay;      // CS 8.5.7.4.2 swap window delay in cycles (0 = immediate)
     logic [31:0]                   threshold;       // transactions per derived key
     logic [9:0]                    acc_id;          // this accelerator's ID (normally CFG.cfg_dev_id)
     logic [SEC_NPEER-1:0][9:0]     peer_id;

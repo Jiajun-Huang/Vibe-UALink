@@ -41,23 +41,36 @@ inputs:
   fec_corr_sym:      logic [3:0][31:0]
   sec_stat:          sec_cfg_pkg::sec_stat_t
   ras_stat:          ras_pkg::ras_stat_t
-  par_err:           logic [18:0]
+  par_err:           logic [21:0]
 
 # SV lines placed in the module as they are (interrupt sources)
 locals: |
-  logic       first_q;
+  logic       first_q, sec_af_q, tl_e_q, rs_e_q;
   logic [3:0] up_q;
-  logic [5:0] irq_set;
+  logic [8:0] irq_set;
+  logic       sec_af_now, tl_e_now, rs_e_now;
+  assign sec_af_now = (sec_stat.auth_fail[0] != '0) || (sec_stat.auth_fail[1] != '0) ||
+                      (sec_stat.auth_fail[2] != '0) || (sec_stat.auth_fail[3] != '0);
+  assign tl_e_now   = (|tl_err[0]) || (|tl_err[1]) || (|tl_err[2]) || (|tl_err[3]);
+  assign rs_e_now   = (|rs_err[0]) || (|rs_err[1]) || (|rs_err[2]) || (|rs_err[3]) ||
+                      (|dl_res_err[0]) || (|dl_res_err[1]) || (|dl_res_err[2]) || (|dl_res_err[3]);
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      first_q <= 1'b0;
-      up_q    <= '0;
+      first_q  <= 1'b0;
+      sec_af_q <= 1'b0;
+      tl_e_q   <= 1'b0;
+      rs_e_q   <= 1'b0;
+      up_q     <= '0;
     end else begin
-      first_q <= ras_stat.first_vld;
-      up_q    <= link_up;
+      first_q  <= ras_stat.first_vld;
+      sec_af_q <= sec_af_now;
+      tl_e_q   <= tl_e_now;
+      rs_e_q   <= rs_e_now;
+      up_q     <= link_up;
     end
   end
-  assign irq_set = {link_up ^ up_q, |par_err, ras_stat.first_vld && !first_q};
+  assign irq_set = {rs_e_now && !rs_e_q, tl_e_now && !tl_e_q, sec_af_now && !sec_af_q,
+                    link_up ^ up_q, |par_err, ras_stat.first_vld && !first_q};
 
 irq: "|(irq_status & irq_en)"
 
@@ -76,6 +89,7 @@ registers:
       - {name: cfg_rs_ram_en, lsb: 16, width: 1, access: rw, reset: 1, desc: "RS: RAMs after PwrDn (DL/PL 3.3.7)"}
       - {name: cfg_recover_en, lsb: 17, width: 1, access: rw, reset: 1, desc: "DL: Link Resiliency recovery (unfold) allowed"}
       - {name: ras_en, lsb: 18, width: 1, access: rw, reset: 1, desc: "RAS: errors enter TL Drop Mode"}
+      - {name: ras_data_as_ctl, lsb: 19, width: 1, access: rw, reset: 0, desc: "RAS: treat UPLI Data Errors as Control Errors (CS 3.1.4.1)"}
 
   - name: CTRL
     addr: 0x008
@@ -100,14 +114,14 @@ registers:
     addr: 0x010
     desc: Interrupt enables (irq = any enabled IRQ_STATUS bit)
     fields:
-      - {name: irq_en, lsb: 0, width: 6, access: rw}
+      - {name: irq_en, lsb: 0, width: 9, access: rw}
 
   - name: IRQ_STATUS
     addr: 0x014
     desc: Interrupt status
     fields:
-      - {name: irq_status, lsb: 0, width: 6, access: w1c, set: "irq_set",
-         desc: "[0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port"}
+      - {name: irq_status, lsb: 0, width: 9, access: w1c, set: "irq_set",
+         desc: "[0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error"}
 
   - name: UPLI_ERR
     addr: 0x018
@@ -127,7 +141,7 @@ registers:
       - {name: "peer_init{i}", lsb: 3, width: 1, access: ro, src: "tl_peer_init_done[{i}]"}
       - {name: "lw_busy{i}", lsb: 4, width: 1, access: ro, src: "lw_busy[{i}]"}
       - {name: "lw_lock{i}", lsb: 5, width: 1, access: ro, src: "lw_lock[{i}]"}
-      - {name: "lw_nack{i}", lsb: 6, width: 1, access: ro, src: "lw_nack[{i}]"}
+      - {name: "lw_nack{i}", lsb: 6, width: 1, access: w1c, set: "lw_nack[{i}]", desc: "sticky Link Width NACK (write 1 to clear)"}
       - {name: "lw_cur{i}", lsb: 8, width: 4, access: ro, src: "lw_cur[{i}]", desc: "current PL mask"}
       - {name: "sub_a{i}", lsb: 12, width: 3, access: ro, src: "dl_sub_state[{i}][0]"}
       - {name: "sub_b{i}", lsb: 16, width: 3, access: ro, src: "dl_sub_state[{i}][1]"}
@@ -234,8 +248,8 @@ registers:
     addr: 0x30C
     desc: UPLI parity errors found (CS 3.1.1), per check
     fields:
-      - {name: par_err_log, lsb: 0, width: 19, access: w1c, set: "par_err",
-         desc: "control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData"}
+      - {name: par_err_log, lsb: 0, width: 22, access: w1c, set: "par_err",
+         desc: "control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData; auth tag control: [19] ReqAuthTag [20] RdRspAuthTag [21] WrRspAuthTag"}
 
   # ---------------- UALinkSec (CS 8.5; needs the SEC build parameter of ualink_accel)
   - name: SEC_CTRL
@@ -271,10 +285,21 @@ registers:
       - {name: sec_err, lsb: 12, width: 8, access: ro, src: "sec_stat.err", desc: "per port, 2 bits: [0] unknown peer, [1] reserved tag used by the accelerator"}
   - name: SEC_SWAPS
     addr: 0x414
-    desc: Key swaps completed
+    desc: Key swaps completed (ports 0-1)
     fields:
       - {name: sec_swaps0, lsb: 0, width: 16, access: ro, src: "sec_stat.swaps[0]", desc: "port 0"}
       - {name: sec_swaps1, lsb: 16, width: 16, access: ro, src: "sec_stat.swaps[1]", desc: "port 1"}
+  - name: SEC_SWAPS2
+    addr: 0x418
+    desc: Key swaps completed (ports 2-3)
+    fields:
+      - {name: sec_swaps2, lsb: 0, width: 16, access: ro, src: "sec_stat.swaps[2]", desc: "port 2"}
+      - {name: sec_swaps3, lsb: 16, width: 16, access: ro, src: "sec_stat.swaps[3]", desc: "port 3"}
+  - name: SEC_SWAP_DELAY
+    addr: 0x41C
+    desc: UALinkSec key swap window delay in cycles (CS 8.5.7.4.2; 0 = immediate)
+    fields:
+      - {name: sec_swap_delay, lsb: 0, width: 16, access: rw, reset: 0}
   - name: SEC_CNT_P{i}
     repeat: 4
     addr: 0x420

@@ -73,14 +73,14 @@ module ualink_accel
     output upli_credit_t    c_rd_cr,
     output upli_credit_t    c_wr_cr,
     // ---------------- UPLI parity (CS 3.1.1): bundles as upli_parity
-    input  logic [2:0]      o_req_par,
+    input  logic [3:0]      o_req_par,
     input  logic [10:0]     o_orig_par,
-    output logic [9:0]      o_rd_par,
-    output logic [1:0]      o_wr_par,
-    output logic [2:0]      c_req_par,
+    output logic [10:0]     o_rd_par,
+    output logic [2:0]      o_wr_par,
+    output logic [3:0]      c_req_par,
     output logic [10:0]     c_orig_par,
-    input  logic [9:0]      c_rd_par,
-    input  logic [1:0]      c_wr_par,
+    input  logic [10:0]     c_rd_par,
+    input  logic [2:0]      c_wr_par,
     input  logic [3:0][1:0] cr_par_in,        // {ctl, vld} of c_req_cr, c_orig_cr, o_rd_cr, o_wr_cr
     output logic [3:0][1:0] cr_par_out,       // {ctl, vld} of o_req_cr, o_orig_cr, c_rd_cr, c_wr_cr
     // ---------------- PMA interface, TDM over the PLs (544-bit words, 10 per RS(544, 514) codeword)
@@ -109,8 +109,9 @@ module ualink_accel
   upli_origdata_t s_o_orig;
   upli_rdrsp_t    s_c_rd;
   upli_credit_t   s_c_req_cr, s_c_orig_cr, s_o_rd_cr, s_o_wr_cr;
-  logic [18:0]    par_err;
-  logic           par_ctl_err, par_poison;
+  logic [21:0]    par_err;
+  logic           par_ctl_err;
+  logic [1:0]     par_poison;
 
   upli_parity u_par (
       .a_o_req_vld(o_req_vld), .a_o_req(o_req), .a_o_req_par(o_req_par),
@@ -132,9 +133,11 @@ module ualink_accel
   logic [3:0]        dl_fw_enable4, dl_err_inject4, lw_req4, lw_lock_clr4, lw_prio4;
   logic [15:0]       lw_tgt16;
   logic [9:0]        cfg_dev_id;
-  logic              cfg_rs_ram_en, cfg_recover_en, ras_en, ras_clr, fec_cnt_clr, cnt_clr;
-  logic [5:0]        irq_en, irq_status;
-  logic [18:0]       par_err_log;
+  logic              cfg_rs_ram_en, cfg_recover_en, ras_en, ras_data_as_ctl, ras_clr, fec_cnt_clr, cnt_clr;
+  logic [8:0]        irq_en, irq_status;
+  logic [21:0]       par_err_log;
+  logic              lw_nack0, lw_nack1, lw_nack2, lw_nack3;
+  logic [15:0]       sec_swap_delay;
   logic [NP-1:0]     lw_busy, lw_lock, lw_nack, link_up, tl_peer_init_done;
   logic [NP-1:0][3:0] lw_tgt, lw_cur, dl_res_err;
   logic [NP-1:0][1:0][2:0] dl_sub_state;
@@ -154,7 +157,8 @@ module ualink_accel
   for (genvar p = 0; p < NP; p++) begin : g_lw
     assign lw_tgt[p] = lw_tgt16[4*p +: 4];
   end
-  assign ras_ctl = '{en: ras_en, clr: ras_clr, ext_ctl_err: par_ctl_err, ext_poison: par_poison};
+  assign ras_ctl = '{en: ras_en, clr: ras_clr, data_err_as_ctl: ras_data_as_ctl,
+                     ext_ctl_err: par_ctl_err, ext_poison: par_poison};
 
   // ---------------- UALinkSec configuration (SEC_* registers; the master keys are write-only)
   logic        sec_en, sec_enc, sec_auth, sec_pcrc, sec_start, sec_swap;
@@ -172,6 +176,7 @@ module ualink_accel
     sec_cfg.pcrc              = sec_pcrc;
     sec_cfg.start             = sec_start;
     sec_cfg.swap              = sec_swap;
+    sec_cfg.swap_delay        = sec_swap_delay;
     sec_cfg.threshold         = sec_threshold;
     sec_cfg.acc_id            = cfg_dev_id;
     sec_cfg.peer_id[0]        = sec_peer_id0;
@@ -247,15 +252,17 @@ module ualink_accel
 
   ualink_csr u_csr (
       .clk, .rst_n, .psel, .penable, .pwrite, .paddr, .pwdata, .prdata, .pready, .pslverr,
-      .cfg_dev_id, .cfg_rs_ram_en, .cfg_recover_en, .ras_en,
+      .cfg_dev_id, .cfg_rs_ram_en, .cfg_recover_en, .ras_en, .ras_data_as_ctl,
       .dl_fw_enable(dl_fw_enable4), .dl_err_inject(dl_err_inject4), .lw_req(lw_req4), .lw_lock_clr(lw_lock_clr4),
-      .ras_clr, .fec_cnt_clr, .cnt_clr, .lw_tgt(lw_tgt16), .lw_prio(lw_prio4), .irq_en, .irq_status, .par_err_log,
+      .ras_clr, .fec_cnt_clr, .cnt_clr, .lw_tgt(lw_tgt16), .lw_prio(lw_prio4), .irq_en, .irq_status,
+      .lw_nack0, .lw_nack1, .lw_nack2, .lw_nack3, .par_err_log,
       .link_state(link_state_r), .link_up(link_up_r), .tl_peer_init_done(peer_r), .lw_busy(busy_r),
       .lw_lock(lock_r), .lw_nack(nack_r), .lw_cur(lw_cur_r), .dl_sub_state(sub_r), .dl_res_err(res_err_r),
       .dl_ev(dl_ev_r), .tl_err(tl_err_r), .upli_err, .rs_link_fault(rs_link_fault_r), .rs_err(rs_err_r),
       .pl_off, .tx_uerr, .pcs_lock(pcs_lock_r), .fec_corr_cw(corr_r), .fec_uncorr_cw(uncorr_r),
       .fec_corr_sym(sym_r), .ras_stat, .par_err, .irq,
-      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_start, .sec_swap, .sec_threshold, .sec_peer_id0, .sec_peer_id1,
+      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_start, .sec_swap, .sec_swap_delay, .sec_threshold,
+      .sec_peer_id0, .sec_peer_id1,
       .sec_peer_port0, .sec_peer_port1, .sec_peer_en0, .sec_peer_en1,
       .sec_mk0, .sec_mk1, .sec_mk2, .sec_mk3, .sec_mk4, .sec_mk5, .sec_mk6,
       .sec_mk7, .sec_mk8, .sec_mk9, .sec_mk10, .sec_mk11, .sec_mk12, .sec_mk13, .sec_mk14, .sec_mk15, .sec_stat

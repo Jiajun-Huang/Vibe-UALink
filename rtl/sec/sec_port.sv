@@ -35,6 +35,7 @@ module sec_port
     input  logic [1:0][255:0]     cfg_master,         // master keys 0 / 1
     input  logic                  start,              // pulse: derive the initial keys (master key 0)
     input  logic                  swap_req,           // pulse: SW key swap (8.5.7.4.2)
+    input  logic [15:0]           cfg_swap_delay,     // CS 8.5.7.4.2 swap window delay in cycles (0 = immediate)
     output logic                  ready,              // initial keys derived
     output logic [15:0]           st_rolls,           // KeyDerive flows started (TX)
     output logic [15:0]           st_swaps,           // key swaps completed (TX)
@@ -303,12 +304,16 @@ module sec_port
   logic [NPEER-1:0][31:0]       tx_epoch, rx_epoch, tx_used;
   logic [NPEER-1:0][2:0][31:0]  tx_ctr, rx_ctr;
   logic [NPEER-1:0][1:0]        tx_stage, rx_stage;
-  logic [NPEER-1:0]             swap_pend, rx_failed;
+  logic [NPEER-1:0]             swap_pend, swap_queued, rx_failed;
+  logic [15:0]                  swap_tmr_q;
+  logic                         swap_arm_q, swap_fire;
   logic [1:0][NPEER-1:0]        init_pend;          // [0] TX, [1] RX
   logic [NPEER-1:0][4:0]        jf;                 // TX jobs asked by the RX engine
   logic [NPEER-1:0][2:0][10:0]  jtag;               // tags of the peer's KeyDerive requests (type 1..3) to echo
   logic [PW-1:0]                tag_peer [2048];
+  logic [2047:0]                tag_plain;          // 1 = outbound request went in clear (unconfigured peer)
   logic                         started;
+  assign swap_fire = (swap_req && cfg_swap_delay == 16'd0) || (swap_arm_q && swap_tmr_q == 16'd1);
 
   // ------------------------------------------------------------------ peer lookups
   function automatic logic [PW:0] find(logic [9:0] id, logic [NPEER-1:0][9:0] ids, logic [NPEER-1:0] ena);
@@ -397,6 +402,7 @@ module sec_port
   logic [PW-1:0] tp_q;
   logic [1:0]    tsm_q;      // stream
   logic          tplain_q;   // unprotected (ISOLATE)
+  logic          tdrop_q;    // drop illegal reserved-tag accelerator request without transmitting
   logic          tacc_q;     // from the accelerator (counts towards the threshold)
   logic [1:0]    tpost_q;
   logic [2:0]    tcnt_q;     // beats collected / sent
@@ -544,6 +550,7 @@ module sec_port
       tcnt_q   <= '0;
       thdr_q   <= 1'b0;
       tplain_q <= 1'b0;
+      tdrop_q  <= 1'b0;
       tacc_q   <= 1'b0;
       tpost_q  <= P_NONE;
       tp_q     <= '0;
@@ -556,6 +563,7 @@ module sec_port
             tcnt_q   <= 3'd1;            // a read response's first beat is in t_new
             thdr_q   <= 1'b0;
             tplain_q <= 1'b0;
+            tdrop_q  <= 1'b0;
             tacc_q   <= t_go_acc;
             tpost_q  <= P_NONE;
             if (t_go_job) begin
@@ -580,7 +588,13 @@ module sec_port
                 2'd0: begin
                   tsm_q  <= S_REQ;
                   tcnt_q <= '0;
-                  ts_q   <= (req_beats(a_req) != '0) ? T_COLL : T_GCM;
+                  if (a_req.tag >= TAG_SEC_BASE) begin
+                    // CS 8.5.7.4.1: block accelerator requests using reserved KeyDerive tags
+                    tdrop_q <= 1'b1;
+                    ts_q    <= (req_beats(a_req) != '0) ? T_COLL : T_IDLE;
+                  end else begin
+                    ts_q <= (req_beats(a_req) != '0) ? T_COLL : T_GCM;
+                  end
                 end
                 2'd1: begin
                   tsm_q <= S_RD;
@@ -597,7 +611,7 @@ module sec_port
                   end
                 end
               endcase
-              if (!ta_peer[PW]) begin              // no security resource for this peer: pass it in clear
+              if (!ta_peer[PW] && !(ta_sel == 2'd0 && a_req.tag >= TAG_SEC_BASE)) begin  // unconfigured peer: clear
                 tplain_q <= 1'b1;
                 if ((ta_sel == 2'd0 && req_beats(a_req) != '0) || (ta_sel == 2'd1 && a_rd.num_beats != '0)) begin
                   ts_q <= T_COLL;
@@ -620,8 +634,8 @@ module sec_port
             tb_q.bvc[tcnt_q[1:0]]  <= ta_orig_pop ? a_orig.vc : a_rd.vc;
             tcnt_q <= tcnt_q + 3'd1;
             if (tcnt_q + 3'd1 == tb_q.nb) begin
-              ts_q   <= tplain_q ? T_OUT : T_GCM;
-              if (tplain_q) tcnt_q <= '0;
+              ts_q   <= tdrop_q ? T_IDLE : tplain_q ? T_OUT : T_GCM;
+              if (tplain_q || tdrop_q) tcnt_q <= '0;
             end
           end
         end
@@ -794,8 +808,10 @@ module sec_port
                 rp_q         <= rd_peer;
                 rsm_q        <= S_RD;
                 rcnt_q       <= 3'd1;
-                rdrop_q      <= rx_failed[rd_peer];
-                rs_q         <= (r_rd.num_beats != 2'd0) ? R_COLL : rx_failed[rd_peer] ? R_IDLE : R_GCM;
+                rplain_q     <= tag_plain[r_rd.tag];
+                rdrop_q      <= !tag_plain[r_rd.tag] && rx_failed[rd_peer];
+                rs_q         <= (r_rd.num_beats != 2'd0) ? R_COLL
+                              : (tag_plain[r_rd.tag] ? R_OUT : rx_failed[rd_peer] ? R_IDLE : R_GCM);
               end
               default: begin
                 rb_q.kind <= K_WR;
@@ -803,7 +819,7 @@ module sec_port
                 rp_q      <= wr_peer;
                 rsm_q     <= S_WR;
                 rcnt_q    <= '0;
-                if (r_wr.status == ST_ISOLATE) begin
+                if (r_wr.status == ST_ISOLATE || tag_plain[r_wr.tag]) begin
                   rplain_q <= 1'b1;
                   rs_q     <= R_OUT;
                 end else begin
@@ -867,6 +883,10 @@ module sec_port
       tx_stage     <= '0;
       rx_stage     <= '0;
       swap_pend    <= '0;
+      swap_queued  <= '0;
+      swap_tmr_q   <= '0;
+      swap_arm_q   <= 1'b0;
+      tag_plain    <= '0;
       rx_failed    <= '0;
       jf           <= '0;
       kj_v_q       <= 1'b0;
@@ -886,6 +906,10 @@ module sec_port
       tx_stage    <= '0;
       rx_stage    <= '0;
       swap_pend   <= '0;
+      swap_queued <= '0;
+      swap_tmr_q  <= '0;
+      swap_arm_q  <= 1'b0;
+      tag_plain   <= '0;
       rx_failed   <= '0;
       jf          <= '0;
       kj_v_q      <= 1'b0;
@@ -930,6 +954,7 @@ module sec_port
       if (t_go_job) jf[tj_p][tj_k] <= 1'b0;
       if (t_go_acc && !ta_peer[PW]) st_err[0] <= 1'b1;
       if (t_go_acc && ta_sel == 2'd0 && a_req.tag >= TAG_SEC_BASE) st_err[1] <= 1'b1;
+      if (t_go_acc && ta_sel == 2'd0 && a_req.tag < TAG_SEC_BASE) tag_plain[a_req.tag] <= !ta_peer[PW];
       if (t_gcm_go) begin
         tx_ctr[tp_q][tsm_q] <= tx_ctr[tp_q][tsm_q] + 32'd1;
         if (tacc_q) tx_used[tp_q] <= tx_used[tp_q] + 32'd1;
@@ -959,9 +984,15 @@ module sec_port
               tx_nxt_swap[tp_q] <= 1'b0;
               swap_pend[tp_q]   <= 1'b0;
               if ((swap_pend & ~(NPEER'(1) << tp_q)) == '0) st_swaps <= st_swaps + 16'd1;
+              if (swap_queued[tp_q]) begin
+                swap_queued[tp_q] <= 1'b0;
+                swap_pend[tp_q]   <= 1'b1;
+                tx_nxt_swap[tp_q] <= 1'b1;
+                tx_used[tp_q]     <= cfg_threshold;
+              end
             end else begin
               tx_epoch[tp_q] <= tx_epoch[tp_q] + 32'd1;
-              if (swap_pend[tp_q] || swap_req) begin   // a swap asked during this flow: next flow swaps
+              if (swap_pend[tp_q] || swap_fire) begin   // a swap asked during this flow: next flow swaps
                 tx_nxt_swap[tp_q] <= 1'b1;
                 tx_used[tp_q]     <= cfg_threshold;
               end
@@ -1015,14 +1046,27 @@ module sec_port
         end
       end
 
-      // ---- SW key swap: every TX pair's next flow derives from the other master key, at once if idle
-      if (swap_req) begin
-        swap_pend <= cfg_peer_en;
+      // ---- SW key swap (CS 8.5.7.4.2): optional cfg_swap_delay timer, queued if swap already active
+      if (swap_req && cfg_swap_delay != 16'd0) begin
+        swap_arm_q <= 1'b1;
+        swap_tmr_q <= cfg_swap_delay;
+      end else if (swap_arm_q) begin
+        if (swap_tmr_q <= 16'd1) swap_arm_q <= 1'b0;
+        else swap_tmr_q <= swap_tmr_q - 16'd1;
+      end
+      if (swap_fire) begin
         for (int p = 0; p < NPEER; p++) begin
-          if (cfg_peer_en[p] && tx_stage[p] == 2'd0 && !(t_out_done && tp_q == PW'(p) && tpost_q == P_SWREQ)) begin
-            tx_nxt_swap[p] <= 1'b1;
-            tx_nxt_v[p]    <= 1'b0;
-            tx_used[p]     <= cfg_threshold;
+          if (cfg_peer_en[p]) begin
+            if (tx_nxt_swap[p]) begin
+              swap_queued[p] <= 1'b1;
+            end else begin
+              swap_pend[p] <= 1'b1;
+              if (tx_stage[p] == 2'd0 && !(t_out_done && tp_q == PW'(p) && tpost_q == P_SWREQ)) begin
+                tx_nxt_swap[p] <= 1'b1;
+                tx_nxt_v[p]    <= 1'b0;
+                tx_used[p]     <= cfg_threshold;
+              end
+            end
           end
         end
       end

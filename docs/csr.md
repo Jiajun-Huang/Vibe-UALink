@@ -11,6 +11,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 |  |  | 16 | cfg_rs_ram_en | rw | 1 | RS: RAMs after PwrDn (DL/PL 3.3.7) |
 |  |  | 17 | cfg_recover_en | rw | 1 | DL: Link Resiliency recovery (unfold) allowed |
 |  |  | 18 | ras_en | rw | 1 | RAS: errors enter TL Drop Mode |
+|  |  | 19 | ras_data_as_ctl | rw | 0 | RAS: treat UPLI Data Errors as Control Errors (CS 3.1.4.1) |
 | 0x008 | CTRL | 3:0 | dl_fw_enable | wp | 0 | Control pulses. per port: DL Idle -> DL NOP (firmware enable) |
 |  |  | 7:4 | dl_err_inject | wp | 0 | per port: error containment test (uerr) |
 |  |  | 11:8 | lw_req | wp | 0 | per port: Link Width change request to LW_CFG target |
@@ -20,15 +21,15 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 |  |  | 18 | cnt_clr | wp | 0 | clear the DL event counters |
 | 0x00C | LW_CFG | 15:0 | lw_tgt | rw | 0 | Link Width negotiation (Link Folding). 4 bits per port: target PL mask |
 |  |  | 19:16 | lw_prio | rw | 0 | per port: priority requester |
-| 0x010 | IRQ_EN | 5:0 | irq_en | rw | 0 | Interrupt enables (irq = any enabled IRQ_STATUS bit) |
-| 0x014 | IRQ_STATUS | 5:0 | irq_status | w1c | 0 | Interrupt status. [0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port |
+| 0x010 | IRQ_EN | 8:0 | irq_en | rw | 0 | Interrupt enables (irq = any enabled IRQ_STATUS bit) |
+| 0x014 | IRQ_STATUS | 8:0 | irq_status | w1c | 0 | Interrupt status. [0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error |
 | 0x018 | UPLI_ERR | 7:0 | upli_err | ro |  | UPLI interface checks (sticky). [1:0] inbound credit / buffer, [4:2] TDM, [6:5] outbound credit |
 | 0x040 | LINK_P0 | 1:0 | link_state0 | ro |  | Link status of port 0. 0 Down, 1 Idle, 2 NOP, 3 Up |
 |  |  | 2 | link_up0 | ro |  | `link_up[0]` |
 |  |  | 3 | peer_init0 | ro |  | `tl_peer_init_done[0]` |
 |  |  | 4 | lw_busy0 | ro |  | `lw_busy[0]` |
 |  |  | 5 | lw_lock0 | ro |  | `lw_lock[0]` |
-|  |  | 6 | lw_nack0 | ro |  | `lw_nack[0]` |
+|  |  | 6 | lw_nack0 | w1c | 0 | sticky Link Width NACK (write 1 to clear) |
 |  |  | 11:8 | lw_cur0 | ro |  | current PL mask |
 |  |  | 14:12 | sub_a0 | ro |  | `dl_sub_state[0][0]` |
 |  |  | 18:16 | sub_b0 | ro |  | `dl_sub_state[0][1]` |
@@ -38,7 +39,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 |  |  | 3 | peer_init1 | ro |  | `tl_peer_init_done[1]` |
 |  |  | 4 | lw_busy1 | ro |  | `lw_busy[1]` |
 |  |  | 5 | lw_lock1 | ro |  | `lw_lock[1]` |
-|  |  | 6 | lw_nack1 | ro |  | `lw_nack[1]` |
+|  |  | 6 | lw_nack1 | w1c | 0 | sticky Link Width NACK (write 1 to clear) |
 |  |  | 11:8 | lw_cur1 | ro |  | current PL mask |
 |  |  | 14:12 | sub_a1 | ro |  | `dl_sub_state[1][0]` |
 |  |  | 18:16 | sub_b1 | ro |  | `dl_sub_state[1][1]` |
@@ -48,7 +49,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 |  |  | 3 | peer_init2 | ro |  | `tl_peer_init_done[2]` |
 |  |  | 4 | lw_busy2 | ro |  | `lw_busy[2]` |
 |  |  | 5 | lw_lock2 | ro |  | `lw_lock[2]` |
-|  |  | 6 | lw_nack2 | ro |  | `lw_nack[2]` |
+|  |  | 6 | lw_nack2 | w1c | 0 | sticky Link Width NACK (write 1 to clear) |
 |  |  | 11:8 | lw_cur2 | ro |  | current PL mask |
 |  |  | 14:12 | sub_a2 | ro |  | `dl_sub_state[2][0]` |
 |  |  | 18:16 | sub_b2 | ro |  | `dl_sub_state[2][1]` |
@@ -58,7 +59,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 |  |  | 3 | peer_init3 | ro |  | `tl_peer_init_done[3]` |
 |  |  | 4 | lw_busy3 | ro |  | `lw_busy[3]` |
 |  |  | 5 | lw_lock3 | ro |  | `lw_lock[3]` |
-|  |  | 6 | lw_nack3 | ro |  | `lw_nack[3]` |
+|  |  | 6 | lw_nack3 | w1c | 0 | sticky Link Width NACK (write 1 to clear) |
 |  |  | 11:8 | lw_cur3 | ro |  | current PL mask |
 |  |  | 14:12 | sub_a3 | ro |  | `dl_sub_state[3][0]` |
 |  |  | 18:16 | sub_b3 | ro |  | `dl_sub_state[3][1]` |
@@ -141,7 +142,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 |  |  | 19:18 | ras_first_port | ro |  | `ras_stat.first_port` |
 | 0x304 | RAS_DROP_CNT | 31:0 | ras_drop_cnt | ro |  | Beats dropped in TL Drop Mode. `ras_stat.drop_cnt` |
 | 0x308 | RAS_POISON_CNT | 31:0 | ras_poison_cnt | ro |  | Beats poisoned for UPLI Data Errors. `ras_stat.poison_cnt` |
-| 0x30C | PAR_ERR | 18:0 | par_err_log | w1c | 0 | UPLI parity errors found (CS 3.1.1), per check. control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData |
+| 0x30C | PAR_ERR | 21:0 | par_err_log | w1c | 0 | UPLI parity errors found (CS 3.1.1), per check. control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData; auth tag control: [19] ReqAuthTag [20] RdRspAuthTag [21] WrRspAuthTag |
 | 0x400 | SEC_CTRL | 0 | sec_en | rw | 0 | UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start. UALinkSec on (all ports); 0 resets the engines |
 |  |  | 1 | sec_enc | rw | 1 | encryption |
 |  |  | 2 | sec_auth | rw | 1 | authentication |
@@ -158,8 +159,11 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x410 | SEC_STATUS | 3:0 | sec_ready | ro |  | UALinkSec status. per port: keys derived |
 |  |  | 11:4 | sec_failed | ro |  | per port, 2 bits (per peer): source stopped after an integrity failure (8.5.11) |
 |  |  | 19:12 | sec_err | ro |  | per port, 2 bits: [0] unknown peer, [1] reserved tag used by the accelerator |
-| 0x414 | SEC_SWAPS | 15:0 | sec_swaps0 | ro |  | Key swaps completed. port 0 |
+| 0x414 | SEC_SWAPS | 15:0 | sec_swaps0 | ro |  | Key swaps completed (ports 0-1). port 0 |
 |  |  | 31:16 | sec_swaps1 | ro |  | port 1 |
+| 0x418 | SEC_SWAPS2 | 15:0 | sec_swaps2 | ro |  | Key swaps completed (ports 2-3). port 2 |
+|  |  | 31:16 | sec_swaps3 | ro |  | port 3 |
+| 0x41C | SEC_SWAP_DELAY | 15:0 | sec_swap_delay | rw | 0 | UALinkSec key swap window delay in cycles (CS 8.5.7.4.2; 0 = immediate) |
 | 0x420 | SEC_CNT_P0 | 15:0 | sec_rolls0 | ro |  | UALinkSec counters of port 0. KeyDerive flows started |
 |  |  | 31:16 | sec_auth_fail0 | ro |  | integrity failures |
 | 0x424 | SEC_CNT_P1 | 15:0 | sec_rolls1 | ro |  | UALinkSec counters of port 1. KeyDerive flows started |
