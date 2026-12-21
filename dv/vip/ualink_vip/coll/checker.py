@@ -22,6 +22,7 @@ from ualink.inc.reduce import STATUS_OKAY, STATUS_TARGET_ABORT
 
 from ..checks import Checker
 from ..env.tap import Tap
+from .coverage import CollCoverage
 from .seq import replica_sig
 from .world import BC_CMDS, BLOCK_ACCESS, COLLECTIVE, INC_CMDS
 
@@ -41,6 +42,7 @@ class CollChecker(uvm_component):
 
     def build_phase(self):
         self.chk = Checker(self.logger, "collectives")
+        self.cov = CollCoverage("sw")
 
     def watch(self, cfg):
         me = cfg.my_id
@@ -70,6 +72,8 @@ class CollChecker(uvm_component):
         where = f"{me} port {p} {kind} {m} (group {gid})"
         if kind == "bc":
             w = r.wr
+            cb_bytes = m.beats[0].data.to_bytes(64, "little") if m.beats else None
+            self.cov.sample_bc_req(m.cmd, cb_bytes)
             if w is None or w.rsp_type != 0 or w.status != 0:
                 self.fail("COLL-RSP-1", f"{where}: {w}")
             return
@@ -79,6 +83,7 @@ class CollChecker(uvm_component):
             return
         if kind in ("mw", "ta_wr"):
             st = STATUS_OKAY if kind == "mw" else STATUS_TARGET_ABORT
+            self.cov.sample_inc_rsp(m.cmd, kind, m.src_field, r.wr.status, False)
             if r.wr.status != st:
                 self.fail("COLL-RSP-1", f"{where}: status {r.wr.status}, expected {st}")
             return
@@ -87,6 +92,8 @@ class CollChecker(uvm_component):
             where += " " + why
         else:
             data, st, errs = [0] * want, STATUS_TARGET_ABORT, set()
+        self.cov.sample_inc_rsp(m.cmd, kind, m.src_field, max(b.status for b in beats),
+                                any(b.data_error for b in beats))
         if len(beats) != len(data):
             self.fail("COLL-RSP-1", f"{where}: {len(beats)} beats, expected {len(data)}")
             return
@@ -132,6 +139,7 @@ class CollChecker(uvm_component):
             ok = ok and h.num_beats == 3 and h.attr == 0 and all(
                 b.offset == i and b.last == int(i == 3) and b.byte_en == ALL_BE for i, b in enumerate(it.beats))
         self.n_blk += 1
+        self.cov.sample_block_access(it.cmd)
         if not ok:
             self.fail("COLL-BLK-1", where)
 
@@ -183,6 +191,7 @@ class CollChecker(uvm_component):
                 else:
                     outs = c["outs"] if c["alt"] is None else []
                 n_st += 1
+                self.cov.sample_bc_status(got)
                 if got == ok_status:
                     n_ok += 1
                 elif got[0] != 0x80:                    # all but a successful Allocate / Deallocate

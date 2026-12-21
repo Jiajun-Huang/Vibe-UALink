@@ -21,6 +21,7 @@ from ualink.pl.pcs_phy import (
 )
 from ualink.pl.rs import AM_BLK, SH_CTRL, SH_DATA
 
+from .coverage import PcsCoverage
 from .rscheck import RsTxChecker
 
 # Precomputed GF(2^10) generator multiples: _GEN_MUL[fb] = [mul(fb, GEN[1..30])] for fast codeword check
@@ -48,6 +49,7 @@ class PcsTxChecker:
 
     def __init__(self, name, npl: int, chk, init_state: int = M58, dl_chk=None):
         self.name, self.npl, self.chk = name, npl, chk
+        self.cov = PcsCoverage(name, npl=npl)
         self.words = {q: [] for q in range(npl)}
         self.st = {q: init_state for q in range(npl)}
         self.rs = {q: RsTxChecker(f"{name}_pl{q}", chk, dl_chk=dl_chk if q == 0 else None) for q in range(npl)}
@@ -88,6 +90,7 @@ class PcsTxChecker:
 
         msg = cw & _MSG_MASK
         am = is_marker(msg)
+        self.cov.sample_cw(q, am)
         if am:
             self.ams[q] += 1
             marker = (msg >> 24) & 0xFF
@@ -96,6 +99,8 @@ class PcsTxChecker:
             if got_am != want_am:
                 self.chk.fail("PCS-TX-2", f"{self.name} PL{q} cw {self.cws[q]}: AM/RAM bits mismatch for marker "
                               f"{marker:#04x} (diff {(got_am ^ want_am):#x})")
+            else:
+                self.rs[q].cov.hit("rs", "am_marker", "AM" if marker == 0 else "RAM")
 
         blks = []
         st = self.st[q]

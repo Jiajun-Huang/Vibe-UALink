@@ -75,6 +75,11 @@ class ApbCsrBase(uvm_test):
             raise self.exc
         assert not self.chk.errors, f"APB protocol errors: {self.chk.errors}"
 
+    def report_phase(self):
+        import os
+        if os.environ.get("COV_DIR") and hasattr(self, "apb_chk"):
+            self.apb_chk.cov.export(f"apb_csr_{type(self).__name__}")
+
     async def start_apb(self):
         dut = cocotb.top
         cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())

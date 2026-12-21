@@ -17,6 +17,8 @@ from ualink.sec.fields import KEYROLL_RDRSP, KEYROLL_REQ, KEYROLL_WRRSP
 from ualink.tl import AddrCache, Flit, ProtocolError, RxDecoder
 from ualink.tl.resources import CREDIT_CLASSES
 
+from .coverage import TlCoverage
+
 VALID_TL_MSGS = {int(TlMsg.NOP), int(TlMsg.INIT_CREDIT_DONE), int(TlMsg.DATA_POISONED)}
 
 
@@ -26,10 +28,12 @@ class TlFlitChecker:
     def __init__(self, name, chk, auth=False, rows=16, expect_init=True):
         self.name, self.chk, self.auth, self.rows = name, chk, bool(auth), rows
         self.expect_init = expect_init
+        self.cov = TlCoverage(name)
         self.flits = 0
         self.active = True
         self.init_seen = False
         self.init_checked = False
+        self.n_ctrls = 0
         self.n_msgs = 0
         self.n_fc = 0
         self.n_reqs = 0
@@ -50,6 +54,8 @@ class TlFlitChecker:
         if not self.active:
             return
         f = Flit(raw, bool(m & 1), bool((m >> 1) & 1))
+        prev_pending = len(self.dec.pending)
+        prev_ctrls = len(self.dec.controls)
         self.flits += 1
         try:
             self.dec.push(f)
@@ -57,23 +63,34 @@ class TlFlitChecker:
             self.chk.fail("TL-FLIT-1", f"{self.name}: {e}")
             self.active = False
             return
+        new_ctrl = self.dec.controls[prev_ctrls] if len(self.dec.controls) > prev_ctrls else None
+        self.cov.sample_flit(raw, m, prev_pending, self.auth, new_ctrl)
         self._check_new()
 
     def _check_new(self):
         d = self.dec
-        while self.n_msgs < len(d.messages):
-            idx, msg = d.messages[self.n_msgs]
-            self.n_msgs += 1
-            if int(msg.mtype) not in VALID_TL_MSGS:
-                self.chk.fail("TL-INIT-1", f"{self.name}: undefined TL message type {msg.mtype:#04x} at HF {idx}")
-            if int(msg.mtype) == int(TlMsg.INIT_CREDIT_DONE):
-                self.init_seen = True
+        while self.n_ctrls < len(d.controls):
+            ctrl = d.controls[self.n_ctrls]
+            self.n_ctrls += 1
+            self.cov.sample_ctrl(ctrl, self.auth)
 
         while self.n_fc < len(d.credits):
             cr = d.credits[self.n_fc]
             self.n_fc += 1
             if cr.cls not in CREDIT_CLASSES or cr.vc not in (None, 0, 1, 2, 3) or cr.count <= 0:
                 self.chk.fail("TL-FC-1", f"{self.name}: illegal TL credit return {cr}")
+            else:
+                self.cov.sample_fc(cr)
+
+        while self.n_msgs < len(d.messages):
+            idx, msg = d.messages[self.n_msgs]
+            self.n_msgs += 1
+            if int(msg.mtype) not in VALID_TL_MSGS:
+                self.chk.fail("TL-INIT-1", f"{self.name}: undefined TL message type {msg.mtype:#04x} at HF {idx}")
+            else:
+                self.cov.sample_msg(int(msg.mtype))
+            if int(msg.mtype) == int(TlMsg.INIT_CREDIT_DONE):
+                self.init_seen = True
 
         while self.n_reqs < len(d.reqs):
             r = d.reqs[self.n_reqs]
@@ -83,6 +100,7 @@ class TlFlitChecker:
                 self.chk.fail("TL-INIT-1", f"{self.name}: TL request emitted before INIT_CREDIT_DONE")
             if self.auth:
                 self._check_sec_req(r)
+                self.cov.sample_sec_req(r)
 
         while self.n_rsps < len(d.rsps):
             r = d.rsps[self.n_rsps]
@@ -92,6 +110,7 @@ class TlFlitChecker:
                 self.chk.fail("TL-INIT-1", f"{self.name}: TL response emitted before INIT_CREDIT_DONE")
             if self.auth:
                 self._check_sec_rsp(r)
+                self.cov.sample_sec_rsp(r)
 
     def _check_sec_req(self, r):
         if r.tag >= SEC_TAG_BASE:

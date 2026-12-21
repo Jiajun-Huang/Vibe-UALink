@@ -136,17 +136,26 @@ class UpliMonitor(uvm_monitor):
 
     def check_parity(self, ch, beat, bus):
         p, vld = self.vif.get(f"{ch}_par"), beat is not None
+        res = "clean"
         if (p & 1) != int(vld):
+            res = "ctl_err"
             self.fail("UPLI-PAR-1", f"{ch} Vld parity")
         elif vld:
             diff = p ^ PAR_GEN[ch](beat, True)
             if diff & ~DATA_PAR_BITS[ch] & ~1:
+                res = "ctl_err"
                 self.fail("UPLI-PAR-1", f"{ch} control parity {p:#x}")
             if diff & DATA_PAR_BITS[ch]:
+                res = "data_err"
                 self.fail("UPLI-PAR-2", f"{ch} data parity {p:#x}")
+        if self.cov and (vld or res != "clean"):
+            self.cov.sample_parity(ch, res)
         cp = self.vif.get(f"{ch}_cr_par")
-        if cp != rules.credit_par(bus):
+        cr_bad = cp != rules.credit_par(bus)
+        if cr_bad:
             self.fail("UPLI-PAR-1", f"{ch} credit-return parity {cp:#x}")
+        if self.cov and (bus or cr_bad):
+            self.cov.sample_parity("credit", "ctl_err" if cr_bad else "clean")
 
     def check_credit(self, ch, beat, bus, full, receiver_out):
         """Credits for channel ch: returned by the receiver on bus, spent by beat."""

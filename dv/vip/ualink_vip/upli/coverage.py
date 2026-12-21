@@ -30,11 +30,12 @@ from . import rules
 ALL_BE = (1 << 64) - 1
 
 GROUP_SPEC = {
-    "req": "2.7, 2.8, Tables 2-2, 2-10 to 2-12",
+    "req": "2.7, 2.8, Tables 2-2, 2-7, 2-10 to 2-12",
     "wdata": "2.7, Table 2-21",
     "rsp": "2.7, Tables 2-15 to 2-19",
     "credit": "2.6",
     "flow": "2.5, 2.7, 3.1.3",
+    "parity": "3.1.1",
 }
 
 
@@ -112,8 +113,14 @@ class UpliCoverage(uvm_component):
             pt("req.vc", "vc", vcs),
             pt("req.cls", "cls", ["vc", "pool"]),
             pt("req.align", "align", ALIGN_BINS),
+            pt("req.asi", "asi", ["0", "1", "2", "3"]),
+            pt("req.meta", "meta", ["0", "nonzero"]),
+            pt("req.rd_attr", "rd_attr", ["all", "partial"]),
+            pt("req.auth_tag", "auth_tag", ["zero", "nonzero"]),
             pt("req.atomic_op", "atomic_op", ATOMIC_OP_BINS),
             pt("req.atomic_size", "atomic_size", ATOMIC_SIZE_BINS),
+            CoverCross(f"{r}.req.atomic_op_x_size", items=[f"{r}.req.atomic_op", f"{r}.req.atomic_size"],
+                       ign_bins=[("other", s) for s in ATOMIC_SIZE_BINS]),
             CoverCross(f"{r}.req.rw_cmd_x_beats", items=[f"{r}.req.rw_cmd", f"{r}.req.beats"]),
             # WriteFull is whole 64 B beats only (CS 2.7.4.7): doubleword-granular WriteFull is illegal
             CoverCross(f"{r}.req.rw_cmd_x_align", items=[f"{r}.req.rw_cmd", f"{r}.req.align"],
@@ -123,6 +130,7 @@ class UpliCoverage(uvm_component):
         self._wdata = coverage_section(
             pt("wdata.be", "be", BE_BINS),
             pt("wdata.poison", "poison", ["clean", "poisoned"]),
+            CoverCross(f"{r}.wdata.be_x_poison", items=[f"{r}.wdata.be", f"{r}.wdata.poison"]),
         )(_sink)
         self._rsp = coverage_section(
             pt("rsp.rd_status", "rd_status", RD_STATUS),
@@ -131,10 +139,12 @@ class UpliCoverage(uvm_component):
             pt("rsp.data_error", "data_error", ["clean", "error"]),
             pt("rsp.rd_beats", "rd_beats", ["1", "2", "3", "4"]),
             pt("rsp.rd_mode", "rd_mode", ["multi", "single"]),
+            pt("rsp.auth_tag", "auth_tag", ["zero", "nonzero"]),
             pt("rsp.latency", "latency", LAT_BINS),
             pt("rsp.order", "order", ["in_order", "out_of_order"]),
             pt("rsp.kind", "kind", ["read", "write"]),
             CoverCross(f"{r}.rsp.kind_x_order", items=[f"{r}.rsp.kind", f"{r}.rsp.order"]),
+            CoverCross(f"{r}.rsp.rd_mode_x_beats", items=[f"{r}.rsp.rd_mode", f"{r}.rsp.rd_beats"]),
         )(_sink)
         self._credit = coverage_section(*[
             pt(f"credit.{ch}_{what}", f"{ch}_{what}", bins)
@@ -148,13 +158,21 @@ class UpliCoverage(uvm_component):
             pt("flow.req_run", "req_run", RUN_BINS),
             pt("flow.iso", "iso", ["isolated"]),
         )(_sink)
+        self._parity = coverage_section(
+            pt("parity.channel", "channel", list(CHANNELS) + ["credit"]),
+            pt("parity.result", "result", ["clean", "ctl_err", "data_err"]),
+        )(_sink)
 
     # ------------------------------------------------------------------ sampling (called by the monitor)
     def sample_req(self, it, cls, depth):
         name = cmd_name(it.cmd)
         s = {"cmd": name, "beats": str(it.nb), "chunk": str((it.addr >> 6) & 3), "port": str(it.port),
              "vc": str(it.vc), "cls": cls,
+             "asi": str(it.hdr.asi), "meta": "nonzero" if it.meta else "0",
+             "auth_tag": "nonzero" if it.hdr.auth_tag else "zero",
              "align": "line" if it.addr % 64 == 0 and (it.ln + 1) % 16 == 0 else "dw"}
+        if int(it.cmd) == int(ReqCmd.READ):
+            s["rd_attr"] = "all" if it.attr == 0xFF else "partial"
         if rules.data_kind(it.cmd) == "atomic":
             s["atomic_op"] = ATOMIC_OPS.get(rules.op_type(it.attr), "other")
             s["atomic_size"] = str(rules.op_size(it.attr))
@@ -172,12 +190,17 @@ class UpliCoverage(uvm_component):
         s = {"order": "out_of_order" if ooo else "in_order",
              "latency": bucket(r.cycle - r.req.cycle, (16, 64, 256), LAT_BINS)}
         if r.wr is not None:
-            s.update(kind="write", wr_status=_name(WrrspStatus, r.wr.status), rsp_type=_name(RspTypeInfo, r.wr.rsp_type))
+            s.update(kind="write", wr_status=_name(WrrspStatus, r.wr.status), rsp_type=_name(RspTypeInfo, r.wr.rsp_type),
+                     auth_tag="nonzero" if r.wr.auth_tag else "zero")
         elif r.rd:
             s.update(kind="read", rd_mode="single" if r.single else "multi", rd_status=_name(RdrspStatus, max(b.status for b in r.rd)),
                      rsp_type=_name(RspTypeInfo, r.rd[0].rsp_type), rd_beats=str(len(r.rd)),
+                     auth_tag="nonzero" if any(b.auth_tag for b in r.rd) else "zero",
                      data_error="error" if any(b.data_error for b in r.rd) else "clean")
         self._rsp(s)
+
+    def sample_parity(self, channel, result):
+        self._parity({"channel": channel, "result": result})
 
     def sample_credit(self, ch, used=None, returns=(), exhausted=None):
         if used is not None:

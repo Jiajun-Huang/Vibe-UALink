@@ -19,6 +19,8 @@ from ualink.pl.rs import (
     classify,
 )
 
+from .coverage import RsCoverage
+
 VALID_CTRL = {"idle", "lf", "rf", "pwrdn", "am", "start"}
 
 
@@ -27,6 +29,7 @@ class RsTxChecker:
 
     def __init__(self, name, chk, dl_chk=None):
         self.name, self.chk, self.dl_chk = name, chk, dl_chk
+        self.cov = RsCoverage(name)
         self.buf = []
         self.flit_am = False
         self.started = False
@@ -92,6 +95,7 @@ class RsTxChecker:
 
         if n_data == FLIT_BLOCKS:
             self.data_flits += 1
+            self.cov.sample_data()
             if am:
                 self.chk.fail("RS-TX-4", f"{self.name}: flit {self.flits} asserts am on a data flit")
             elif self.dl_chk is not None:
@@ -100,10 +104,12 @@ class RsTxChecker:
 
         # Control flit (80 control blocks)
         self.ctrl_flits += 1
+        marker = None
         if am:
             self.am_flits += 1
             if not am_overwritten:
                 self._check_start_header(blks)
+                marker = (blks[0][1] >> 8) & 0xFF
             body_start = 20 if am_overwritten else 8
         else:
             if blks[0][1] & 0xFF == BT_START:
@@ -120,6 +126,8 @@ class RsTxChecker:
         kinds = {classify(sh, p) for sh, p in blks[body_start:body_end]}
         if len(kinds) != 1 or not kinds.issubset({"idle", "lf", "rf", "pwrdn"}):
             self.chk.fail("RS-TX-2", f"{self.name}: flit {self.flits} invalid control body block kinds {sorted(kinds)}")
+        else:
+            self.cov.sample_ctrl(next(iter(kinds)), am=am, has_plid=(body_end < FLIT_BLOCKS), marker=marker)
 
     def _check_start_header(self, blks):
         for i in range(8):

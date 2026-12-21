@@ -56,7 +56,8 @@ class SwitchTest(uvm_test):
         if coll:
             uvm_factory().set_type_override_by_type(UpliCompleterDriver, CollCompleterDriver)
         ConfigDB().set(None, "*", "switch_cfg", self.sc)
-        ConfigDB().set(None, "*", "cov_tag", None)
+        cov_tag = f"sw_np{NP}_{type(self).__name__}" if os.environ.get("COV_DIR") else None
+        ConfigDB().set(None, "*", "cov_tag", cov_tag)
         self.env = SwitchEnv("env", self)
         self.n_dead = 0
         dead = set(self.sc.dead)

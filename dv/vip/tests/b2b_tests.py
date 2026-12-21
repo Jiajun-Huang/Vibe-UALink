@@ -30,6 +30,8 @@ class B2bBaseTest(uvm_test):
         ConfigDB().set(self, "env*", "b2b_layer", LAYER)
         ConfigDB().set(self, "env*", "b2b_mode", MODE)
         ConfigDB().set(self, "env*", "b2b_seed", SEED)
+        cov_tag = f"b2b_{LAYER}_{MODE}_{type(self).__name__}" if os.environ.get("COV_DIR") else None
+        ConfigDB().set(None, "*", "cov_tag", cov_tag)
         self.env = B2bEnv("env", self)
 
     async def traffic(self):

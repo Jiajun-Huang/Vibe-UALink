@@ -1,16 +1,46 @@
 #!/usr/bin/env bash
-# VIP coverage regression: the self-test at NUM_PORTS 1/2/4 over several seeds, then one merged report.
-#   bash dv/vip/cov_regress.sh [seeds]        (default 4) -> build/cov/report.md, build/cov/merged.yml
+# Full-stack VIP functional coverage regression across UPLI, TL, SEC, DL, RS, PCS, INC, BC, and APB/CSR.
+#   bash dv/vip/cov_regress.sh [seeds]   (default 1; pass --full for multi-port & SEC/switch sweeps)
+# Produces build/cov/merged.yml and build/cov/report.md.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 source env.sh >/dev/null
-SEEDS=${1:-4}
+FULL=0
+SEEDS=1
+for arg in "$@"; do
+  if [[ "$arg" == "--full" ]]; then
+    FULL=1
+  else
+    SEEDS="$arg"
+  fi
+done
 export COV_DIR="$PWD/build/cov"
 rm -rf "$COV_DIR"
+mkdir -p "$COV_DIR"
+
 for s in $(seq 1 "$SEEDS"); do
-  echo "== seed $s"
-  SEED=$s python -m pytest -q -p no:cacheprovider dv/vip/selftest -k "test_upli_vip and not neg and not inject"
+  echo "== UPLI selftest (seed $s)"
+  SEED=$s python3 -m pytest -q -p no:cacheprovider dv/vip/selftest -k "test_upli_vip and not neg and not inject"
 done
-PYTHONPATH="dv/model:dv/vip" python -m ualink_vip.covreport "$COV_DIR"/*.yml \
+
+echo "== APB3 CSR register suite"
+python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_apb_csr.py
+
+echo "== B2B PL/RS/DL/TL/UPLI (ip2ip)"
+python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_b2b.py -k "pl-ip2ip"
+
+echo "== Two-station UALinkSec + Resiliency + Accel (PMA/PCS/RS/DL/TL/SEC/APB)"
+python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_station.py -k "test_station_sec or test_station_resil[1] or test_accel[1]"
+
+echo "== Switch INC + Block Collectives"
+python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_switch.py -k "test_switch_inc[1] or test_switch_bc[1]"
+
+if [[ "$FULL" == "1" ]]; then
+  echo "== Full multi-port station & switch sweeps"
+  python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_station.py -k "test_station[4] or test_station_phy[2] or test_accel_sec"
+  python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_switch.py -k "test_switch[2]"
+fi
+
+PYTHONPATH="dv/model:dv/vip" python3 -m ualink_vip.covreport "$COV_DIR"/*.yml \
   --merged "$COV_DIR/merged.yml" --md "$COV_DIR/report.md"
 echo "report: $COV_DIR/report.md"

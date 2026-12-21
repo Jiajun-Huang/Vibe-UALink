@@ -15,6 +15,7 @@ system testbenches), UALinkSec wire checks, TL flit stream (`TlFlitChecker`), DL
 ualink_vip/
   cfg.py          UpliCfg: prefix, role, active/passive, ports, VCs, buffers, delays, seed
   checks.py       rule table (ID -> spec section) and the Checker every component reports through
+  covbase.py      lightweight pure-Python LayerCoverage container (zero global state, YAML export)
   upli/           UPLI agent (CS chapter 2, 3.1, 4.3)
     rules.py        the protocol rules as pure functions: command classes, geometry, field / ByteEnable
                     legality, status legality, parity, VIP atomic semantics (unit tested, no simulator)
@@ -25,31 +26,30 @@ ualink_vip/
     drivers.py      UpliOriginatorDriver (from a sequencer; 256 B region -> port, Isolation Mode),
                     UpliCompleterDriver (memory with atomics, poison, errors, single-beat reads, ISOLATE)
     monitor.py      checks + transaction assembly -> req_ap / rsp_ap
-    coverage.py     covergroups on cocotb-coverage (req / wdata / rsp / credit / flow), YAML export
+    coverage.py     UPLI covergroups on cocotb-coverage (req/wdata/rsp/credit/flow/parity + crosses)
     agent.py        UpliAgent
   env/            UpliScoreboard (DUT-independent memory consistency), UpliOrderChecker (end-to-end 2.7.9
                   ordering across a DUT), UpliEnv
   seq_lib/        UpliRandRwSeq (command mix with atomics, doubleword-granular ranges, ByteEnable patterns,
                   poison), UpliAtomicCheckSeq, UpliWriteReadSeq
-  covreport.py    merges coverage files, reports holes per group with spec sections
-  dl/             DlTxChecker: every DL flit one DL transmits (CRC, op, explicit spacing, NOP, sequence/replay,
-                  packing, DL messages, TL order, forwarding unpacked TL flits to TlFlitChecker)
-  pl/             link / channel models below the DL: DL-PL level (StationPl), 64B/66B (RsPl + RsTxChecker),
-                  PMA (PmaPl + PcsTxChecker with RS(544,514) FEC, AM/RAM, 256b/257b, scrambler, nested RS)
-  apb/            APB3 master, ApbChecker (APB-1..3), and firmware model (link bring-up through CSRs)
+  covreport.py    merges full-stack YAML coverage files by layer & group, reports holes, --min-pct gate
+  dl/             DlTxChecker + DlCoverage (CRC, op x payload, explicit spacing, seq/wrap, replay, msgs)
+  pl/             link / channel models below the DL: StationPl, RsPl (+ RsTxChecker/RsCoverage),
+                  PmaPl (+ PcsTxChecker/PcsCoverage with RS(544,514) FEC, AM/RAM, 256b/257b, TDM)
+  apb/            APB3 master, ApbChecker + ApbCsrCoverage (APB-1..3, CSR banks), and firmware model
   b2b/            configurable layer-by-layer B2B environment (B2bEnv, B2bCtl, UpliStationPort,
                   TlPeer/DlPeer/RsPeer/PlPeer) supporting upli/tl/dl/rs/pl x vip2vip/vip2ip/ip2ip
   sys/            system environments: StationEnv (two stations, UPLI agents on both sides, end-of-test
                   error / link / security checks), SwitchEnv (four accelerators through the switch)
-  coll/           collectives: CollWorld (member memories), INC / Block Collective sequences, a Completer
-                  that answers INC / Block accesses, CollChecker (every status buffer, every output line)
+  coll/           collectives: CollWorld, INC / Block Collective sequences, CollCompleterDriver,
+                  CollChecker + CollCoverage (INC Primitives + Block Collectives)
   block.py        BlockTest: base of the block-level tests (an RTL block against its Python model)
   sim.py          build-and-run helper on cocotb_tools.runner (build/<name>, WAVES=1 for FST)
-  tlflit/         TlFlitChecker (TL-FLIT-1, TL-INIT-1, TL-FC-1, TL-DRAIN-1, SEC-WIRE-1..2) and stimulus helpers
+  tlflit/         TlFlitChecker + TlCoverage (TL FTYPEs/cache/FC/flit shapes + UALinkSec KeyDerive/AuthTags)
 selftest/         VIP <-> VIP on a DUT-less harness, with the dv/sva checkers bound in
-tests/            the IP's tests: station_tests.py / accel_tests.py / switch_tests.py (system level) and
-                  blocks/ (block level), pytest entries test_*.py, source lists srcs.py, harnesses tb/
-cov_regress.sh    self-test at NUM_PORTS 1/2/4 over N seeds -> build/cov/report.md
+tests/            the IP's tests: station_tests.py / accel_tests.py / switch_tests.py / b2b_tests.py /
+                  efficiency_tests.py / blocks/, pytest entries test_*.py, source lists srcs.py, harnesses tb/
+cov_regress.sh    full-stack coverage regression across UPLI/TL/SEC/DL/RS/PCS/INC/BC/APB -> build/cov/report.md
 ```
 
 ## Using it on a DUT

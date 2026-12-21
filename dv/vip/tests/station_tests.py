@@ -120,7 +120,8 @@ class StationTest(uvm_test):
         kw.update(self.SC)
         self.sc = StationCfg(link=self.make_link(), **kw)
         ConfigDB().set(None, "*", "station_cfg", self.sc)
-        ConfigDB().set(None, "*", "cov_tag", None)
+        cov_tag = f"st_{TB}_np{NP}_sec{int(SEC)}_{type(self).__name__}" if os.environ.get("COV_DIR") else None
+        ConfigDB().set(None, "*", "cov_tag", cov_tag)
         self.env = StationEnv("env", self)
         self.chk = Checker(self.logger, "test")
 

@@ -201,6 +201,20 @@ class StationCtl(uvm_component):
             self.end_check()
         assert not self.chk.errors, f"{len(self.chk.errors)} system errors, first: {self.chk.errors[0]}"
 
+    def report_phase(self):
+        try:
+            tag = ConfigDB().get(self, "", "cov_tag")
+        except Exception:
+            tag = None
+        if tag and self.link is not None:
+            if hasattr(self.link, "export_cov"):
+                self.link.export_cov(tag)
+            fw_map = getattr(self.firmware, "fw", None)
+            if isinstance(fw_map, dict):
+                for fw in fw_map.values():
+                    if fw.apb_chk is not None:
+                        fw.apb_chk.cov.export(tag)
+
 
 class StationEnv(UpliEnv):
     """ConfigDB "station_cfg": a StationCfg. The UPLI agents are named <s>_o / <s>_c."""

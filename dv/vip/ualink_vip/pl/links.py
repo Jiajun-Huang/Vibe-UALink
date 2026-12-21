@@ -197,6 +197,14 @@ class StationPl:
         for c in self.chk.values():
             c.end_check()
 
+    def export_cov(self, tag: str | None):
+        if not tag:
+            return
+        for c in self.chk.values():
+            c.cov.export(tag)
+            if c.tl_chk is not None:
+                c.tl_chk.cov.export(tag)
+
 
 class RsPlCfg:
     def __init__(self, **kv):
@@ -329,6 +337,16 @@ class RsPl:
             if self.resil and int(self.sig(s, "dl_res_err").value):
                 fail("SYS-ERR-1", f"{s}: dl_res_err {self.sig(s, 'dl_res_err').value}")
 
+    def export_cov(self, tag: str | None):
+        if not tag:
+            return
+        for c in self.chk.values():
+            c.cov.export(tag)
+            if c.tl_chk is not None:
+                c.tl_chk.cov.export(tag)
+        for rc in self.rs_chk.values():
+            rc.cov.export(tag)
+
 
 class PmaPl(RsPl):
     """Link between two ualink_station_phy at the PMA interface. RsPlCfg fields used: latency / skew (words),
@@ -392,3 +410,12 @@ class PmaPl(RsPl):
             v = [int(self.sig(s, n).value) for n in ("fec_corr_cw", "fec_uncorr_cw", "fec_corr_sym")]
             out[s] = tuple(sum((x >> (32 * q)) & 0xFFFFFFFF for q in range(self.npl)) for x in v)
         return out
+
+    def export_cov(self, tag: str | None):
+        if not tag:
+            return
+        super().export_cov(tag)
+        for pc in self.pcs_chk.values():
+            pc.cov.export(tag)
+            for rc in pc.rs.values():
+                rc.cov.export(tag)

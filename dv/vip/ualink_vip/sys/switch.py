@@ -206,6 +206,17 @@ class SwitchCtl(uvm_component):
         assert self.checked, "the test never called end_check()"
         assert not self.chk.errors, f"{len(self.chk.errors)} system errors, first: {self.chk.errors[0]}"
 
+    def report_phase(self):
+        try:
+            tag = ConfigDB().get(self, "", "cov_tag")
+        except Exception:
+            tag = None
+        if tag:
+            if hasattr(self.link, "export_cov"):
+                self.link.export_cov(tag)
+            if self.coll is not None:
+                self.coll.cov.export(tag)
+
 
 class SwitchEnv(UpliEnv):
     """ConfigDB "switch_cfg": a SwitchCfg. Agents <a>_o / <a>_c for a in a0..a3."""

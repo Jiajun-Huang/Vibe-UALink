@@ -485,3 +485,80 @@ def test_ordering():
     s.ingress(c)
     assert s.egress(c) != []                          # SO mode: everything in order
     assert [r for r, _ in s.leftover()] == ["UPLI-ORD-1"]  # a never left
+
+
+def test_full_stack_coverage_merge(tmp_path):
+    """Verify every layer coverage collector samples, exports YAML, and merges via covreport."""
+    import logging
+    from ualink._gen import DlOp, ReqCmd, TlMsg
+    from ualink.dl.flit import DlFlit, FlitHdr, SegHdr, msg as dl_msg
+    from ualink.inc.block import ControlBlock, alloc_status, invoke_status
+    from ualink.pl.pcs_phy import PcsTx, cw_words
+    from ualink.pl.rs import IDLE_BLK, RsTx, tx_flit
+    from ualink.tl import AddrCache, PackerConfig, TlReq, TlTxPacker, TxSequencer
+    from ualink_vip import covreport
+    from ualink_vip.apb import ApbChecker
+    from ualink_vip.checks import Checker
+    from ualink_vip.coll.coverage import CollCoverage
+    from ualink_vip.dl import DlTxChecker
+    from ualink_vip.pl import PcsTxChecker, RsTxChecker
+    from ualink_vip.tlflit import TlFlitChecker
+
+    chk = Checker(logging.getLogger("test_cov"), "cov")
+    out = str(tmp_path)
+
+    # 1. TL + SEC coverage via TlFlitChecker
+    tc = TlFlitChecker("a0", chk, auth=True, rows=16)
+    pk = TlTxPacker(PackerConfig(auth=True, send_init=True), AddrCache(rows=16))
+    pk.push_req(TlReq(cmd=ReqCmd.READ, tag=1, addr=0x1000, len=15, attr=0xFF, dst=1, src=2, auth_tag=0x55))
+    for f in TxSequencer(pk, auth=True).run():
+        tc.flit(f.raw, int(f.m0) | (int(f.m1) << 1))
+    tc.cov.export("unit", out)
+
+    # 2. DL coverage via DlTxChecker
+    dc = DlTxChecker("a0", chk)
+    dc.flit(DlFlit(FlitHdr(DlOp.ORG, False, 1), [0] * 5, [0] * 157).to_bytes())
+    sec = [0] * 157
+    sec[0] = dl_msg("DEVICE_ID", id=5, dev_type=0, valid=1)
+    dc.flit(DlFlit(FlitHdr(DlOp.ORG, True, 1), [SegHdr(alt=True).pack()] + [0] * 4, sec).to_bytes())
+    dc.cov.export("unit", out)
+
+    # 3. RS + PCS coverage via RsTxChecker & PcsTxChecker
+    rc = RsTxChecker("a0", chk)
+    rc.check_flit([IDLE_BLK] * 80, am=False)
+    rc.cov.export("unit", out)
+    pc = PcsTxChecker("a", 1, chk)
+    ptx = PcsTx()
+    for w in cw_words(ptx.codeword([IDLE_BLK] * 80, False)):
+        pc.word(0, w)
+    pc.cov.export("unit", out)
+
+    # 4. Collectives (INC + BC) coverage
+    cc = CollCoverage("sw")
+    cc.sample_inc_rsp(ReqCmd.READ_REDUCE, "rr", (0 << 7) | 0x00, 0, False)
+    cc.sample_bc_req(ReqCmd.BLOCK_COLL_INVOKE, ControlBlock(ctype=0x00).pack())
+    cc.sample_block_access(ReqCmd.BLOCK_READ)
+    cc.sample_bc_status(alloc_status(0))
+    cc.sample_bc_status(invoke_status())
+    cc.export("unit", out)
+
+    # 5. APB + CSR coverage via ApbChecker
+    ac = ApbChecker("a_apb", chk)
+    ac.sample(1, 0, 0, 0x000, 0, 0, 0, 0)
+    ac.sample(1, 1, 0, 0x000, 0, 1, 0, 1)
+    ac.sample(1, 0, 1, 0xFFC, 0, 0, 0, 2)
+    ac.sample(1, 1, 1, 0xFFC, 0, 1, 1, 3)
+    ac.cov.export("unit", out)
+
+    assert chk.errors == []
+    files = sorted(str(p) for p in tmp_path.glob("*.yml"))
+    assert len(files) == 6
+    runs, items = covreport.merge(files)
+    assert runs == ["unit"]
+    md = covreport.report(runs, items)
+    for lay in ("| TL |", "| SEC |", "| DL |", "| RS |", "| PCS |", "| INC |", "| BC |", "| APB |", "| CSR |"):
+        assert lay in md, f"missing layer {lay} in report:\n{md}"
+    c, n = covreport.totals(items)
+    assert c > 0 and n > c
+    assert covreport.main(files + ["--min-pct", "1"]) == 0
+    assert covreport.main(files + ["--min-pct", "99.9"]) == 1

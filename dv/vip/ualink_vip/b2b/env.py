@@ -542,6 +542,21 @@ class B2bCtl(uvm_component):
         )
         assert not self.chk.errors, f"{len(self.chk.errors)} B2B errors, first: {self.chk.errors[0]}"
 
+    def report_phase(self):
+        tag = self._opt("cov_tag", None)
+        if not tag:
+            return
+        for c in self.tl_chk.values():
+            c.cov.export(tag)
+        for c in self.dl_chk.values():
+            c.cov.export(tag)
+        for c in self.rs_chk.values():
+            c.cov.export(tag)
+        for c in self.pcs_chk.values():
+            c.cov.export(tag)
+            for rc in c.rs.values():
+                rc.cov.export(tag)
+
 
 class B2bEnv(UpliEnv):
     """Unified layer-by-layer B2B environment: 4 UPLI agents + scoreboard + order checker + B2bCtl."""
