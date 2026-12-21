@@ -19,6 +19,8 @@ module dl_pack
     input  logic                    tick,
     input  logic                    en,         // DL Up: payload flits may be built
     input  logic                    tl_open,    // channel 0 online: TL flits may be packed
+    input  logic [15:0]             peer_rate,  // peer TL rate in 50 kHz units (DL 2.5, full = 31250)
+    input  logic                    peer_rate_v,
     input  logic                    tl_valid,
     output logic                    tl_ready,
     input  logic [511:0]            tl_flit,
@@ -32,16 +34,30 @@ module dl_pack
     input  logic                    out_take,
     output logic                    carry_pend  // a TL flit is split across DL flits
 );
-  // ------------------------------------------------------------------ TL flit queue
+  // ------------------------------------------------------------------ TL flit queue + DL 2.5 pacing
+  localparam logic [15:0] FULL_RATE = 16'd31250;
+  logic [16:0]  pace_q, pace_add, pace_next;
+  logic         pace_en, pace_ok;
   logic         q_valid;
   logic [513:0] q_data;
   logic         q_pop, q_ready;
-  // TL flits are taken only while channel 0 is online: a link reset drops what is queued here
-  assign tl_ready = q_ready && tl_open && en;
+  assign pace_en  = peer_rate_v && peer_rate != 16'd0 && peer_rate < FULL_RATE;
+  assign pace_ok  = !pace_en || pace_q >= {1'b0, FULL_RATE};
+  // TL flits are taken only while channel 0 is online and within peer_rate pacing
+  assign tl_ready = q_ready && tl_open && en && pace_ok;
+  always_comb begin
+    pace_add  = pace_q + {1'b0, peer_rate};
+    pace_next = (tl_valid && tl_ready) ? (pace_add - {1'b0, FULL_RATE}) :
+                (pace_add > {1'b0, FULL_RATE} ? {1'b0, FULL_RATE} : pace_add);
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n || flush || !pace_en) pace_q <= {1'b0, FULL_RATE};
+    else if (en && tl_open) pace_q <= pace_next;
+  end
   /* verilator lint_off PINCONNECTEMPTY */
   ualink_fifo #(.W(514), .DEPTH(TLQ)) u_q (
       .clk, .rst_n(rst_n && !flush),
-      .in_valid(tl_valid && tl_open && en), .in_ready(q_ready), .in_data({tl_m, tl_flit}),
+      .in_valid(tl_valid && tl_open && en && pace_ok), .in_ready(q_ready), .in_data({tl_m, tl_flit}),
       .out_valid(q_valid), .out_data(q_data), .out_valid1(), .out_data1(),
       .pop({1'b0, q_pop}), .count()
   );

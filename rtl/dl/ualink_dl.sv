@@ -28,7 +28,8 @@ module ualink_dl
     parameter int TLQ          = 4,
     parameter bit RESIL        = 1'b0,
     parameter bit LW_REQ       = 1'b1,    // may request link width changes (accelerators)
-    parameter int UERR_HOLD    = 1000     // cycles (spec: >= 100 ms)
+    parameter int UERR_HOLD    = 1000,    // cycles (spec: >= 100 ms)
+    parameter logic [1:0] DEV_TYPE = 2'd1 // DL Table 2-5: 0 = Switch, 1 = Accelerator
 ) (
     input  logic          clk,
     input  logic          rst_n,
@@ -114,6 +115,7 @@ module ualink_dl
 
   dl_pack #(.TLQ(TLQ)) u_pack (
       .clk, .rst_n, .flush, .tick, .en(state == 2'd3), .tl_open(tl_tx_open),
+      .peer_rate, .peer_rate_v(peer_valid[0]),
       .tl_valid(tl_tx_valid), .tl_ready(tl_tx_ready), .tl_flit(tl_tx_flit), .tl_m(tl_tx_m),
       .msg_valid(pk_msg_v), .msg_dw(pk_msg), .msg_pop(pk_msg_pop),
       .out_valid(pk_valid), .out_sec(pk_sec), .out_sh(pk_sh), .out_take(pk_take), .carry_pend(carry)
@@ -199,7 +201,7 @@ module ualink_dl
   logic       unfold;
   dl_msg #(.LW(RESIL), .LW_REQ(LW_REQ)) u_msg (
       .clk, .rst_n, .flush, .up_start,
-      .cfg_dev_id, .cfg_dev_type(2'd1), .cfg_port, .cfg_rate,
+      .cfg_dev_id, .cfg_dev_type(DEV_TYPE), .cfg_port, .cfg_rate,
       .req_basic, .req_type, .req_busy,
       .rx_valid(um_valid), .rx_dw(um_dw),
       .tx_valid(pk_msg_v), .tx_dw(pk_msg), .tx_pop(pk_msg_pop),

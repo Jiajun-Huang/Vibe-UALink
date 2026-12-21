@@ -151,6 +151,8 @@ module dl_msg
     if (rx_valid) begin
       if (rx_dw[0]) begin
         er = 1'b1;                                            // compressed messages: not supported
+      end else if (mclass == DL_MCLASS_BASIC && mtype == DL_MTYPE_NOOP) begin
+        // DL 2.4.2.5: Basic No-Op is silently accepted with no response
       end else if (mclass == DL_MCLASS_BASIC && mtype inside {DL_MTYPE_TX_READY, DL_MTYPE_TL_RATE,
                                                                DL_MTYPE_DEVICE_ID, DL_MTYPE_PORT_NUM}) begin
         if (!ack) begin                                       // a request: respond
@@ -179,10 +181,10 @@ module dl_msg
       end else if (mclass == DL_MCLASS_CONTROL && mtype == DL_MTYPE_CHANNEL) begin
         if (cmd == DL_MCMD_REQUEST) begin
           o_v = 1'b1;
-          if (tgt[2:0] != 3'd0 && tgt[2:0] != 3'd4) begin
+          if (tgt[2:0] != 3'd0) begin
             o_d = m_ctl(DL_MTYPE_CHANNEL, DL_MCMD_NACK, tgt, tgt);
           end else begin
-            if (tgt[2:0] == 3'd4 || online_q == tgt[3]) er = 1'b1;   // logged, Acked anyway
+            if (online_q == tgt[3]) er = 1'b1;   // logged, Acked anyway
             n_conf_v = 1'b1;
             n_conf   = tgt;
             o_d = m_ctl(DL_MTYPE_CHANNEL, DL_MCMD_ACK, tgt, tgt);
@@ -193,7 +195,7 @@ module dl_msg
             o_v = 1'b1;
             o_d = m_ctl(DL_MTYPE_CHANNEL, DL_MCMD_ACK, own_q, tgt);
             n_own_v = 1'b0;
-          end else if (conf_v_q) begin
+          end else if (conf_v_q && rsp == conf_q) begin
             if (conf_q[2:0] == 3'd0) n_online = conf_q[3];
             n_conf_v = 1'b0;
           end else begin
@@ -211,7 +213,6 @@ module dl_msg
         end
       end else if (mclass == DL_MCLASS_CONTROL && mtype == DL_MTYPE_LINK_WIDTH) begin
         if (cmd == DL_MCMD_REQUEST) begin
-          if (prio) n_lock = 1'b1;
           // 2.4.3.3 response rules: a fold is Acked; a return to full width unless Priority is set or the
           // soft lockout holds; the current width, PL0 <-> PL1 and invalid codes are NACKed
           lw_valid = lw_code(tgt) && lw_code(lw_cur) && tgt != lw_cur && !(tgt[0] && lw_cur[0]);
@@ -220,6 +221,7 @@ module dl_msg
           lw_win   = lo_v_q && !lw_same && lw_beats(lo_t_q, lo_p_q, tgt, prio);
           o_v = 1'b1;
           if (lw_ack && !lw_win && !lc_v_q) begin
+            if (prio) n_lock = 1'b1;
             o_d    = m_ctl(DL_MTYPE_LINK_WIDTH, DL_MCMD_ACK, tgt, tgt);
             n_lc_v = 1'b1;
             n_lc_t = tgt;
@@ -267,7 +269,8 @@ module dl_msg
       n_basic_t = (req_type == 2'd0) ? DL_MTYPE_TL_RATE : (req_type == 2'd1) ? DL_MTYPE_DEVICE_ID :
                   (req_type == 2'd2) ? DL_MTYPE_PORT_NUM : DL_MTYPE_TX_READY;
       own_d     = basic_req(n_basic_t, cfg_dev_id, cfg_dev_type, cfg_port, cfg_rate);
-    end else if (LW && LW_REQ && lw_req && !lo_v_q && !lc_v_q && !n_lc_v) begin
+    end else if (LW && LW_REQ && lw_req && !lo_v_q && !lc_v_q && !n_lc_v &&
+                 !own_v_q && !conf_v_q && !n_own_v && !n_conf_v) begin
       own_new   = 1'b1;
       own_d     = m_ctl(DL_MTYPE_LINK_WIDTH, DL_MCMD_REQUEST, lw_tgt, 4'h0);
       own_d[15] = lw_prio;

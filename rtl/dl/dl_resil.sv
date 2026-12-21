@@ -93,11 +93,12 @@ module dl_resil
   logic [1:0]      le_flit, le_good, le_idle, le_rf, le_lf, le_ctrl, le_pwrdn, nop_sent, up_ready, up_start;
   logic [1:0]      active, sflush, rs_fault, pwrdn, recover, auto_nop, pex_q, up_ok, pwr_rx_ok;
   logic [1:0][2:0] st;
-  logic            any_up, any_nop, any_idle, skew_v;
+  logic            any_up, any_nop, any_idle, skew_v, plid_err, contain_all;
 
-  assign any_up   = st[0] == S_UP || st[1] == S_UP;
-  assign any_nop  = st[0] == S_NOP || st[1] == S_NOP;
-  assign any_idle = st[0] == S_IDLE || st[1] == S_IDLE;
+  assign any_up      = st[0] == S_UP || st[1] == S_UP;
+  assign any_nop     = st[0] == S_NOP || st[1] == S_NOP;
+  assign any_idle    = st[0] == S_IDLE || st[1] == S_IDLE;
+  assign contain_all = contain || plid_err;
 
   for (genvar x = 0; x < 2; x++) begin : g_sub
     localparam int Y = 1 - x;
@@ -105,12 +106,12 @@ module dl_resil
     assign recover[x]   = cfg_recover_en && (st[Y] != S_UP || rs_fault[Y]);
     assign auto_nop[x]  = pex_q[x] && st[Y] == S_UP;
     assign pwr_rx_ok[x] = st[Y] == S_UP;
-    // initial link up needs both PLs (2.8) and the receive skew
-    assign up_ok[x]     = any_up || (up_ready[Y] && skew_v);
+    // initial link up and unfold alignment both require fresh receive skew (DL 2.8, 2.8.4)
+    assign up_ok[x]     = (any_up && skew_v) || (up_ready[Y] && skew_v);
     dl_link #(.FAULT_DELAY(FAULT_DELAY), .FLIT_TIME(FLIT_TIME), .LF_HOLD(LF_HOLD)) u_link (
         .clk, .rst_n, .fw_enable(fw_enable[x]), .auto_nop(auto_nop[x]), .up_ok(up_ok[x]),
         .le_flit(le_flit[x]), .le_good(le_good[x]), .le_idle(le_idle[x]), .le_rf(le_rf[x]), .le_lf(le_lf[x]),
-        .le_ctrl(le_ctrl[x]), .le_pwrdn(le_pwrdn[x]), .nop_sent(nop_sent[x]), .timed_out, .contain, .uerr,
+        .le_ctrl(le_ctrl[x]), .le_pwrdn(le_pwrdn[x]), .nop_sent(nop_sent[x]), .timed_out, .contain(contain_all), .uerr,
         .pwr_go(pwr_go[x]), .pwr_rx_ok(pwr_rx_ok[x]), .unfold, .recover(recover[x]),
         .state(st[x]), .active(active[x]), .flush(sflush[x]), .up_ready(up_ready[x]), .up_start(up_start[x]),
         .rs_fault(rs_fault[x]), .pwrdn(pwrdn[x]), .pl_off(pl_off[x])
@@ -267,7 +268,7 @@ module dl_resil
     end
   end
 
-  assign poison_sent = o_pop && o_b == 4'd9 && !o_fill && fpois[o_idx];
+  assign poison_sent = o_pop && o_b == 4'd9 && !o_fill && fpois[o_idx] && (o_first ? 1'b1 : cep_q[ox] == ep_q);
 
   // ready -> valid delay line
   logic [R2V-1:0]        d_v, d_fs;
@@ -299,7 +300,7 @@ module dl_resil
   logic [1:0][24:0]      hhb;
   logic [1:0]            q_v, q_pop, fwd;
   logic [1:0][31:0]      q_t;
-  logic [1:0]            am;
+  logic [1:0]            am, am0, am1, am_id;
 
   for (genvar x = 0; x < 2; x++) begin : g_rx
     /* verilator lint_off PINCONNECTEMPTY */
@@ -313,7 +314,10 @@ module dl_resil
     );
     /* verilator lint_on PINCONNECTEMPTY */
     assign le_pwrdn[x] = rx_slot[x] && rx_pd_link_event == 4'h3;
-    assign am[x]       = rx_slot[x] && (rx_pd_link_event == 4'h4 || rx_pd_link_event == 4'h5);
+    assign am0[x]      = rx_slot[x] && rx_pd_link_event == 4'h4;
+    assign am1[x]      = rx_slot[x] && rx_pd_link_event == 4'h5;
+    assign am[x]       = am0[x] || am1[x];
+    assign am_id[x]    = am1[x];
     assign fwd[x]      = st[x] == S_UP || (st[x] == S_NOP && !any_up);
     assign q_v[x]      = qh_q[x] != qt_q[x];
     assign q_ovf[x]    = ev_valid[x] && (qt_q[x] - qh_q[x]) == (QW+1)'(RQ);
@@ -341,28 +345,60 @@ module dl_resil
     end
   end
 
-  // ------------------------------------------------------------------ skew (dl_notes D19)
+  // ------------------------------------------------------------------ PL-ID validation (DL 2.7.4.2) & skew (DL 2.8.4)
+  logic [1:0]       plid_v_q, plid_q, nop_dl_q;
   logic [1:0][31:0] amt_q;
   logic [1:0]       amv_q;
   logic [31:0]      skew_q;
   logic             meas_ok;
-  assign meas_ok = (st[0] == S_UP && st[1] == S_UP) || (st[0] == S_NOP && st[1] == S_NOP && !any_up);
+  // On unfold (one PL S_UP, one S_NOP), ignore RAMs until the waking PL has received a good DL flit (ram_gap)
+  assign meas_ok = (st[0] == S_UP && st[1] == S_UP) ||
+                   (st[0] == S_NOP && st[1] == S_NOP && !any_up) ||
+                   (st[0] == S_UP && st[1] == S_NOP && nop_dl_q[1]) ||
+                   (st[1] == S_UP && st[0] == S_NOP && nop_dl_q[0]);
+  always_comb begin
+    plid_err = 1'b0;
+    for (int x = 0; x < 2; x++) begin
+      if (am[x]) begin
+        if (plid_v_q[x] && plid_q[x] != am_id[x]) plid_err = 1'b1;
+        if (plid_v_q[1-x] && plid_q[1-x] == am_id[x]) plid_err = 1'b1;
+      end
+    end
+  end
   always_ff @(posedge clk) begin
     if (!rst_n) begin
-      now_q  <= '0;
-      amt_q  <= '0;
-      amv_q  <= '0;
-      skew_q <= '0;
-      skew_v <= 1'b0;
+      now_q    <= '0;
+      plid_v_q <= '0;
+      plid_q   <= '0;
+      nop_dl_q <= '0;
+      amt_q    <= '0;
+      amv_q    <= '0;
+      skew_q   <= '0;
+      skew_v   <= 1'b0;
     end else begin
       now_q <= now_q + 32'd1;
       for (int x = 0; x < 2; x++) begin
-        if (am[x]) begin
-          amt_q[x] <= now_q;
-          amv_q[x] <= 1'b1;
-          if (meas_ok && amv_q[1-x] && now_q - amt_q[1-x] <= 32'(SKEW_MAX * FLIT_TIME)) begin
-            skew_q <= (x == 1) ? now_q - amt_q[0] : amt_q[1] - now_q;
-            skew_v <= 1'b1;
+        if (st[x] != S_NOP) nop_dl_q[x] <= 1'b0;
+        else if (le_flit[x] && le_good[x]) nop_dl_q[x] <= 1'b1;
+        if (le_lf[x] || st[x] == 3'd0 || st[x] == S_PWR || contain_all) begin
+          plid_v_q[x] <= 1'b0;
+        end else if (am[x] && !plid_err) begin
+          plid_v_q[x] <= 1'b1;
+          plid_q[x]   <= am_id[x];
+        end
+      end
+      if (!meas_ok) begin
+        amv_q  <= '0;
+        skew_v <= 1'b0;
+      end else begin
+        for (int x = 0; x < 2; x++) begin
+          if (am[x]) begin
+            amt_q[x] <= now_q;
+            amv_q[x] <= 1'b1;
+            if (amv_q[1-x] && now_q - amt_q[1-x] <= 32'(SKEW_MAX * FLIT_TIME)) begin
+              skew_q <= (x == 1) ? now_q - amt_q[0] : amt_q[1] - now_q;
+              skew_v <= 1'b1;
+            end
           end
         end
       end

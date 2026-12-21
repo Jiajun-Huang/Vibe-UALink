@@ -249,7 +249,7 @@ async def dl_resil_spec(dut):
     assert ((int(dut.sub_state.value) >> 3) & 7) == 2, \
         "DL 2.8.4: unfolded PL1 jumped to S_UP using stale pre-fold skew without fresh AM/RAM alignment"
 
-    # Deliver fresh AM0 on PL0 + AM1 on PL1 -> now PL1 completes alignment and enters S_UP
+    # Deliver fresh AM0 on PL0 + AM1 on PL1, then 2 consecutive good DL flits (AM is a control flit, D12)
     dut.rx_slot.value = 0b01
     dut.rx_pd_link_event.value = 4  # EV_AM0
     await FallingEdge(dut.clk)
@@ -258,6 +258,15 @@ async def dl_resil_spec(dut):
     await FallingEdge(dut.clk)
     dut.rx_slot.value = 0
     dut.rx_pd_link_event.value = 0
+    for _ in range(3):
+        for beat_i in range(10):
+            dut.rx_slot.value = 0b10
+            dut.rx_pd_valid.value = 1
+            dut.rx_pd_flit_start.value = int(beat_i == 0)
+            dut.rx_pd_data.value = nop_b[beat_i]
+            await FallingEdge(dut.clk)
+    dut.rx_slot.value = 0
+    dut.rx_pd_valid.value = 0
     await ClockCycles(dut.clk, 4)
     await FallingEdge(dut.clk)
     assert ((int(dut.sub_state.value) >> 3) & 7) == 3, "PL1 did not enter S_UP after fresh AM pair"

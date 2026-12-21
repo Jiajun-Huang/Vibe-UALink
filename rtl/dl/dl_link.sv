@@ -100,7 +100,8 @@ module dl_link #(
       // consecutive good DL flits / Idle control flits
       if (le_flit) good_q <= le_good ? ((good_q == 2'd3) ? 2'd3 : good_q + 2'd1) : 2'd0;
       else if (le_ctrl) good_q <= 2'd0;
-      if (le_idle) idles_q <= (idles_q == 3'd7) ? 3'd7 : idles_q + 3'd1;
+      if (le_lf || int'(lfa_q) < LF_HOLD) idles_q <= '0;
+      else if (le_idle) idles_q <= (idles_q == 3'd7) ? 3'd7 : idles_q + 3'd1;
       else if (le_flit || (le_ctrl && !le_idle)) idles_q <= '0;
       if (nop_sent && nops_q != 4'd15) nops_q <= nops_q + 4'd1;
       fd_q <= rs_fault ? ((int'(fd_q) > FAULT_DELAY) ? fd_q : fd_q + 1'b1) : '0;
