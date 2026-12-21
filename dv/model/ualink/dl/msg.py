@@ -67,6 +67,8 @@ class DlMsgService:
         if t is None or msg_field(dw, "compressed"):
             self.errors.append(f"bad message {dw:#010x}")
             return
+        if t == "NOOP":
+            return
         if t in ("TL_RATE", "DEVICE_ID", "PORT_NUM", "TX_READY"):
             self._basic(t, dw)
         elif t == "CHANNEL":
@@ -84,6 +86,7 @@ class DlMsgService:
             elif t == "DEVICE_ID":
                 if msg_field(dw, "valid"):
                     self.peer["id"] = msg_field(dw, "id")
+                    self.peer["dev_type"] = msg_field(dw, "dev_type")
                 self.out.append(msg(t, ack=1, id=self.my_id, dev_type=self.my_type, valid=1))
             elif t == "PORT_NUM":
                 if msg_field(dw, "valid"):
@@ -98,6 +101,7 @@ class DlMsgService:
         self.basic_out = None
         if t == "DEVICE_ID" and msg_field(dw, "valid"):
             self.peer["id"] = msg_field(dw, "id")
+            self.peer["dev_type"] = msg_field(dw, "dev_type")
         if t == "PORT_NUM" and msg_field(dw, "valid"):
             self.peer["port"] = msg_field(dw, "port")
 
@@ -105,7 +109,7 @@ class DlMsgService:
         cmd, tgt, rsp = msg_field(dw, "command"), msg_field(dw, "target"), msg_field(dw, "response")
         if cmd == DlMcmd.REQUEST:
             ch = tgt & 7
-            if ch not in self.online:
+            if ch != 0:
                 self.out.append(msg("CHANNEL", command=DlMcmd.NACK, target=tgt, response=tgt))
                 return
             if self.online[ch] == bool(tgt & ONLINE):
@@ -117,7 +121,7 @@ class DlMsgService:
                 self.online[self.own_req & 7] = bool(self.own_req & ONLINE)
                 self.out.append(msg("CHANNEL", command=DlMcmd.ACK, target=self.own_req, response=tgt))
                 self.own_req = None
-            elif self.await_conf is not None:
+            elif self.await_conf is not None and rsp == self.await_conf:
                 self.online[self.await_conf & 7] = bool(self.await_conf & ONLINE)
                 self.await_conf = None
             else:

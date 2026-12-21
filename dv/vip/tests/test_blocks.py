@@ -41,6 +41,27 @@ def test_dl_pair():
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))
 
 
+def test_dl_msg_spec():
+    run("dl_msg", [R / "rtl/dl/dl_msg.sv"], "blk_dl_spec", "blk_dl_msg_spec",
+        dict(LW=1, LW_REQ=1), testcase=["DlMsgSpecTest"])
+
+
+def test_dl_link_spec():
+    run("dl_link", [R / "rtl/dl/dl_link.sv"], "blk_dl_spec", "blk_dl_link_spec",
+        dict(FAULT_DELAY=64, FLIT_TIME=10, LF_HOLD=30), testcase=["DlLinkLfHoldTest"])
+
+
+def test_dl_resil_spec():
+    run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_spec", "blk_dl_resil_spec",
+        dict(R2V=3, FAULT_DELAY=64, FLIT_TIME=20, LF_HOLD=30), testcase=["DlResilSpecTest"])
+
+
+def test_dl_pacing_spec():
+    run("ualink_dl", DL_SRC, "blk_dl_spec", "blk_dl_pacing_spec",
+        dict(REPLAY=64, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=64, FLIT_TIME=10, LF_HOLD=30),
+        testcase=["DlTxPacingTest"])
+
+
 @pytest.mark.parametrize("np", [1, 2, 4])
 def test_rs(np):
     run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs", f"blk_rs_np{np}", dict(NP=np, R2V=3))

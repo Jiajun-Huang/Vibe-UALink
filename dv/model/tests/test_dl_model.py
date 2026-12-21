@@ -219,3 +219,19 @@ def test_error_burst_makes_rx_ambiguous_then_recovers():
     a, b, sa, sb = run_link(7, p_bad_crc=0.35, latency=3)
     assert b.tl_out == sa and a.tl_out == sb
     assert a.llr.stats["ambiguous"] + b.llr.stats["ambiguous"] > 0
+
+
+def test_msg_noop_ch4_and_conf_mismatch():
+    from ualink.dl.msg import DlMsgService
+    s = DlMsgService(my_id=5, my_type=0)
+    # Basic No-Op silently accepted
+    s.rx(msg("NOOP"))
+    assert not s.errors and not s.out
+    # Channel 4 Online unsupported -> NACK without error
+    s.rx(msg("CHANNEL", command=DlMcmd.REQUEST, target=0b1100, response=0))
+    assert not s.errors and len(s.out) == 1 and msg_field(s.out.popleft(), "command") == DlMcmd.NACK
+    # Confirming ACK with wrong rsp must fail
+    s.rx(msg("CHANNEL", command=DlMcmd.REQUEST, target=0b1000, response=0))
+    s.out.clear()
+    s.rx(msg("CHANNEL", command=DlMcmd.ACK, target=0b1000, response=0b0000))
+    assert not s.online[0] and s.errors

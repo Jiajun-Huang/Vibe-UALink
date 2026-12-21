@@ -1,0 +1,364 @@
+"""Focused DL spec compliance tests (DL 2.4, 2.5, 2.7.1.4, 2.7.4.2, 2.8.4) on dl_msg / dl_link / dl_resil / ualink_dl."""
+from __future__ import annotations
+
+import cocotb
+import pyuvm
+from cocotb.clock import Clock
+from cocotb.triggers import ClockCycles, FallingEdge
+
+from ualink._gen import DlMcmd, DlOp
+from ualink.dl.flit import DlFlit, FlitHdr, SegHdr, beats, msg, msg_field, msg_type
+from ualink_vip.block import BlockTest
+
+
+async def _init_clk_rst(dut, zero_sigs):
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    for s in zero_sigs:
+        getattr(dut, s).value = 0
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 4)
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 1
+
+
+# ====================================================================== 1. dl_msg spec compliance
+async def dl_msg_spec(dut):
+    """DL 2.4.2.5 / 2.4.3.2 / 2.4.3.3: Basic No-Op, Ch4 NACK, confirming-ACK rsp match, LW lockout, Control mclass."""
+    await _init_clk_rst(dut, (
+        "flush", "up_start", "cfg_dev_id", "cfg_dev_type", "cfg_port", "cfg_rate",
+        "req_basic", "req_type", "rx_valid", "rx_dw", "tx_pop",
+        "lw_req", "lw_tgt", "lw_prio", "lw_cur", "lw_lock_clr",
+    ))
+    dut.cfg_dev_id.value = 10
+    dut.cfg_dev_type.value = 0
+    dut.cfg_port.value = 3
+    dut.cfg_rate.value = 31250
+
+    async def send_rx(dw):
+        dut.rx_valid.value = 1
+        dut.rx_dw.value = dw
+        await FallingEdge(dut.clk)
+        dut.rx_valid.value = 0
+
+    async def drain_tx():
+        out = []
+        while int(dut.tx_valid.value):
+            out.append(int(dut.tx_dw.value))
+            dut.tx_pop.value = 1
+            await FallingEdge(dut.clk)
+            dut.tx_pop.value = 0
+        return out
+
+    # 1. Basic No-Op (DL 2.4.2.5): silently accepted, no err, no response
+    dut.rx_valid.value = 1
+    dut.rx_dw.value = msg("NOOP")
+    await FallingEdge(dut.clk)
+    assert int(dut.err.value) == 0, "DL 2.4.2.5: Basic No-Op raised err=1"
+    dut.rx_valid.value = 0
+    await FallingEdge(dut.clk)
+    assert await drain_tx() == [], "DL 2.4.2.5: Basic No-Op generated a response"
+
+    # 2. Unsupported Channel 4 Online (DL 2.4.3.2): must NACK (not ACK) and not raise err
+    dut.rx_valid.value = 1
+    dut.rx_dw.value = msg("CHANNEL", command=DlMcmd.REQUEST, target=0b1100, response=0)
+    await FallingEdge(dut.clk)
+    ch4_err = int(dut.err.value)
+    dut.rx_valid.value = 0
+    await FallingEdge(dut.clk)
+    tx = await drain_tx()
+    assert len(tx) == 1 and msg_type(tx[0]) == "CHANNEL" and msg_field(tx[0], "command") == DlMcmd.NACK, \
+        f"DL 2.4.3.2: unsupported Channel 4 Online must NACK, got {[hex(x) for x in tx]}"
+    assert ch4_err == 0, "DL 2.4.3.2: NACKing unsupported Channel 4 should not set err"
+
+    # 3. Channel confirming ACK must verify rsp == conf_q
+    await send_rx(msg("CHANNEL", command=DlMcmd.REQUEST, target=0b1000, response=0))
+    tx = await drain_tx()
+    assert len(tx) == 1 and msg_field(tx[0], "command") == DlMcmd.ACK
+    dut.rx_valid.value = 1
+    dut.rx_dw.value = msg("CHANNEL", command=DlMcmd.ACK, target=0b1000, response=0b0000)  # wrong rsp!
+    await FallingEdge(dut.clk)
+    bad_conf_err = int(dut.err.value)
+    dut.rx_valid.value = 0
+    await FallingEdge(dut.clk)
+    assert int(dut.tl_tx_open.value) == 0, "Channel confirming ACK with wrong rsp opened Channel 0"
+    assert bad_conf_err == 1, "Channel confirming ACK with wrong rsp did not raise err"
+    # Now send matching confirming ACK to open Channel 0 cleanly
+    await send_rx(msg("CHANNEL", command=DlMcmd.ACK, target=0b1000, response=0b1000))
+    await FallingEdge(dut.clk)
+    assert int(dut.tl_tx_open.value) == 1
+
+    # 4. Soft lockout must NOT be set on an invalid / NACKed priority LW request (DL 2.4.3.3)
+    dut.lw_cur.value = 0b0000
+    bad_lw = msg("LINK_WIDTH", command=DlMcmd.REQUEST, target=0b0000, response=0) | (1 << 15)  # same width + prio=1
+    await send_rx(bad_lw)
+    tx = await drain_tx()
+    assert len(tx) == 1 and msg_field(tx[0], "command") == DlMcmd.NACK
+    assert int(dut.lw_lock.value) == 0, "DL 2.4.3.3: NACKed/invalid priority LW request latched lw_lock=1"
+
+    # 5. Control mclass single-outstanding rule (DL 2.4.3): lw_req blocked while Channel request outstanding
+    dut.flush.value = 1
+    await FallingEdge(dut.clk)
+    dut.flush.value = 0
+    dut.up_start.value = 1
+    await FallingEdge(dut.clk)
+    dut.up_start.value = 0
+    await drain_tx()  # pops the CHANNEL REQUEST (own_v_q stays 1 waiting for ACK)
+    dut.lw_cur.value = 0b0000
+    dut.lw_tgt.value = 0b0001
+    dut.lw_req.value = 1
+    await FallingEdge(dut.clk)
+    dut.lw_req.value = 0
+    await FallingEdge(dut.clk)
+    assert int(dut.lw_busy.value) == 0, "DL 2.4.3: lw_req issued concurrently while Channel request was outstanding"
+
+
+# ====================================================================== 2. dl_link LF_HOLD + idles_q
+async def dl_link_lf_hold(dut):
+    """DL 2.7.1.4: Idle flits arriving during the LF_HOLD window after a short LF must not drop DL Up."""
+    await _init_clk_rst(dut, (
+        "fw_enable", "auto_nop", "up_ok", "le_flit", "le_good", "le_idle", "le_rf", "le_lf",
+        "le_ctrl", "le_pwrdn", "nop_sent", "timed_out", "contain", "uerr", "pwr_go", "pwr_rx_ok",
+        "unfold", "recover",
+    ))
+    dut.up_ok.value = 1
+    # Fault -> Idle -> NOP -> Up
+    await ClockCycles(dut.clk, 25)
+    await FallingEdge(dut.clk)
+    assert int(dut.state.value) == 1, f"expected S_IDLE, got {int(dut.state.value)}"
+    dut.fw_enable.value = 1
+    await FallingEdge(dut.clk)
+    dut.fw_enable.value = 0
+    for _ in range(12):
+        dut.nop_sent.value = 1
+        dut.le_flit.value = 1
+        dut.le_good.value = 1
+        await FallingEdge(dut.clk)
+    dut.nop_sent.value = 0
+    dut.le_flit.value = 0
+    dut.le_good.value = 0
+    await FallingEdge(dut.clk)
+    assert int(dut.state.value) == 3, f"expected S_UP, got {int(dut.state.value)}"
+
+    # Short local fault (5 cycles < FAULT_DELAY=64)
+    dut.le_lf.value = 1
+    await ClockCycles(dut.clk, 5)
+    await FallingEdge(dut.clk)
+    dut.le_lf.value = 0
+    assert int(dut.state.value) == 3
+
+    # During LF_HOLD (30 cycles), 4 Idle flits arrive (partner RS answering our RF)
+    for _ in range(4):
+        dut.le_idle.value = 1
+        dut.le_ctrl.value = 1
+        await FallingEdge(dut.clk)
+        dut.le_idle.value = 0
+        dut.le_ctrl.value = 0
+        await FallingEdge(dut.clk)
+
+    # Now wait past LF_HOLD with NO further Idle flits -> link must stay in S_UP
+    await ClockCycles(dut.clk, 45)
+    await FallingEdge(dut.clk)
+    assert int(dut.state.value) == 3, \
+        f"DL 2.7.1.4: Idles seen during LF_HOLD falsely dropped S_UP to state {int(dut.state.value)}"
+
+
+# ====================================================================== 3. dl_resil PL-ID & unfold skew
+async def dl_resil_spec(dut):
+    """DL 2.7.4.2 & 2.8.4: duplicate PL-ID containment and fresh skew requirement after unfold."""
+    await _init_clk_rst(dut, (
+        "tx_slot", "tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start",
+        "rx_slot", "rx_pd_valid", "rx_pd_flit_start", "rx_pd_data", "rx_pd_data_err", "rx_pd_link_event",
+        "c_beat", "c_seq", "c_poison", "fill_bad", "c_ev_rdy",
+        "timed_out", "contain", "uerr", "fw_enable", "pwr_go", "unfold", "cfg_recover_en",
+    ))
+    dut.c_ev_rdy.value = 1
+    dut.cfg_recover_en.value = 1
+
+    # Bring both PLs from S_FAULT -> S_IDLE -> S_NOP -> S_UP with EV_AM0 on PL0 and EV_AM1 on PL1
+    await ClockCycles(dut.clk, 50)
+    await FallingEdge(dut.clk)
+    dut.fw_enable.value = 0b11
+    await FallingEdge(dut.clk)
+    dut.fw_enable.value = 0
+
+    # Send AM0 on PL0, AM1 on PL1 to establish valid initial skew
+    dut.rx_slot.value = 0b01
+    dut.rx_pd_link_event.value = 4  # EV_AM0
+    await FallingEdge(dut.clk)
+    dut.rx_slot.value = 0b10
+    dut.rx_pd_link_event.value = 5  # EV_AM1
+    await FallingEdge(dut.clk)
+    dut.rx_slot.value = 0
+    dut.rx_pd_link_event.value = 0
+
+    # Send 11 NOP starts + 3 good DL flits on each PL so both enter S_UP
+    nop_b = beats(DlFlit(FlitHdr(DlOp.ORG, False, seq=0)).to_bytes())
+    for flit_i in range(12):
+        for beat_i in range(10):
+            for pl in (0, 1):
+                dut.tx_slot.value = 1 << pl
+                dut.tx_pd_ready.value = 1
+                dut.tx_pd_flit_start.value = int(beat_i == 0)
+                dut.rx_slot.value = 1 << pl
+                dut.rx_pd_valid.value = int(flit_i < 4)
+                dut.rx_pd_flit_start.value = int(flit_i < 4 and beat_i == 0)
+                dut.rx_pd_data.value = nop_b[beat_i] if flit_i < 4 else 0
+                dut.rx_pd_data_err.value = 0
+                dut.rx_pd_link_event.value = 0
+                await FallingEdge(dut.clk)
+    dut.tx_slot.value = 0
+    dut.tx_pd_ready.value = 0
+    dut.rx_slot.value = 0
+    dut.rx_pd_valid.value = 0
+    await ClockCycles(dut.clk, 6)
+    await FallingEdge(dut.clk)
+    assert int(dut.c_state.value) == 3, f"expected both PLs S_UP, sub_state={int(dut.sub_state.value):#x}"
+
+    # Part A (DL 2.8.4): Fold PL1 -> S_PWR, then unfold PL1 -> S_FAULT -> S_IDLE -> S_NOP.
+    # Without a fresh AM/RAM pair, PL1 must NOT jump back to S_UP using stale pre-fold skew!
+    dut.pwr_go.value = 0b10
+    await FallingEdge(dut.clk)
+    dut.pwr_go.value = 0
+    await ClockCycles(dut.clk, 4)
+    await FallingEdge(dut.clk)
+    assert ((int(dut.sub_state.value) >> 3) & 7) == 4, "PL1 did not enter S_PWR"
+    dut.unfold.value = 1
+    await FallingEdge(dut.clk)
+    dut.unfold.value = 0
+    await ClockCycles(dut.clk, 50)  # S_FAULT -> S_IDLE -> auto_nop -> S_NOP
+    await FallingEdge(dut.clk)
+    assert ((int(dut.sub_state.value) >> 3) & 7) == 2, \
+        f"PL1 expected S_NOP after unfold, got {(int(dut.sub_state.value) >> 3) & 7}"
+    # Send 12 NOP starts + 3 good flits on PL1 with NO AM/RAM -> must remain in S_NOP waiting for fresh skew!
+    for flit_i in range(12):
+        for beat_i in range(10):
+            dut.tx_slot.value = 0b10
+            dut.tx_pd_ready.value = 1
+            dut.tx_pd_flit_start.value = int(beat_i == 0)
+            dut.rx_slot.value = 0b10
+            dut.rx_pd_valid.value = int(flit_i < 4)
+            dut.rx_pd_flit_start.value = int(flit_i < 4 and beat_i == 0)
+            dut.rx_pd_data.value = nop_b[beat_i] if flit_i < 4 else 0
+            await FallingEdge(dut.clk)
+    dut.tx_slot.value = 0
+    dut.tx_pd_ready.value = 0
+    dut.rx_slot.value = 0
+    dut.rx_pd_valid.value = 0
+    await ClockCycles(dut.clk, 4)
+    await FallingEdge(dut.clk)
+    assert ((int(dut.sub_state.value) >> 3) & 7) == 2, \
+        "DL 2.8.4: unfolded PL1 jumped to S_UP using stale pre-fold skew without fresh AM/RAM alignment"
+
+    # Deliver fresh AM0 on PL0 + AM1 on PL1 -> now PL1 completes alignment and enters S_UP
+    dut.rx_slot.value = 0b01
+    dut.rx_pd_link_event.value = 4  # EV_AM0
+    await FallingEdge(dut.clk)
+    dut.rx_slot.value = 0b10
+    dut.rx_pd_link_event.value = 5  # EV_AM1
+    await FallingEdge(dut.clk)
+    dut.rx_slot.value = 0
+    dut.rx_pd_link_event.value = 0
+    await ClockCycles(dut.clk, 4)
+    await FallingEdge(dut.clk)
+    assert ((int(dut.sub_state.value) >> 3) & 7) == 3, "PL1 did not enter S_UP after fresh AM pair"
+
+    # Part B (DL 2.7.4.2): Duplicate PL-ID (EV_AM0 on PL1 while PL0 holds PL-ID 0) -> containment!
+    dut.rx_slot.value = 0b10
+    dut.rx_pd_link_event.value = 4  # EV_AM0 on PL1 (duplicate!)
+    await FallingEdge(dut.clk)
+    dut.rx_slot.value = 0
+    dut.rx_pd_link_event.value = 0
+    await ClockCycles(dut.clk, 4)
+    await FallingEdge(dut.clk)
+    assert int(dut.c_state.value) == 1, \
+        f"DL 2.7.4.2: duplicate PL-ID did not trigger containment to DL Idle (c_state={int(dut.c_state.value)})"
+
+
+# ====================================================================== 4. ualink_dl transmitter pacing (DL 2.5)
+async def dl_tx_pacing(dut):
+    """DL 2.5: when peer advertises TL rate < 31250 (e.g. 15625 = 50%), ualink_dl paces tl_tx_ready."""
+    await _init_clk_rst(dut, (
+        "tl_tx_valid", "tl_tx_flit", "tl_tx_m",
+        "tx_slot", "tx_slot_b", "tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start",
+        "rx_slot", "rx_slot_b", "rx_pd_valid", "rx_pd_flit_start", "rx_pd_data",
+        "rx_pd_data_err", "rx_pd_link_event",
+        "fw_enable", "cfg_dev_id", "cfg_port", "cfg_rate", "req_basic", "req_type",
+        "err_inject", "lw_req", "lw_tgt", "lw_prio", "lw_lock_clr", "cfg_recover_en",
+    ))
+    dut.tx_slot.value = 1
+    dut.rx_slot.value = 1
+    dut.cfg_rate.value = 31250
+
+    async def send_dl_flit(flit_bytes):
+        bs = beats(flit_bytes)
+        for i, b in enumerate(bs):
+            dut.tx_pd_ready.value = int(dut.tx_dp_active.value)
+            dut.tx_pd_flit_start.value = int(i == 0 and int(dut.tx_dp_active.value))
+            dut.tx_pd_group_start.value = int(i == 0 and int(dut.tx_dp_active.value))
+            dut.rx_pd_valid.value = 1
+            dut.rx_pd_flit_start.value = int(i == 0)
+            dut.rx_pd_data.value = b
+            await FallingEdge(dut.clk)
+        dut.rx_pd_valid.value = 0
+        dut.rx_pd_flit_start.value = 0
+
+    # Bring link to DL Up
+    await ClockCycles(dut.clk, 25)
+    await FallingEdge(dut.clk)
+    dut.fw_enable.value = 1
+    await FallingEdge(dut.clk)
+    dut.fw_enable.value = 0
+    nop_bytes = DlFlit(FlitHdr(DlOp.ORG, False, seq=0)).to_bytes()
+    for _ in range(12):
+        await send_dl_flit(nop_bytes)
+    assert int(dut.link_state.value) == 3, f"expected DL Up, got {int(dut.link_state.value)}"
+
+    # Deliver payload flit 1: Channel 0 Online ACK (confirms DUT's request) + TL_RATE request with rate=15625 (50%)
+    sh = [SegHdr(alt=True).pack(), SegHdr(alt=True).pack(), 0, 0, 0]
+    sec = [0] * 157
+    sec[0] = msg("CHANNEL", command=DlMcmd.ACK, target=0b1000, response=0b1000)
+    sec[32] = msg("TL_RATE", rate=15625)
+    f1 = DlFlit(FlitHdr(DlOp.ORG, True, seq=1), sh, sec).to_bytes()
+    await send_dl_flit(f1)
+    for _ in range(2):
+        await send_dl_flit(nop_bytes)
+    assert int(dut.link_up.value) == 1, "Channel 0 not online"
+    assert int(dut.peer_rate.value) == 15625 and (int(dut.peer_valid.value) & 1), "peer_rate not captured"
+
+    # Pump continuous TL flits for 400 cycles (REPLAY=64 > 40 DL flits so LLR never stalls)
+    accepted = 0
+    dut.tl_tx_valid.value = 1
+    dut.tl_tx_flit.value = 0xCAFE_BABE
+    dut.tl_tx_m.value = 0
+    for c in range(400):
+        dut.tx_pd_ready.value = 1
+        dut.tx_pd_flit_start.value = int(c % 10 == 0)
+        dut.tx_pd_group_start.value = int(c % 40 == 0)
+        await FallingEdge(dut.clk)
+        if int(dut.tl_tx_ready.value):
+            accepted += 1
+    dut.tl_tx_valid.value = 0
+    # Unpaced DL (10 beats/flit, 5 segs x ~9.8 TL flits/DL flit) accepts ~350-380 TL flits in 400 cycles.
+    # Paced to peer_rate=15625 (50% of 31250), it must accept ~200 (<= 230, >= 140)!
+    assert 140 <= accepted <= 230, \
+        f"DL 2.5 pacing failed: accepted {accepted}/400 TL flits at peer_rate=15625 (expected ~200)"
+
+
+@pyuvm.test()
+class DlMsgSpecTest(BlockTest):
+    BODY = staticmethod(dl_msg_spec)
+
+
+@pyuvm.test()
+class DlLinkLfHoldTest(BlockTest):
+    BODY = staticmethod(dl_link_lf_hold)
+
+
+@pyuvm.test()
+class DlResilSpecTest(BlockTest):
+    BODY = staticmethod(dl_resil_spec)
+
+
+@pyuvm.test()
+class DlTxPacingTest(BlockTest):
+    BODY = staticmethod(dl_tx_pacing)
