@@ -286,6 +286,106 @@ def test_apb_checker():
     assert any("[APB-3]" in e for e in chk.errors)
 
 
+def test_b2b_peers_vip2vip():
+    """Pure-Python VIP-to-VIP round-trip of TlPeer, DlPeer, RsPeer, and PlPeer with full-stack checkers."""
+    import logging
+    from ualink._gen import UpliOrigdata, UpliWrrsp
+    from ualink_vip.b2b import DlPeer, PlPeer, RsPeer, TlPeer
+    from ualink_vip.checks import Checker
+    from ualink_vip.dl import DlTxChecker
+    from ualink_vip.pl import PcsTxChecker, RsTxChecker
+    from ualink_vip.tlflit import TlFlitChecker
+
+    w_hdr = req(cmd=ReqCmd.WRITE_FULL, addr=0x100, len=15, num_beats=0, attr=0, tag=3, dst_phys_acc_id=9, src_phys_acc_id=5)
+    w_beat = UpliOrigdata(port_id=0, data=0xDEAD_BEEF_CAFE_BABE, byte_en=rules.ALL_BE, offset=0, last=1, error=0, vc=0, pool=0)
+    w_rsp = UpliWrrsp(port_id=0, auth_tag=0, src_phys_acc_id=9, dst_phys_acc_id=5, tag=3, status=0, rsp_type=0, vc=0, pool=0)
+
+    # 1. TlPeer <-> TlPeer
+    chk = Checker(logging.getLogger("b2b_tl"), "tl")
+    a, b = TlPeer("a"), TlPeer("b")
+    tc_a, tc_b = TlFlitChecker("a", chk), TlFlitChecker("b", chk)
+    a.push_req(w_hdr, [w_beat])
+    for _ in range(40):
+        fa, fb = a.pop_tx_flit(), b.pop_tx_flit()
+        if fa:
+            tc_a.flit(*fa)
+            b.push_rx_flit(*fa)
+        if fb:
+            tc_b.flit(*fb)
+            a.push_rx_flit(*fb)
+        while b.out_reqs:
+            got_h, got_b = b.out_reqs.popleft()
+            assert got_h.tag == 3 and got_b[0].data == w_beat.data
+            b.push_rsp(w_rsp)
+    assert a.out_rsps and a.out_rsps.popleft().tag == 3
+    tc_a.end_check()
+    tc_b.end_check()
+    assert chk.errors == []
+
+    # 2. DlPeer <-> DlPeer
+    chk = Checker(logging.getLogger("b2b_dl"), "dl")
+    a, b = DlPeer("a"), DlPeer("b")
+    dc_a = DlTxChecker("a", chk, tl_chk=TlFlitChecker("a", chk))
+    dc_b = DlTxChecker("b", chk, tl_chk=TlFlitChecker("b", chk))
+    a.tl.push_req(w_hdr, [w_beat])
+    for t in range(80):
+        _, fa = a.tx_flit(t % 4 == 0)
+        _, fb = b.tx_flit(t % 4 == 0)
+        if fa:
+            dc_a.flit(fa)
+            b.rx_flit(fa)
+        if fb:
+            dc_b.flit(fb)
+            a.rx_flit(fb)
+        while b.tl.out_reqs:
+            got_h, got_b = b.tl.out_reqs.popleft()
+            assert got_h.tag == 3 and got_b[0].data == w_beat.data
+            b.tl.push_rsp(w_rsp)
+    assert a.link_up and b.link_up and a.tl.out_rsps and a.tl.out_rsps.popleft().tag == 3
+    dc_a.end_check()
+    dc_b.end_check()
+    assert chk.errors == []
+
+    # 3. RsPeer <-> RsPeer
+    chk = Checker(logging.getLogger("b2b_rs"), "rs")
+    a, b = RsPeer("a"), RsPeer("b")
+    rc_a, rc_b = RsTxChecker("a", chk), RsTxChecker("b", chk)
+    a.tl.push_req(w_hdr, [w_beat])
+    for _ in range(100):
+        ba, ama = a.tx_flit_blocks()
+        bb, amb = b.tx_flit_blocks()
+        rc_a.check_flit(ba, am=ama)
+        rc_b.check_flit(bb, am=amb)
+        b.rx_flit_blocks(ba)
+        a.rx_flit_blocks(bb)
+        while b.tl.out_reqs:
+            got_h, got_b = b.tl.out_reqs.popleft()
+            assert got_h.tag == 3 and got_b[0].data == w_beat.data
+            b.tl.push_rsp(w_rsp)
+    assert a.link_up and b.link_up and a.tl.out_rsps and a.tl.out_rsps.popleft().tag == 3
+    assert chk.errors == []
+
+    # 4. PlPeer <-> PlPeer
+    chk = Checker(logging.getLogger("b2b_pl"), "pl")
+    a, b = PlPeer("a"), PlPeer("b")
+    pc_a, pc_b = PcsTxChecker("a", 1, chk), PcsTxChecker("b", 1, chk)
+    a.tl.push_req(w_hdr, [w_beat])
+    for _ in range(100):
+        wa, wb = a.tx_cw_words(), b.tx_cw_words()
+        for w in wa:
+            pc_a.word(0, w)
+            b.rx_word(w)
+        for w in wb:
+            pc_b.word(0, w)
+            a.rx_word(w)
+        while b.tl.out_reqs:
+            got_h, got_b = b.tl.out_reqs.popleft()
+            assert got_h.tag == 3 and got_b[0].data == w_beat.data
+            b.tl.push_rsp(w_rsp)
+    assert a.link_up and b.link_up and a.tl.out_rsps and a.tl.out_rsps.popleft().tag == 3
+    assert chk.errors == []
+
+
 def test_geometry():
     assert rules.beats_for(0x100, 15) == 1
     assert rules.beats_for(0x104, 15) == 2          # 64 B starting at byte 4: two beats

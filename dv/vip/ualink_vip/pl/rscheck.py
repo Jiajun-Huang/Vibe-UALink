@@ -10,18 +10,13 @@ Sequence), or an already-reassembled 80-block Flit Code Sequence recovered by Pc
 from __future__ import annotations
 
 from ualink.pl.rs import (
-    BT_IDLE,
-    BT_OS,
-    BT_PWRDN,
     BT_START,
     FLIT_BLOCKS,
-    SEQ_LF,
-    SEQ_RF,
     SH_CTRL,
     SH_DATA,
+    blocks_flit,
     byte7,
     classify,
-    os_blk,
 )
 
 VALID_CTRL = {"idle", "lf", "rf", "pwrdn", "am", "start"}
@@ -30,8 +25,8 @@ VALID_CTRL = {"idle", "lf", "rf", "pwrdn", "am", "start"}
 class RsTxChecker:
     """name: prefix for error messages; chk: ualink_vip Checker."""
 
-    def __init__(self, name, chk):
-        self.name, self.chk = name, chk
+    def __init__(self, name, chk, dl_chk=None):
+        self.name, self.chk, self.dl_chk = name, chk, dl_chk
         self.buf = []
         self.flit_am = False
         self.started = False
@@ -99,6 +94,8 @@ class RsTxChecker:
             self.data_flits += 1
             if am:
                 self.chk.fail("RS-TX-4", f"{self.name}: flit {self.flits} asserts am on a data flit")
+            elif self.dl_chk is not None:
+                self.dl_chk.flit(bytearray(blocks_flit(blks)))
             return
 
         # Control flit (80 control blocks)

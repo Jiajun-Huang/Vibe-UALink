@@ -46,11 +46,11 @@ def rs544_valid(syms: list[int]) -> bool:
 class PcsTxChecker:
     """Checks all NPL lanes of one ualink_pcs instance at the PMA TX interface."""
 
-    def __init__(self, name, npl: int, chk, init_state: int = M58):
+    def __init__(self, name, npl: int, chk, init_state: int = M58, dl_chk=None):
         self.name, self.npl, self.chk = name, npl, chk
         self.words = {q: [] for q in range(npl)}
         self.st = {q: init_state for q in range(npl)}
-        self.rs = {q: RsTxChecker(f"{name}_pl{q}", chk) for q in range(npl)}
+        self.rs = {q: RsTxChecker(f"{name}_pl{q}", chk, dl_chk=dl_chk if q == 0 else None) for q in range(npl)}
         self.tdm_phase = None
         self._step = 0
         self.cws = {q: 0 for q in range(npl)}
