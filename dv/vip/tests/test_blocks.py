@@ -13,14 +13,13 @@ UPLI_CREDIT_SRC = rtl("upli", "upli_conn", "upli_credit_sender", "upli_credit_re
 
 
 def run(top, sources, module, name, params=None, env=None, testcase=None):
-    sim.run(top, COMMON + sources, module, name, params=params, env=env, testcase=testcase, test_dir=BLOCKS,
-            always=True)
+    sim.run(top, COMMON + sources, module, name, params=params, env=env, testcase=testcase, test_dir=BLOCKS)
 
 
 def test_pkg_probe():
     """Bit order of every SV struct in ualink_pkg against the Python codecs."""
     sim.run("ualink_pkg_probe", [R / "rtl/common/ualink_pkg.sv", TB / "ualink_pkg_probe.sv"], "blk_pkg_probe",
-            "blk_pkg_probe", test_dir=BLOCKS, always=True)
+            "blk_pkg_probe", test_dir=BLOCKS)
 
 
 def test_tl_tx():

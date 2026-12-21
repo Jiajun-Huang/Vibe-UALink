@@ -24,6 +24,7 @@ from ..cfg import COMPLETER, ORIGINATOR, UpliCfg
 from ..checks import Checker
 from ..env import UpliEnv
 from ..env.ordering import UpliOrderChecker
+from .common import step_dl_port
 
 EV_NAMES = ["bad_rx", "replay", "replay_req", "llr_err", "unpack_err", "msg_err", "frame_err", "unpack_ovf"]
 SEC_THRESHOLD = 8                                      # transactions per derived key: many KeyDerive flows
@@ -80,6 +81,10 @@ class StationCfg:
     start_at: int = 0                   # no request before this cycle (firmware configures the station first)
     rsp_errors_ok: bool = False
     poison_ok: bool = False
+    orig_bufs: dict = field(default_factory=lambda: {"rd": (6, 1), "wr": (3, 1)})
+    comp_bufs: dict = field(default_factory=lambda: {"req": (3, 1), "orig": (6, 1)})
+    orig_kw: dict = field(default_factory=dict)
+    comp_kw: dict = field(default_factory=dict)
     cr4_skip: dict = field(default_factory=dict)      # prefix -> channels left out of UPLI-CR-4
     # system checks
     allow_resets: bool = False
@@ -142,17 +147,12 @@ class StationCtl(uvm_component):
             evv = self.sig(s, "dl_ev")
             fw = 0
             for p in range(sc.np):
-                e = bits(evv, p, 8)
-                for i in range(8):
-                    self.ev[(s, p)][i] += (e >> i) & 1
-                # DL enable firmware: DL Idle -> DL NOP a little after the DL (or, with Link Resiliency, one
-                # of its PLs' sub state machines) reaches DL Idle
-                if ls[(s, p)] == 1 or (sc.resil and 1 in sub_states(dut, s, p)):
-                    self.fw_wait[(s, p)] += 1
-                    if self.fw_wait[(s, p)] == 20 + 3 * p + (5 if s == "b" else 0):
-                        fw |= 1 << p
-                else:
-                    self.fw_wait[(s, p)] = 0
+                bit, self.fw_wait[(s, p)] = step_dl_port(
+                    evv, ls[(s, p)], self.fw_wait[(s, p)], self.ev[(s, p)], 0, p,
+                    delay_bias=5 if s == "b" else 0,
+                    extra_idle=sc.resil and 1 in sub_states(dut, s, p),
+                )
+                fw |= bit << p
             if not self.firmware:
                 getattr(dut, f"{s}_dl_fw_enable").value = fw
         if self.firmware:
@@ -212,11 +212,12 @@ class StationEnv(UpliEnv):
         for i, s in enumerate("ab"):
             kw = dict(num_ports=sc.np, my_id=sc.ids[s], gap=sc.gap, credit_delay=(0, sc.max_delay),
                       rsp_errors_ok=sc.rsp_errors_ok, poison_ok=sc.poison_ok)
-            cfgs.append(UpliCfg(f"{s}_o", role=ORIGINATOR, rx_bufs={"rd": (6, 1), "wr": (3, 1)},
+            cfgs.append(UpliCfg(f"{s}_o", role=ORIGINATOR, rx_bufs=dict(sc.orig_bufs),
                                 watchdog=sc.watchdog, seed=sc.seed * 31 + 2 * i,
-                                cr4_skip=tuple(sc.cr4_skip.get(f"{s}_o", ())), **kw))
-            cfgs.append(UpliCfg(f"{s}_c", role=COMPLETER, rx_bufs={"req": (3, 1), "orig": (6, 1)},
-                                seed=sc.seed * 31 + 2 * i + 1, cr4_skip=tuple(sc.cr4_skip.get(f"{s}_c", ())), **kw))
+                                cr4_skip=tuple(sc.cr4_skip.get(f"{s}_o", ())), **sc.orig_kw, **kw))
+            cfgs.append(UpliCfg(f"{s}_c", role=COMPLETER, rx_bufs=dict(sc.comp_bufs),
+                                seed=sc.seed * 31 + 2 * i + 1, cr4_skip=tuple(sc.cr4_skip.get(f"{s}_c", ())),
+                                **sc.comp_kw, **kw))
         ConfigDB().set(self, "", "upli_cfgs", cfgs)
         super().build_phase()
         ConfigDB().set(self, "ctl", "station_cfg", sc)

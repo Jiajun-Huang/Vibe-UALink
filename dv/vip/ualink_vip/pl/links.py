@@ -23,6 +23,7 @@ from ualink.dl.flit import beats, from_beats
 from ualink.pl.pcs import PcsLink
 
 from ..dl import DlTxChecker
+from ..tlflit import TlFlitChecker
 from .pma_channel import PmaLink
 from .words import pack_word, unpack_word
 
@@ -51,14 +52,15 @@ class StationPl:
     in_pins = DL_PL_IN
     cfg_pins = ()
 
-    def __init__(self, dut, np: int, r2v: int, cfg: PlCfg, rng, chk, pairs=(("a", "b"),)):
+    def __init__(self, dut, np: int, r2v: int, cfg: PlCfg, rng, chk, pairs=(("a", "b"),), auth=False):
         self.dut, self.np, self.r2v, self.cfg, self.rng, self.ck = dut, np, r2v, cfg, rng, chk
         self.peer = {}
         for x, y in pairs:
             self.peer[x], self.peer[y] = y, x
         self.sides = tuple(self.peer)
         keys = [(s, p) for s in self.sides for p in range(np)]
-        self.chk = {k: DlTxChecker(f"{k[0]}{k[1]}", chk) for k in keys}
+        self.chk = {k: DlTxChecker(f"{k[0]}{k[1]}", chk, tl_chk=TlFlitChecker(f"{k[0]}{k[1]}", chk, auth=auth))
+                    for k in keys}
         self.active = {k: 0 for k in keys}
         self.tx_on = {k: False for k in keys}
         self.nflit = {k: 0 for k in keys}
@@ -211,14 +213,15 @@ class RsPl:
     in_pins = ("pcs_rx_valid", "pcs_rx_port_id", "pcs_rx_n", "pcs_rx_blk")
     cfg_pins = ("dl_err_inject", "lw_req", "lw_tgt", "lw_prio", "lw_lock_clr", "ras_ctl", "cfg_recover_en")
 
-    def __init__(self, dut, np: int, cfg: RsPlCfg, rng, chk, resil=False):
+    def __init__(self, dut, np: int, cfg: RsPlCfg, rng, chk, resil=False, auth=False):
         self.dut, self.np, self.cfg, self.resil, self.ck = dut, np, cfg, resil, chk
         self.npl = 2 * np if resil else np
         self.peer = {"a": "b", "b": "a"}
         keys = [(s, q) for s in "ab" for q in range(self.npl)]
         self.link = {(s, q): self.make_link(s, q, cfg, random.Random(rng.random())) for s, q in keys}
         dls = [(s, p) for s in "ab" for p in range(np)]
-        self.chk = {k: DlTxChecker(f"{k[0]}{k[1]}", chk) for k in dls}
+        self.chk = {k: DlTxChecker(f"{k[0]}{k[1]}", chk, tl_chk=TlFlitChecker(f"{k[0]}{k[1]}", chk, auth=auth))
+                    for k in dls}
         self.cap = {k: None for k in keys}
         self.order = {k: [] for k in dls}                  # PLs of the DL's flits in progress, by start
         self.done = {k: {} for k in dls}
@@ -324,6 +327,10 @@ class PmaPl(RsPl):
     uncorrectable, never two in a row so lock holds)."""
     in_pins = ("pma_rx_valid", "pma_rx_port_id", "pma_rx_data", "pma_rx_sd")
 
+    def __init__(self, dut, np: int, cfg: RsPlCfg, rng, chk, resil=False, auth=False):
+        super().__init__(dut, np, cfg, rng, chk, resil=resil, auth=auth)
+        self.sd = {k: 0 for k in self.link}
+
     def make_link(self, s, q, cfg, rng):
         p_sym, p_fec = cfg.p_sym, cfg.p_fec
         last = [0]
@@ -362,8 +369,6 @@ class PmaPl(RsPl):
         self.sig(r, "pma_rx_valid").value = 1
         self.sig(r, "pma_rx_port_id").value = q
         self.sig(r, "pma_rx_data").value = w
-        if not hasattr(self, "sd"):
-            self.sd = {k: 0 for k in self.link}
         self.sd[(r, q)] = int(sd)
         self.sig(r, "pma_rx_sd").value = sum(self.sd[(r, x)] << x for x in range(self.npl))
 

@@ -28,6 +28,7 @@ from ..coll.world import BLOCK_ACCESS
 from ..env import UpliEnv
 from ..env.ordering import UpliOrderChecker
 from ..pl import PlCfg, StationPl
+from .common import step_dl_port
 from .station import EV_NAMES, bits
 
 NA = 4
@@ -55,6 +56,12 @@ class SwitchCfg:
     cbq: int = 8
     gap: float = 0.2
     max_delay: int = 6
+    rsp_errors_ok: bool = False
+    poison_ok: bool = False
+    orig_bufs: dict = field(default_factory=lambda: {"rd": (6, 1), "wr": (3, 1)})
+    comp_bufs: dict = field(default_factory=lambda: {"req": (3, 1), "orig": (6, 1)})
+    orig_kw: dict = field(default_factory=dict)
+    comp_kw: dict = field(default_factory=dict)
     seed: int = 1
 
     @property
@@ -142,15 +149,10 @@ class SwitchCtl(uvm_component):
             st, evv, fw = self.sig(s, "link_state"), self.sig(s, "dl_ev"), 0
             for p in range(np):
                 ls[(s, p)] = bits(st, p, 2)
-                e = bits(evv, p, 8)
-                for k in range(8):
-                    self.ev[(s, p)][k] += (e >> k) & 1
-                if ls[(s, p)] == 1:
-                    self.fw_wait[(s, p)] += 1
-                    if self.fw_wait[(s, p)] == 20 + 3 * p + 2 * i:
-                        fw |= 1 << p
-                else:
-                    self.fw_wait[(s, p)] = 0
+                bit, self.fw_wait[(s, p)] = step_dl_port(
+                    evv, ls[(s, p)], self.fw_wait[(s, p)], self.ev[(s, p)], i, p, delay_bias=2 * i,
+                )
+                fw |= bit << p
             getattr(cocotb.top, f"{s}_dl_fw_enable").value = fw
         self.link.step(ls)
         if self.up_at is None and all(self.sig(s, "link_up") == (1 << np) - 1 for s in self.sides):
@@ -219,15 +221,15 @@ class SwitchEnv(UpliEnv):
         cfgs = []
         for k in range(NA):
             me = sc.ids[k]
-            kw = dict(num_ports=sc.np, my_id=me, gap=sc.gap, credit_delay=(0, sc.max_delay), rsp_errors_ok=False,
-                      poison_ok=False, region_port=False)
-            cfgs.append(UpliCfg(f"a{k}_o", role=ORIGINATOR, rx_bufs={"rd": (6, 1), "wr": (3, 1)},
+            kw = dict(num_ports=sc.np, my_id=me, gap=sc.gap, credit_delay=(0, sc.max_delay),
+                      rsp_errors_ok=sc.rsp_errors_ok, poison_ok=sc.poison_ok, region_port=False)
+            cfgs.append(UpliCfg(f"a{k}_o", role=ORIGINATOR, rx_bufs=dict(sc.orig_bufs),
                                 seed=sc.seed * 31 + 2 * k, no_rsp_ids=tuple(sc.dead),
-                                group_ids=gids, **kw))
-            cfgs.append(UpliCfg(f"a{k}_c", role=COMPLETER, rx_bufs={"req": (3, 1), "orig": (6, 1)},
+                                group_ids=gids, **sc.orig_kw, **kw))
+            cfgs.append(UpliCfg(f"a{k}_c", role=COMPLETER, rx_bufs=dict(sc.comp_bufs),
                                 seed=sc.seed * 31 + 2 * k + 1, group_ids=gids,
                                 sb_skip_cmds=tuple(BLOCK_ACCESS) if sc.bc else (),
-                                member_of=tuple(g for g, m in groups.items() if me in m), **kw))
+                                member_of=tuple(g for g, m in groups.items() if me in m), **sc.comp_kw, **kw))
         ConfigDB().set(self, "", "upli_cfgs", cfgs)
         super().build_phase()
         ConfigDB().set(self, "ctl", "switch_cfg", sc)

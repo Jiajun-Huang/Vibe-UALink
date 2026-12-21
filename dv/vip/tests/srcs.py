@@ -20,6 +20,7 @@ SEC_CORE_SRC = rtl("sec", "sec_pkg", "sec_aes256", "sec_kdf", "sec_gcm")
 RS_SRC = rtl("pl", "rs_pkg", "rs_tx", "rs_rx", "ualink_rs")
 PCS_SRC = rtl("pl", "rs_pkg", "pcs_pkg", "pcs_tx_lane", "pcs_rx_lane", "ualink_pcs")
 INC_SRC = rtl("inc", "inc_pkg")
+SVA_SRC = [ROOT / "dv/sva" / f"{m}.sv" for m in ("upli_conn_chk", "upli_credit_chk", "upli_if_chk")]
 
 STATION_PARAMS = dict(UPLI_REQ_POOL=2, UPLI_ORIG_POOL=4, UPLI_RD_POOL=4, UPLI_WR_POOL=2, UPLI_VC=1,
                       TL_REQ_Q=4, TL_RSP_Q=4, TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3)
@@ -27,7 +28,7 @@ STATION_PARAMS = dict(UPLI_REQ_POOL=2, UPLI_ORIG_POOL=4, UPLI_RD_POOL=4, UPLI_WR
 
 def station_src():
     return COMMON + TL_SRC + DL_SRC + UPLI_SRC + SEC_CORE_SRC + rtl("sec", "sec_port") + \
-        rtl("top", "ualink_stack", "ualink_ras", "ualink_station")
+        rtl("top", "ualink_stack", "ualink_ras", "ualink_station") + SVA_SRC
 
 
 def station_rs_src():

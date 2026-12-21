@@ -16,8 +16,8 @@ def run(np, tests):
 
 @pytest.mark.parametrize("np", [1, 2, 4])
 def test_switch(np):
-    """All-to-all traffic, hot spot, impaired links, routes denied (drop counters)."""
-    run(np, ["SwitchCleanTest", "SwitchHotspotTest", "SwitchLossyTest"])
+    """All-to-all traffic, mix/atomics, OOO/single-beat/poison stress, hot spot, impaired links, drop counters."""
+    run(np, ["SwitchCleanTest", "SwitchMixAtomicTest", "SwitchStressOooTest", "SwitchHotspotTest", "SwitchLossyTest"])
 
 
 @pytest.mark.parametrize("np", [1, 2])

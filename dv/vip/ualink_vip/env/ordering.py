@@ -16,7 +16,7 @@ from collections import defaultdict, deque
 from pyuvm import uvm_component
 
 from ..checks import Checker
-from .scoreboard import _Tap
+from .tap import Tap
 
 
 def signature(it):
@@ -80,8 +80,8 @@ class UpliOrderChecker(uvm_component):
     def build_phase(self):
         self.core = OrderTracker(self.mode)
         self.chk = Checker(self.logger, "ordering")
-        self.in_tap = _Tap("in_tap", self, lambda it: self.skip(it) or self.report(self.core.ingress(it)))
-        self.out_tap = _Tap("out_tap", self, lambda it: self.skip(it) or self.report(self.core.egress(it)))
+        self.in_tap = Tap("in_tap", self, lambda it: self.skip(it) or self.report(self.core.ingress(it)))
+        self.out_tap = Tap("out_tap", self, lambda it: self.skip(it) or self.report(self.core.egress(it)))
 
     @property
     def ingress_export(self):

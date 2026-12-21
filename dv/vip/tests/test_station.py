@@ -18,19 +18,21 @@ def run(top, srcs, module, name, tb, tests, **params):
 
 @pytest.mark.parametrize("np", [1, 2, 4])
 def test_station(np):
-    """DL-PL link model: traffic kinds, replay under losses, Local Fault."""
-    run("tb_station_pair", station_src(), "station_tests", f"vip_station_np{np}", "pair", TRAFFIC, NUM_PORTS=np)
+    """DL-PL link model: traffic kinds, OOO/single-beat/poison/error stress, tight & mixed credits, replay, Local Fault."""
+    run("tb_station_pair", station_src(), "station_tests", f"vip_station_np{np}", "pair",
+        TRAFFIC + ["StationStressOooTest", "StationTightCreditTest", "StationMixedCreditTest"], NUM_PORTS=np)
 
 
 def test_station_sec():
     """UALinkSec (enc + auth, small key-derivation threshold) on every port, configured through the pins."""
     run("tb_station_pair", station_src(), "station_tests", "vip_station_sec", "pair",
-        ["StationCleanTest", "StationLossyTest"], NUM_PORTS=2, SEC=1)
+        ["StationCleanTest", "StationMixTest", "StationAtomicTest", "StationStressOooTest", "StationLossyTest"],
+        NUM_PORTS=2, SEC=1)
 
 
 def test_station_stress():
     """Back-to-back traffic both ways on every port over an impaired RS-level channel."""
-    run("tb_station_rs", station_rs_src(), "station_tests", "vip_station_rs_np2", "rs", ["StationStressTest"],
+    run("tb_station_rs", station_rs_src(), "station_tests", "vip_station_stress", "rs", ["StationStressTest"],
         NUM_PORTS=2)
 
 

@@ -61,6 +61,14 @@ RULES = {
     "DL-TX-7": ("DL", "new payload flits unpack under the packing rules"),
     "DL-TX-8": ("DL", "the TL flits carried are the TL flits handed to the DL, in order"),
     "DLPL-1": ("DL App. B", "DL-PL interface: a flit starts only between flits and is 10 beats long"),
+    # TL: every TL flit unpacked from a transmitted DL flit (ualink.tl model)
+    "TL-FLIT-1": ("5.1-5.9, 8.5", "every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules"),
+    # collectives (CS chapter 6)
+    "COLL-RSP-1": ("6.2, 6.3, Table 6-1", "collective response type, reduced status, reduced ReadReduce data/error marks, or TARGET ABORT"),
+    "COLL-REP-1": ("6.2.2", "every group member receives exact expected collective replicas and non-members receive none"),
+    "COLL-MEM-1": ("6.2", "multicast write and AtomicNR member memory matches the reference model"),
+    "COLL-BLK-1": ("6.3", "BlockRead / BlockWriteFull address, alignment, length, attributes and context match the Block Collective"),
+    "COLL-BLK-2": ("6.3", "Block Collective status buffers and output lines match the reference model"),
     # system: status of the blocks under test
     "SYS-ERR-1": ("-", "no block reports an error on its status outputs (UPLI, TL, DL, RS, resiliency)"),
     "SYS-LINK-1": ("-", "no link goes down unless the test expects it"),

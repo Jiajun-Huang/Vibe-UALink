@@ -17,7 +17,7 @@ import pyuvm
 from cocotb.triggers import FallingEdge
 
 from ualink_vip.apb import Firmware, addr, field, val
-from ualink_vip.env.scoreboard import _Tap
+from ualink_vip.env.tap import Tap
 from ualink_vip.pl import PmaPl, RsPlCfg
 from ualink_vip.sys.station import SEC_MK, SEC_THRESHOLD, sec_stat
 from station_tests import NP, StationTest
@@ -33,8 +33,8 @@ class AccelLink(PmaPl):
     cfg_pins = ()                   # all configuration goes through the registers
     in_pins = PmaPl.in_pins + ("inj",)
 
-    def __init__(self, dut, np, cfg, rng, chk, init=(), dev_ids=None):
-        super().__init__(dut, np, cfg, rng, chk)
+    def __init__(self, dut, np, cfg, rng, chk, init=(), dev_ids=None, auth=False):
+        super().__init__(dut, np, cfg, rng, chk, auth=auth)
         self.fw = {s: Firmware(dut, s, np, dev_id=(dev_ids or {}).get(s, 5),
                                init=init[s] if isinstance(init, dict) else init) for s in "ab"}
         self.firmware = self
@@ -65,7 +65,8 @@ class AccelTest(StationTest):
 
     def make_link(self):
         cfg = self.link_cfg()
-        return lambda dut, rng, chk: AccelLink(dut, NP, cfg, rng, chk, init=self.INIT, dev_ids=self.DEV_IDS)
+        return lambda dut, rng, chk: AccelLink(dut, NP, cfg, rng, chk, init=self.INIT, dev_ids=self.DEV_IDS,
+                                               auth=SEC)
 
     def link_cfg(self):
         return RsPlCfg()
@@ -156,7 +157,7 @@ class AccelPoisonTest(AccelTest):
 
         def count(it):
             self.poisoned += sum(1 for b in it.beats if b.error)
-        self.tap = _Tap("poison_tap", self, count)
+        self.tap = Tap("poison_tap", self, count)
 
     def connect_phase(self):
         self.env.agent("b_c").monitor.req_ap.connect(self.tap.analysis_export)

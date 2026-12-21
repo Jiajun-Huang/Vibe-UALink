@@ -27,7 +27,7 @@ from ualink.inc.reduce import (STATUS_OKAY, beats_for, decode_ropdt, legal, read
                                reduce_status, rr_check, rr_member_len)
 
 from ..upli import rules
-from ..upli.drivers import init_line
+from ..upli.mem import init_line
 from ..upli.items import UpliReqItem
 from .world import (APTR, BAD, BAD_DE, BAD_STATUS, BC_BAD_DE, BC_BAD_ST, BC_BAD_WR, DE, IN, OUT, RO, SIZES, ST, STS,
                     WB, atomic_add, base_of, bc_region, inc_region, init_block)
@@ -181,7 +181,7 @@ class BcSeq(_CollSeq):
             await Timer(100, "ns")
 
     # ------------------------------------------------------------------ memory behaviour (model side)
-    def mread(self, acc_unused=None):
+    def mread(self):
         p, me = self.p, self.me
 
         def read(acc, addr):

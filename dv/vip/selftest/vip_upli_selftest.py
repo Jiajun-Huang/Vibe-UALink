@@ -30,6 +30,7 @@ from ualink_vip import UpliCfg
 from ualink_vip.cfg import COMPLETER, ORIGINATOR
 from ualink_vip.env import UpliEnv
 from ualink_vip.seq_lib import FULL_MIX, UpliAtomicCheckSeq, UpliRandRwSeq, UpliWriteReadSeq
+from ualink_vip.sys.common import clear_factory_overrides
 from ualink_vip.upli import UpliCompleterDriver, UpliOriginatorDriver
 from ualink_vip.upli import rules
 from vip_upli_injections import INJECTIONS
@@ -83,6 +84,9 @@ class _B2bTest(uvm_test):
     def monitors(self):
         return [a.monitor for a in self.env.agents]
 
+    def final_phase(self):
+        clear_factory_overrides()
+
 
 @pyuvm.test()
 class UpliSmokeTest(_B2bTest):
@@ -97,6 +101,16 @@ class UpliRandTest(_B2bTest):
 
     async def stimulus(self, seqr):
         await UpliRandRwSeq("rw", n=N_REQ, dst_ids=(COMP_ID,), seed=SEED, dw=0.4).start(seqr)
+
+
+@pyuvm.test()
+class UpliMixedCreditTest(_B2bTest):
+    """CS 2.6: 2 pool + 2 VC credits = 4 total per port/VC; 4-beat transfers must mix VC and pool credits."""
+    COMP_BUFS = {"req": (1, 1), "orig": (2, 2)}
+    ORIG_BUFS = {"rd": (2, 2), "wr": (1, 1)}
+
+    async def stimulus(self, seqr):
+        await UpliRandRwSeq("rw", n=N_REQ // 2, dst_ids=(COMP_ID,), seed=SEED, dw=0.3).start(seqr)
 
 
 @pyuvm.test()
@@ -188,13 +202,15 @@ class UpliNoCreditTest(_NegTest):
 class CorruptCompleterDriver(UpliCompleterDriver):
     """Error injection: every 5th read returns one flipped data bit."""
 
-    n = 0
+    def build_phase(self):
+        super().build_phase()
+        self.n = 0
 
     def make_response(self, p, hdr, beats):
         r = super().make_response(p, hdr, beats)
         if isinstance(r, list) and not r[0].status:
-            CorruptCompleterDriver.n += 1
-            if CorruptCompleterDriver.n % 5 == 0:
+            self.n += 1
+            if self.n % 5 == 0:
                 r[0].data = ~r[0].data & ((1 << 512) - 1)
         return r
 

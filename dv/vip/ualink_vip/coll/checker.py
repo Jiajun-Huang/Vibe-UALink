@@ -21,7 +21,7 @@ from ualink.inc.block import BLOCK, invoke_status
 from ualink.inc.reduce import STATUS_OKAY, STATUS_TARGET_ABORT
 
 from ..checks import Checker
-from ..env.scoreboard import _Tap
+from ..env.tap import Tap
 from .seq import replica_sig
 from .world import BC_CMDS, BLOCK_ACCESS, COLLECTIVE, INC_CMDS
 
@@ -45,7 +45,7 @@ class CollChecker(uvm_component):
     def watch(self, cfg):
         me = cfg.my_id
         fn = (lambda r: self.on_rsp(me, r)) if cfg.role == "originator" else (lambda it: self.on_req(me, it))
-        self.taps[cfg.prefix] = _Tap(f"tap_{cfg.prefix}", self, fn)
+        self.taps[cfg.prefix] = Tap(f"tap_{cfg.prefix}", self, fn)
 
     def export(self, prefix):
         return self.taps[prefix].analysis_export

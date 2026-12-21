@@ -16,7 +16,7 @@ from collections import defaultdict
 
 from ualink._gen import ReqCmd
 
-from ..upli.drivers import Memory, init_line
+from ..upli.mem import Memory, init_line
 
 COLLECTIVE, BLOCK_RSP = 2, 3
 INC_CMDS = (ReqCmd.READ_REDUCE, ReqCmd.WRITE_MULTICAST, ReqCmd.WRITE_FULL_MULTICAST, ReqCmd.ATOMIC_NR_MULTICAST)

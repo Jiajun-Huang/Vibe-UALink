@@ -32,46 +32,11 @@ from ualink.upli.credit import POOL
 
 from . import rules
 from .credit import CreditRx, CreditTx
+from .mem import Memory, be_mask, init_line  # noqa: F401
 from .rules import has_data
 from .vif import COMP_OUT, COMP_PAR, ORIG_OUT, ORIG_PAR, UpliVif
 
 PAR_GEN = {"req": rules.req_par, "orig": rules.orig_par, "rd": rules.rd_par, "wr": rules.wr_par}
-
-
-def init_line(key, addr):
-    """Contents of a memory line nobody has written: deterministic per (memory, address)."""
-    return random.Random(hash((key, addr)) & 0xFFFFFFFF).getrandbits(512)
-
-
-def be_mask(be):
-    """64-bit ByteEnable -> 512-bit bit mask."""
-    m = 0
-    for i in range(64):
-        if (be >> i) & 1:
-            m |= 0xFF << (8 * i)
-    return m
-
-
-class Memory:
-    """64 B lines, plus the poisoned bytes of each line (written with OrigDataError)."""
-
-    def __init__(self, key):
-        self.key, self.lines, self.poison = key, {}, {}
-
-    def read(self, addr):
-        return self.lines.get(addr, init_line(self.key, addr))
-
-    def write(self, addr, data, be, poisoned=False):
-        m = be_mask(be)
-        if poisoned:
-            self.poison[addr] = self.poison.get(addr, 0) | m
-            return
-        self.lines[addr] = (self.read(addr) & ~m) | (data & m)
-        if addr in self.poison:
-            self.poison[addr] &= ~m
-
-    def poisoned(self, addr, lanes):
-        return bool(self.poison.get(addr, 0) & be_mask(lanes))
 
 
 class _UpliDriverBase(uvm_driver):
@@ -213,8 +178,7 @@ class UpliOriginatorDriver(_UpliDriverBase):
     def step(self):
         v = self.vif
         out_en, up = self.handshake()
-        for ch in self.tx:
-            self.tx[ch].sample(v.get(f"{ch}_cr"))
+        cr_in = {ch: v.get(f"{ch}_cr") for ch in self.tx}
         for ch, cls_ in (("rd", UpliRdrsp), ("wr", UpliWrrsp)):
             if v.get(f"{ch}_vld"):
                 r = cls_.unpack(v.get(ch))
@@ -233,6 +197,8 @@ class UpliOriginatorDriver(_UpliDriverBase):
             req, orig = self.issue(p, orig)
         self.send("req", req and req[0], p, req and req[1])
         self.send("orig", orig and orig[0], p, orig and orig[1])
+        for ch, bus in cr_in.items():
+            self.tx[ch].sample(bus)
 
     def issue(self, p, orig):
         """Try to issue the head of port p's queue. -> (req, orig) to drive this cycle."""
@@ -241,7 +207,7 @@ class UpliOriginatorDriver(_UpliDriverBase):
         co = None
         if cr is not None and has_data(it.cmd):
             # its first data beat goes with the Req; no new write while one's OrigData is incomplete
-            co = self.tx["orig"].pick(p, it.vc, it.data_beats) if orig is None and not self.rem[p] else None
+            co = self.tx["orig"].pick_beats(p, it.vc, it.data_beats) if orig is None and not self.rem[p] else None
             if co is None:
                 cr = None
         if cr is None:
@@ -252,8 +218,8 @@ class UpliOriginatorDriver(_UpliDriverBase):
         if it.dst_id in self.cfg.no_rsp_ids:   # dropped on the way (no route): no response will come
             self.tags[p].pop(it.tag, None)
         if beats:
-            orig = (beats[0], co)
-            self.rem[p] = [(b, co) for b in beats[1:]]
+            orig = (beats[0], co[0])
+            self.rem[p] = list(zip(beats[1:], co[1:]))
         self.issued += 1
         return (hdr, cr), orig
 
@@ -363,8 +329,7 @@ class UpliCompleterDriver(_UpliDriverBase):
     def step(self):
         v = self.vif
         out_en, up = self.handshake()
-        for ch in self.tx:
-            self.tx[ch].sample(v.get(f"{ch}_cr"))
+        cr_in = {ch: v.get(f"{ch}_cr") for ch in self.tx}
         if v.get("req_vld"):
             h = UpliReq.unpack(v.get("req"))
             self.rx["req"].beat(h.port_id, POOL if h.pool else h.vc)
@@ -382,6 +347,8 @@ class UpliCompleterDriver(_UpliDriverBase):
         wr = self.next_wr(p) if up else None
         self.send("rd", rd and rd[0], p, rd and rd[1])
         self.send("wr", wr and wr[0], p, wr and wr[1])
+        for ch, bus in cr_in.items():
+            self.tx[ch].sample(bus)
 
     def next_rd(self, p):
         if self.rd_rem[p]:
@@ -398,12 +365,12 @@ class UpliCompleterDriver(_UpliDriverBase):
             if not g:
                 del self.rd_q[p][i]
             return b, cls
-        cls = self.tx["rd"].pick(p, g[0].vc, len(g))
-        if cls is None:
+        cs = self.tx["rd"].pick_beats(p, g[0].vc, len(g))
+        if cs is None:
             return None
         del self.rd_q[p][i]
-        self.rd_rem[p] = [(b, cls) for b in g[1:]]
-        return g[0], cls
+        self.rd_rem[p] = list(zip(g[1:], cs[1:]))
+        return g[0], cs[0]
 
     def next_wr(self, p):
         if self.cfg.isolate_at is not None and not self.iso_sent and self.c >= self.cfg.isolate_at:

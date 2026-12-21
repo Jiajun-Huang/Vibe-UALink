@@ -22,9 +22,10 @@ from pyuvm import ConfigDB, uvm_factory, uvm_test
 
 from ualink._gen import ReqCmd
 from ualink_vip.coll import BcSeq, CollCompleterDriver, IncSeq
-from ualink_vip.env.scoreboard import _Tap
+from ualink_vip.env.tap import Tap
 from ualink_vip.pl import PlCfg
-from ualink_vip.seq_lib import UpliRandRwSeq
+from ualink_vip.seq_lib import UNICAST_MIX, UpliRandRwSeq
+from ualink_vip.sys.common import clear_factory_overrides
 from ualink_vip.sys.station import regions
 from ualink_vip.sys.switch import NA, SwitchCfg, SwitchEnv
 from ualink_vip.upli import UpliCompleterDriver
@@ -38,6 +39,10 @@ LOSSY = dict(p_bad=0.03, p_fec=0.02, p_drop=0.02, latency=4, group=2)
 
 class SwitchTest(uvm_test):
     N = 40                          # ordinary requests per accelerator port
+    CMDS = BASIC
+    DW = 0.0
+    POISON = 0.0
+    SC = {}
     N_INC = 0                       # Collective Primitives per accelerator port
     BC = False                      # a Block Collective program per accelerator port
     PL = {}
@@ -47,7 +52,7 @@ class SwitchTest(uvm_test):
     def build_phase(self):
         cocotb.top.rst_n.value = 0
         coll = bool(self.N_INC or self.BC)
-        self.sc = SwitchCfg(np=NP, r2v=R2V, pl=PlCfg(**self.PL), coll=coll, bc=self.BC, seed=SEED)
+        self.sc = SwitchCfg(np=NP, r2v=R2V, pl=PlCfg(**self.PL), coll=coll, bc=self.BC, seed=SEED, **self.SC)
         if coll:
             uvm_factory().set_type_override_by_type(UpliCompleterDriver, CollCompleterDriver)
         ConfigDB().set(None, "*", "switch_cfg", self.sc)
@@ -58,7 +63,7 @@ class SwitchTest(uvm_test):
 
         def count(it):
             self.n_dead += it.dst_id in dead
-        self.dead_tap = _Tap("dead_tap", self, count)
+        self.dead_tap = Tap("dead_tap", self, count)
 
     def connect_phase(self):
         for k in range(NA):
@@ -80,7 +85,7 @@ class SwitchTest(uvm_test):
             for p in range(NP):
                 s = SEED * 1009 + 97 * k + p
                 seqs = [UpliRandRwSeq(f"rw{k}{p}", n=self.N, dst_ids=tuple(dst), base=regions(me)[p], lines=32,
-                                      seed=s, port=p, cmds=BASIC)]
+                                      seed=s, port=p, cmds=self.CMDS, dw=self.DW, poison=self.POISON)]
                 if self.N_INC:
                     seqs.append(IncSeq(f"inc{k}{p}", env.world, me, p, self.N_INC, s + 1))
                 if self.BC:
@@ -100,10 +105,37 @@ class SwitchTest(uvm_test):
         env.ctl.end_check(self.n_dead)
         self.drop_objection()
 
+    def final_phase(self):
+        clear_factory_overrides()
+
 
 @pyuvm.test()
 class SwitchCleanTest(SwitchTest):
     """All-to-all random reads and writes through the switch, error-free links."""
+
+
+@pyuvm.test()
+class SwitchMixAtomicTest(SwitchTest):
+    """All-to-all unicast command mix (DW partial writes, atomics, unsupported TARGET_ABORT) through the switch."""
+    N = 50
+    CMDS = UNICAST_MIX
+    DW = 0.3
+    SC = dict(rsp_errors_ok=True)
+
+
+@pyuvm.test()
+class SwitchStressOooTest(SwitchTest):
+    """All-to-all unicast command mix with poisoned writes, slow out-of-order Completers, single-beat reads,
+    DataError, and error responses through the switch."""
+    N = 50
+    CMDS = UNICAST_MIX
+    DW = 0.3
+    POISON = 0.03
+    SC = dict(
+        rsp_errors_ok=True,
+        poison_ok=True,
+        comp_kw=dict(rsp_latency=(0, 60), rsp_in_order=False, rsp_err=0.04, rd_data_err=0.03, rd_single_beat=0.25),
+    )
 
 
 @pyuvm.test()

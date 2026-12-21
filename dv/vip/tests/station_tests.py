@@ -47,11 +47,11 @@ BASIC = ((ReqCmd.READ, 2), (ReqCmd.WRITE, 1), (ReqCmd.WRITE_FULL, 1))
 
 def link_factory(cfg):
     if TB == "pair":
-        return lambda dut, rng, chk: StationPl(dut, NP, R2V, cfg, rng, chk)
+        return lambda dut, rng, chk: StationPl(dut, NP, R2V, cfg, rng, chk, auth=SEC)
     if TB in ("rs", "resil"):
-        return lambda dut, rng, chk: RsPl(dut, NP, cfg, rng, chk, resil=RESIL)
+        return lambda dut, rng, chk: RsPl(dut, NP, cfg, rng, chk, resil=RESIL, auth=SEC)
     if TB == "phy":
-        return lambda dut, rng, chk: PmaPl(dut, NP, cfg, rng, chk, resil=RESIL)
+        return lambda dut, rng, chk: PmaPl(dut, NP, cfg, rng, chk, resil=RESIL, auth=SEC)
     raise ValueError(TB)
 
 
@@ -103,6 +103,7 @@ class StationTest(uvm_test):
     N = 60                          # requests per accelerator
     CMDS = BASIC
     DW = 0.0                        # doubleword-granular requests
+    POISON = 0.0                    # chance of poisoning a write OrigData beat
     SC = {}                         # StationCfg fields
     MAX_CYCLES = 400000
     EARLY_END_CHECK = False         # check the stations' status before finish() (it disturbs them)
@@ -141,7 +142,7 @@ class StationTest(uvm_test):
         for i, s in enumerate("ab"):
             peer = self.env.peer(s)
             seq = UpliRandRwSeq(f"rw_{s}", n=n, dst_ids=(self.sc.ids[peer],), base=regions(self.sc.ids[s])[0],
-                                lines=24, seed=SEED * 13 + i, cmds=self.CMDS, dw=self.DW)
+                                lines=24, seed=SEED * 13 + i, cmds=self.CMDS, dw=self.DW, poison=self.POISON)
             seqs.append(cocotb.start_soon(seq.start(self.env.originator(f"{s}_o").seqr)))
         for t in seqs:
             await t
@@ -215,6 +216,54 @@ class StationAtomicTest(StationTest):
     async def finish(self):
         if not sum(sb.n_atomic for sb, _ in self.env.sb.values()):
             self.chk.fail("SB-DATA-1", "no atomic answered")
+
+
+@pyuvm.test()
+class StationStressOooTest(StationTest):
+    """Full command mix (partial DW writes, atomics, poisoned writes) against a slow, out-of-order
+    Completer with error responses, DataError, and single-beat read responses."""
+    N = 120
+    CMDS = FULL_MIX
+    DW = 0.35
+    POISON = 0.04
+    SC = dict(
+        rsp_errors_ok=True,
+        poison_ok=True,
+        comp_kw=dict(rsp_latency=(0, 80), rsp_in_order=False, rsp_err=0.05, rd_data_err=0.04, rd_single_beat=0.25),
+    )
+
+    async def finish(self):
+        if not sum(sb.n_atomic for sb, _ in self.env.sb.values()):
+            self.chk.fail("SB-DATA-1", "no atomic answered")
+        if not sum(sb.n_err_rsp for sb, _ in self.env.sb.values()):
+            self.chk.fail("SB-RSP-1", "no error or poisoned response exercised")
+
+
+@pyuvm.test()
+class StationTightCreditTest(StationTest):
+    """Pool-only tight credit budgets on every UPLI channel with DW writes and single-beat read responses."""
+    N = 120
+    CMDS = RW_MIX
+    DW = 0.3
+    SC = dict(
+        orig_bufs={"rd": (4, 0), "wr": (1, 0)},
+        comp_bufs={"req": (1, 0), "orig": (4, 0)},
+        comp_kw=dict(rsp_latency=(0, 30), rsp_in_order=False, rd_single_beat=0.25),
+    )
+
+
+@pyuvm.test()
+class StationMixedCreditTest(StationTest):
+    """CS 2.6: 2 pool + 2 VC credits = 4 total per port/VC; multi-beat transfers must mix VC and pool credits
+    across beats instead of deadlocking when neither class alone holds 4 credits."""
+    N = 80
+    CMDS = RW_MIX
+    DW = 0.3
+    MAX_CYCLES = 40000
+    SC = dict(
+        orig_bufs={"rd": (2, 2), "wr": (1, 1)},
+        comp_bufs={"req": (1, 1), "orig": (2, 2)},
+    )
 
 
 @pyuvm.test()

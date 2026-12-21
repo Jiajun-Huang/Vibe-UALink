@@ -15,10 +15,11 @@ SOURCES = [
     ROOT / "rtl/common/ualink_pkg.sv",
     ROOT / "dv/sva/upli_conn_chk.sv",
     ROOT / "dv/sva/upli_credit_chk.sv",
+    ROOT / "dv/sva/upli_if_chk.sv",
     HERE / "tb_upli_vip_b2b.sv",
 ]
 
-POSITIVE = ["UpliSmokeTest", "UpliRandTest", "UpliAtomicTest", "UpliIsolateTest", "UpliStressTest"]
+POSITIVE = ["UpliSmokeTest", "UpliRandTest", "UpliMixedCreditTest", "UpliAtomicTest", "UpliIsolateTest", "UpliStressTest"]
 
 
 @pytest.mark.parametrize("name,chk,np,tests", [

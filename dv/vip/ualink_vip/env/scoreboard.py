@@ -16,22 +16,14 @@ issued before it. Read data is compared only in the bytes the read asked for (Re
 """
 from __future__ import annotations
 
-from pyuvm import uvm_component, uvm_subscriber
+from pyuvm import uvm_component
 
 from ..checks import Checker
 from ..upli import rules
-from ..upli.drivers import be_mask
+from ..upli.mem import be_mask
+from .tap import Tap
 
 PENDING, OK, FAIL = 0, 1, 2
-
-
-class _Tap(uvm_subscriber):
-    def __init__(self, name, parent, fn):
-        super().__init__(name, parent)
-        self.fn = fn
-
-    def write(self, t):
-        self.fn(t)
 
 
 class _Line:
@@ -45,8 +37,8 @@ class UpliScoreboard(uvm_component):
     """Connect a monitor's req_ap to .req_export and rsp_ap to .rsp_export."""
 
     def build_phase(self):
-        self.req_tap = _Tap("req_tap", self, self.on_req)
-        self.rsp_tap = _Tap("rsp_tap", self, self.on_rsp)
+        self.req_tap = Tap("req_tap", self, self.on_req)
+        self.rsp_tap = Tap("rsp_tap", self, self.on_rsp)
         self.chk = Checker(self.logger, "scoreboard")
         self.lines = {}                 # (dst, port, line address) -> _Line
         self.wstate = {0: OK}           # write id -> PENDING / OK / FAIL (0: nobody)

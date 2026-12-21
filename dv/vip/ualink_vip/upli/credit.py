@@ -54,6 +54,22 @@ class CreditTx:
                 return cls
         return None
 
+    def pick_beats(self, port, vc, n):
+        """Per-beat credit classes for an n-beat transfer (CS 2.6: each beat carries its own Pool bit).
+
+        Spends VC credits first, then pool credits for remaining beats; returns None if fewer than n total
+        credits are available or init is not complete."""
+        if n == 1:
+            c = self.pick(port, vc, 1)
+            return [c] if c is not None else None
+        if not self.m.init_complete[port]:
+            return None
+        have_vc = min(self.m.cnt[port][vc], n)
+        need_pool = n - have_vc
+        if self.m.cnt[port][POOL] < need_pool:
+            return None
+        return [vc] * have_vc + [POOL] * need_pool
+
     def spend(self, port, cls):
         assert self.m.cnt[port][cls] > 0
         self.m.cnt[port][cls] -= 1

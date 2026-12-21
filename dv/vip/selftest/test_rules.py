@@ -21,8 +21,49 @@ def ids(errs):
 
 
 def test_rule_ids_known():
-    for e in ("UPLI-REQ-1", "UPLI-ATOM-1", "UPLI-PAR-2", "UPLI-ORD-1", "UPLI-CR-4"):
+    for e in ("UPLI-REQ-1", "UPLI-ATOM-1", "UPLI-PAR-2", "UPLI-ORD-1", "UPLI-CR-4",
+              "TL-FLIT-1", "COLL-RSP-1", "COLL-REP-1", "COLL-MEM-1", "COLL-BLK-1", "COLL-BLK-2"):
         assert e in RULES
+
+
+def test_coll_checker_rules_report_cleanly():
+    import logging
+    from ualink_vip.checks import Checker
+
+    chk = Checker(logging.getLogger("test_coll"), "collectives")
+    for rule in ("COLL-RSP-1", "COLL-REP-1", "COLL-MEM-1", "COLL-BLK-1", "COLL-BLK-2"):
+        chk.fail(rule, f"injected {rule}")
+    assert len(chk.errors) == 5
+    for rule, msg in zip(("COLL-RSP-1", "COLL-REP-1", "COLL-MEM-1", "COLL-BLK-1", "COLL-BLK-2"), chk.errors):
+        assert f"[{rule}]" in msg
+
+
+def test_tl_flit_checker():
+    import logging
+    from ualink.tl import AddrCache, ControlHF, Flit, ListSource, PackerConfig, Slot, TlReq, TlTxPacker, TxSequencer
+    from ualink_vip.checks import Checker
+    from ualink_vip.tlflit import TlFlitChecker
+
+    # Valid TL stream passes both standard and auth modes
+    for auth in (False, True):
+        chk = Checker(logging.getLogger("test_tl"), "tl")
+        tc = TlFlitChecker("a0", chk, auth=auth, rows=16)
+        pk = TlTxPacker(PackerConfig(auth=auth), AddrCache(rows=16))
+        pk.push_req(TlReq(cmd=ReqCmd.READ, tag=1, addr=0x1000, len=15, attr=0xFF, dst=1, src=2,
+                          auth_tag=0x1234 if auth else 0))
+        for f in TxSequencer(pk, auth=auth).run():
+            tc.flit(f.raw, int(f.m0) | (int(f.m1) << 1))
+        assert chk.errors == []
+        assert tc.flits > 0
+
+    # Non-zero upper HF without data (violates mandatory NOP) is caught as TL-FLIT-1
+    chk = Checker(logging.getLogger("test_tl_bad"), "tl")
+    tc = TlFlitChecker("a0", chk, auth=False, rows=16)
+    r = TlReq(cmd=ReqCmd.READ, tag=1, addr=0x1000, len=15, attr=0xFF, dst=1, src=2)
+    f0 = TxSequencer(ListSource([ControlHF([Slot(4, r.to_unc_field(), [], 0, "R", r)])])).run()[0]
+    bad = Flit.of(f0.lower, 1)
+    tc.flit(bad.raw, 0)
+    assert len(chk.errors) == 1 and "[TL-FLIT-1]" in chk.errors[0]
 
 
 def test_geometry():

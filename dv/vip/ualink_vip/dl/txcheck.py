@@ -16,8 +16,8 @@ from ualink.dl.packer import DlUnpacker
 class DlTxChecker:
     """name: for messages; chk: a ualink_vip Checker (fail(rule, msg)); sent_tl: TL flits handed to the DL."""
 
-    def __init__(self, name, chk, sent_tl=None):
-        self.name, self.chk, self.sent_tl = name, chk, sent_tl
+    def __init__(self, name, chk, sent_tl=None, tl_chk=None):
+        self.name, self.chk, self.sent_tl, self.tl_chk = name, chk, sent_tl, tl_chk
         self.reset()
         self.gap_ok = False
         self.tl_out = []
@@ -34,6 +34,8 @@ class DlTxChecker:
         self.since_expl = 0
         self.unpacker = DlUnpacker()
         self.gap_ok = True
+        if self.tl_chk is not None:
+            self.tl_chk.on_link_reset()
 
     def fail(self, rule, msg):
         self.chk.fail(rule, f"{self.name}: {msg}")
@@ -73,6 +75,9 @@ class DlTxChecker:
                 return
             self.msgs += [msg_type(d) for d in msgs]
             self.tl_count += len(tl)
+            if self.tl_chk is not None:
+                for raw, m in tl:
+                    self.tl_chk.flit(raw, m)
             if self.sent_tl is not None:
                 for v in tl:
                     self.match(v)

@@ -81,6 +81,24 @@ module tb_switch_sys
       .link_up(P``_link_up), .link_state(P``_link_state), .dl_ev(P``_dl_ev), .tl_err(P``_tl_err), \
       .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err), .ras_ctl('0), .ras_stat(P``_ras_stat), \
       .sec_cfg('0), .sec_stat() \
+  ); \
+  upli_if_chk #(.CNT_W(10), .INIT_HOLD(2)) u_``P``_o_chk ( \
+      .clk, .rst_n, \
+      .orig_clk_req(P``_o_orig_clk_req), .orig_clk_ack(P``_o_orig_clk_ack), \
+      .comp_clk_req(P``_o_comp_clk_req), .comp_clk_ack(P``_o_comp_clk_ack), \
+      .req_vld(P``_o_req_vld), .req(P``_o_req), .orig_vld(P``_o_orig_vld), .orig(P``_o_orig), \
+      .req_cr(P``_o_req_cr), .orig_cr(P``_o_orig_cr), \
+      .rd_vld(P``_o_rd_vld), .rd(P``_o_rd), .wr_vld(P``_o_wr_vld), .wr(P``_o_wr), \
+      .rd_cr(P``_o_rd_cr), .wr_cr(P``_o_wr_cr) \
+  ); \
+  upli_if_chk #(.CNT_W(10), .INIT_HOLD(2)) u_``P``_c_chk ( \
+      .clk, .rst_n, \
+      .orig_clk_req(P``_c_orig_clk_req), .orig_clk_ack(P``_c_orig_clk_ack), \
+      .comp_clk_req(P``_c_comp_clk_req), .comp_clk_ack(P``_c_comp_clk_ack), \
+      .req_vld(P``_c_req_vld), .req(P``_c_req), .orig_vld(P``_c_orig_vld), .orig(P``_c_orig), \
+      .req_cr(P``_c_req_cr), .orig_cr(P``_c_orig_cr), \
+      .rd_vld(P``_c_rd_vld), .rd(P``_c_rd), .wr_vld(P``_c_wr_vld), .wr(P``_c_wr), \
+      .rd_cr(P``_c_rd_cr), .wr_cr(P``_c_wr_cr) \
   );
 
 

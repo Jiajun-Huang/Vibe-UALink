@@ -18,6 +18,8 @@ from ..upli.items import ALL_BE, UpliReqItem
 RW_MIX = ((ReqCmd.READ, 8), (ReqCmd.WRITE, 4), (ReqCmd.WRITE_FULL, 3), (ReqCmd.WRITE_MULTICAST, 1),
           (ReqCmd.WRITE_FULL_MULTICAST, 1))
 FULL_MIX = RW_MIX + ((ReqCmd.ATOMIC_R, 2), (ReqCmd.ATOMIC_NR, 2), (ReqCmd.ATOMIC_NR_MULTICAST, 1))
+UNICAST_MIX = ((ReqCmd.READ, 8), (ReqCmd.WRITE, 4), (ReqCmd.WRITE_FULL, 3),
+               (ReqCmd.ATOMIC_R, 2), (ReqCmd.ATOMIC_NR, 2))
 BE_KINDS = ("all", "none", "single", "contig", "sparse")
 HAS_BE = (ReqCmd.WRITE, ReqCmd.WRITE_MULTICAST)
 # atomics the VIP Completer supports, (OpType, OpSize bytes), plus some it rejects (TARGET_ABORT)
