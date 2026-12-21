@@ -73,11 +73,14 @@ Invoke: SQ not allocated or being deallocated -> Invalid Invocation; in-use entr
 Resources (0x2); then the group, field and alignment checks (B4) -> Invalid Invocation.
 
 **B4 Invoke checks.** Invalid Invocation if: group entry invalid, Requester not a member, fewer than two
-members, member routes (B1), BTYPE != 0, CTYPE not 0x00-0x02 / 0x80-0x82 (vendor-defined values are not
-implemented), Invoke not one 64-byte beat at a 64-byte aligned address (ReqLen = 15, NumBeats = 0,
-ReqAddr[5:0] = 0), and for REDUCE / ALL-REDUCE: ROPDT[7] or RMODE[7:3] set, ROPDT / RoundMode not legal
-(I5), or an output element smaller than the input element (no 256-byte output block). ROPDT and RMODE are
-not used by BROADCAST and not checked for it.
+members, member routes (B1), BTYPE != 0, CTYPE not in 0x00-0x02 / 0x80-0x82 or implemented vendor-defined
+CTYPEs 0x70-0x73 / 0xF0-0xF3 (unallocated vendor sub-opcodes 0x74-0x7F / 0xF4-0xFF are rejected), Invoke not
+one 64-byte beat at a 64-byte aligned address (ReqLen = 15, NumBeats = 0, ReqAddr[5:0] = 0), Poisoned Control
+Block OrigData, non-zero reserved Control Block bytes (Table 6-8), M > 4 for vendor SCATTER / GATHER /
+ALLGATHER (0x70-0x72 / 0xF0-0xF2), and for REDUCE / ALL-REDUCE / VENDOR_REDUCE_SCATTER (0x73 / 0xF3):
+ROPDT[7] or RMODE[7:3] set, ROPDT / RoundMode not legal (I5), or an output element smaller than the input
+element (no 256-byte output block). ROPDT and RMODE are ignored for BROADCAST, VENDOR_SCATTER, VENDOR_GATHER,
+and VENDOR_ALLGATHER.
 
 **B5 Deallocate and the DO bit.** 6.3.3's procedure applies to both DO values: new Invokes for the SQ are
 refused, the SQ's queued Collectives end with Terminated (IStatus 3) without starting, a running one stops
@@ -95,18 +98,23 @@ W, BStatus, AccID (the Accelerator the failing Request went to), FailAddr (its 2
 terminated V0 = 1, IStatus = 3, plus V1 if an error came in. The first error is reported.
 
 **B7 Processing order.** One Collective at a time; per port the Control Block Queue is served in arrival
-order, the ports round robin. Within a Collective, one 256-byte input block at a time: its BlockReads
-(BROADCAST: the Requester; REDUCE / ALL-REDUCE: every member, ascending ID), then the reduction, then its
-BlockWriteFulls (REDUCE: the Requester; BROADCAST / ALL-REDUCE: every member, ascending ID; each output block
-in address order), then the Responses. An error Response stops new Requests; the block's Requests already
-issued complete. Reduction order: ascending Physical Accelerator ID (I1).
+order, the ports round robin. Within a Collective, one step at a time: its BlockReads (BROADCAST: 1 block from
+Requester; VENDOR_SCATTER: M consecutive blocks from Requester at in_cur + 256 * rank in ascending member ID
+order; all others: 1 block from every member, ascending ID), then copy/pack/reduction, then its BlockWriteFulls
+(REDUCE / VENDOR_GATHER: Requester; VENDOR_REDUCE_SCATTER: member at rank b mod M; BROADCAST / ALL-REDUCE /
+VENDOR_SCATTER / VENDOR_ALLGATHER: every member, ascending ID; VENDOR_SCATTER writes each member's unique block,
+others write out_blks blocks in address order), then the Responses. An error Response stops new Requests; the
+step's Requests already issued complete. Reduction order: ascending Physical Accelerator ID (I1).
 
-**B8 Addresses.** Base = Invoke ReqAddr with [21:0] = 0. Input block (x, y) at
-Base + (I_OFF << 8) + 256 * (y * (XSIZE + SSIZE + 2) + x); non-strided: y = 0, x = 0..LEN. With r = output
-element bytes / input element bytes (1, 2 or 4; BROADCAST 1) the input block gives r output blocks at
-Base + (O_OFF << 8) + 256 * (y * (r * (XSIZE + 1) + SSIZE2 + 1) + r * x + k), k = 0..r-1 (non-strided:
-256 * (r * x + k)). The Address Mask Register is one register for the switch (`cfg_bc_amask` = bits [56:24]). Status buffer at Base + (S_OFF << 8). Every generated address is masked (6.3.6):
-(a & ~M) | (Base & M), M = mask register bits [56:24]. Sums wrap at 57 bits.
+**B8 Addresses.** Base = Invoke ReqAddr with [21:0] = 0. With in_blks = M for VENDOR_SCATTER (else 1) and
+out_blks = M for VENDOR_GATHER / VENDOR_ALLGATHER (else r = output element bytes / input element bytes, 1/2/4,
+BROADCAST/VENDOR_SCATTER = 1): step (x, y) starts at input cursor
+Base + (I_OFF << 8) + 256 * (y * (in_blks * (XSIZE + 1) + SSIZE + 1) + in_blks * x) (non-strided: y = 0,
+x = 0..LEN) reading in_blks consecutive blocks (+ 256 * rank), and writes out_blks consecutive output blocks at
+Base + (O_OFF << 8) + 256 * (y * (out_blks * (XSIZE + 1) + SSIZE2 + 1) + out_blks * x + k), k = 0..out_blks-1.
+The Address Mask Register is one register for the switch (`cfg_bc_amask` = bits [56:24]). Status buffer at
+Base + (S_OFF << 8). Every generated address is masked (6.3.6): (a & ~M) | (Base & M), M = mask register bits
+[56:24]. Sums wrap at 57 bits.
 
 **B9 Stochastic rounding in Block Collectives.** For element e of input block number b (counting the
 Collective's input blocks from 0 in processing order) and rounding step s (as I4):

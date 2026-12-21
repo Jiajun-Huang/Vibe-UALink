@@ -192,6 +192,11 @@ def test_sw_bc_spec():
         dict(N=4, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcSpecTest"])
 
 
+def test_sw_bc_vendor_ctype():
+    run("sw_bc", INC_SRC + [R / "rtl/switch/sw_bc.sv"], "blk_switch_spec", "blk_sw_bc_vendor_ctype",
+        dict(N=5, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcVendorCtypeTest"])
+
+
 def test_switch_devtype_drop_spec():
     sim.run("ualink_switch", switch_src(), "blk_switch_spec", "blk_switch_devtype_drop",
             params=dict(NUM_STATIONS=2, NUM_PORTS=1, RT_ENTRIES=16, TL_REQ_Q=4, TL_RSP_Q=4,

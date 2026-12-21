@@ -15,8 +15,54 @@ M57 = (1 << 57) - 1
 K = 0x9E3779B1
 
 BROADCAST, REDUCE, ALL_REDUCE = 0, 1, 2
-CTYPES = {0x00: (BROADCAST, False), 0x01: (REDUCE, False), 0x02: (ALL_REDUCE, False),
-          0x80: (BROADCAST, True), 0x81: (REDUCE, True), 0x82: (ALL_REDUCE, True)}
+VENDOR_SCATTER, VENDOR_GATHER, VENDOR_ALLGATHER, VENDOR_REDUCE_SCATTER = 0x70, 0x71, 0x72, 0x73
+
+
+@dataclass(frozen=True)
+class CollectiveDesc:
+    """Unified Block Collective descriptor decoded from CTYPE[7:0] (CS 6.3, Table 6-8)."""
+    kind: int
+    strided: bool
+    needs_rop: bool
+    max_m4: bool
+    rd_from_req: bool
+    rd_scatter: bool
+    pack_gather: bool
+    wr_per_member: bool
+    wr_mode: str                          # "all", "req", "rank_mod"
+
+
+def _make_desc(kind: int, strided: bool) -> CollectiveDesc:
+    if kind == BROADCAST:
+        return CollectiveDesc(kind, strided, needs_rop=False, max_m4=False, rd_from_req=True,
+                              rd_scatter=False, pack_gather=False, wr_per_member=False, wr_mode="all")
+    if kind == REDUCE:
+        return CollectiveDesc(kind, strided, needs_rop=True, max_m4=False, rd_from_req=False,
+                              rd_scatter=False, pack_gather=False, wr_per_member=False, wr_mode="req")
+    if kind == ALL_REDUCE:
+        return CollectiveDesc(kind, strided, needs_rop=True, max_m4=False, rd_from_req=False,
+                              rd_scatter=False, pack_gather=False, wr_per_member=False, wr_mode="all")
+    if kind == VENDOR_SCATTER:
+        return CollectiveDesc(kind, strided, needs_rop=False, max_m4=True, rd_from_req=True,
+                              rd_scatter=True, pack_gather=False, wr_per_member=True, wr_mode="all")
+    if kind == VENDOR_GATHER:
+        return CollectiveDesc(kind, strided, needs_rop=False, max_m4=True, rd_from_req=False,
+                              rd_scatter=False, pack_gather=True, wr_per_member=False, wr_mode="req")
+    if kind == VENDOR_ALLGATHER:
+        return CollectiveDesc(kind, strided, needs_rop=False, max_m4=True, rd_from_req=False,
+                              rd_scatter=False, pack_gather=True, wr_per_member=False, wr_mode="all")
+    if kind == VENDOR_REDUCE_SCATTER:
+        return CollectiveDesc(kind, strided, needs_rop=True, max_m4=False, rd_from_req=False,
+                              rd_scatter=False, pack_gather=False, wr_per_member=False, wr_mode="rank_mod")
+    raise ValueError(f"unknown collective kind {kind:#x}")
+
+
+_ALL_KINDS = (BROADCAST, REDUCE, ALL_REDUCE,
+              VENDOR_SCATTER, VENDOR_GATHER, VENDOR_ALLGATHER, VENDOR_REDUCE_SCATTER)
+CTYPE_DESCS: dict[int, CollectiveDesc] = {
+    k | (0x80 if s else 0): _make_desc(k, s) for k in _ALL_KINDS for s in (False, True)
+}
+CTYPES = {c: (d.kind, d.strided) for c, d in CTYPE_DESCS.items()}
 
 # Allocate / Deallocate status byte values (Valid bit added by alloc_status)
 ST_OK, ST_INVALID, ST_DUPLICATE = 0, 1, 2
@@ -78,25 +124,37 @@ class ControlBlock:
 
     # ---------------------------------------------------------------- derived
     @property
+    def desc(self) -> CollectiveDesc:
+        return CTYPE_DESCS[self.ctype]
+
+    @property
     def kind(self):
-        return CTYPES[self.ctype][0]
+        return self.desc.kind
 
     @property
     def strided(self):
-        return CTYPES[self.ctype][1]
+        return self.desc.strided
 
     def op(self):
         return decode_ropdt(self.ropdt & 0x7F)
 
     def ratio(self) -> int:
-        """Output blocks per input block (B8)."""
-        return 1 if self.kind == BROADCAST else self.op().osz // self.op().isz
+        """Reduction output blocks per input block (B8)."""
+        return self.op().osz // self.op().isz if self.desc.needs_rop else 1
+
+    def in_blks(self, nmem: int = 1) -> int:
+        """Input 256 B blocks per processing step."""
+        return nmem if self.desc.rd_scatter else 1
+
+    def out_blks(self, nmem: int = 1) -> int:
+        """Output 256 B blocks per processing step."""
+        return nmem if self.desc.pack_gather else self.ratio()
 
     def fields_ok(self) -> bool:
         """B4 field checks."""
-        if self.btype != 0 or self.ctype not in CTYPES:
+        if self.btype != 0 or self.ctype not in CTYPE_DESCS:
             return False
-        if self.kind == BROADCAST:
+        if not self.desc.needs_rop:
             return True
         if self.ropdt >> 7 or self.rmode >> 3:
             return False
@@ -111,19 +169,26 @@ def mask_addr(a: int, base: int, amask: int) -> int:
     return ((a & M57) & ~m) | (base & m)
 
 
-def blocks(cb: ControlBlock, base: int, amask: int = 0):
-    """-> [(b, input address, [output addresses])] in processing order."""
-    r = cb.ratio()
+def block_addrs(cb: ControlBlock, base: int, amask: int = 0, nmem: int = 1):
+    """-> [(b, [input addresses], [output addresses])] in processing order."""
+    in_b, out_b = cb.in_blks(nmem), cb.out_blks(nmem)
     x_n, y_n, s, s2 = (cb.xsize, cb.ysize, cb.ssize, cb.ssize2) if cb.strided else (cb.len, 0, 0, 0)
     i0, o0 = base + (cb.i_off << 8), base + (cb.o_off << 8)
     out, b = [], 0
     for y in range(y_n + 1):
         for x in range(x_n + 1):
-            ia = i0 + BLOCK * (y * (x_n + s + 2) + x)
-            oas = [o0 + BLOCK * (y * (r * (x_n + 1) + s2 + 1) + r * x + k) for k in range(r)]
-            out.append((b, mask_addr(ia, base, amask), [mask_addr(a, base, amask) for a in oas]))
+            ic = i0 + BLOCK * (y * (in_b * (x_n + 1) + s + 1) + in_b * x)
+            oc = o0 + BLOCK * (y * (out_b * (x_n + 1) + s2 + 1) + out_b * x)
+            ias = [mask_addr(ic + BLOCK * k, base, amask) for k in range(in_b)]
+            oas = [mask_addr(oc + BLOCK * k, base, amask) for k in range(out_b)]
+            out.append((b, ias, oas))
             b += 1
     return out
+
+
+def blocks(cb: ControlBlock, base: int, amask: int = 0, nmem: int = 1):
+    """-> [(b, input address, [output addresses])] in processing order."""
+    return [(b, ias[0], oas) for b, ias, oas in block_addrs(cb, base, amask, nmem)]
 
 
 def status_addr(cb: ControlBlock, base: int, amask: int = 0) -> int:
@@ -138,9 +203,11 @@ def brand8(sseed: int, b: int, e: int, step: int) -> int:
 
 def reduce_block(cb: ControlBlock, b: int, inputs, in_errs):
     """inputs: per Rank in reduction order, 256 bytes; in_errs: per Rank, set of marked beats (0..3).
-    -> (output bytes, 256 * ratio; set of marked output beats, numbered over the whole output)."""
+    -> (output bytes, 256 * out_blks; set of marked output beats, numbered over the whole output)."""
     if cb.kind == BROADCAST:
         return bytes(inputs[0]), set(in_errs[0])
+    if cb.desc.pack_gather:
+        return b"".join(bytes(d) for d in inputs), {4 * k + e for k, es in enumerate(in_errs) for e in es}
     op, rm = cb.op(), cb.rmode & 7
     n = BLOCK // op.isz
     out = bytearray(n * op.osz)
@@ -269,7 +336,8 @@ class BcSwitch:
             st = IS_INVALID
         elif q.used >= q.quota:
             st = IS_NO_RESOURCES
-        elif not (members_ok and requester in members and len(members) >= 2 and cb.fields_ok()):
+        elif not (members_ok and requester in members and len(members) >= 2 and cb.fields_ok()
+                  and (not cb.desc.max_m4 or len(members) <= 4)):
             st = IS_INVALID
         else:
             q.used += 1
@@ -281,29 +349,48 @@ class BcSwitch:
     def run(self, job: Job, read, write, stop_after=None):
         """Run one Collective (B7). stop_after: input blocks to process before a Deallocate stops it (None:
         to the end). Ends with its status write."""
-        cb, me = job.cb, job.requester
-        rd_from = [me] if cb.kind == BROADCAST else job.members
-        wr_to = [me] if cb.kind == REDUCE else job.members
+        cb, me, d = job.cb, job.requester, job.cb.desc
+        nmem = len(job.members)
         err = None
         done = True
-        for b, ia, oas in blocks(cb, job.base, self.amask):
+        for b, ias, oas in block_addrs(cb, job.base, self.amask, nmem):
             if stop_after is not None and b >= stop_after:
                 done = False
                 break
-            got = [read(m, ia) for m in rd_from]
-            for m, (_, _, st) in zip(rd_from, got):
+            if d.rd_scatter:
+                rd_ops = [(me, ias[rank]) for rank in range(nmem)]
+            elif d.rd_from_req:
+                rd_ops = [(me, ias[0])]
+            else:
+                rd_ops = [(m, ias[0]) for m in job.members]
+            got = [read(acc, ia) for acc, ia in rd_ops]
+            for (acc, ia), (_, _, st) in zip(rd_ops, got):
                 if st and err is None:
-                    err = dict(w=0, bstatus=st, accid=m, fail_addr=ia)
+                    err = dict(w=0, bstatus=st, accid=acc, fail_addr=ia)
             if err:
                 break
-            out, oe = reduce_block(cb, b, [g[0] for g in got], [g[1] for g in got])
-            for m in wr_to:
-                for k, oa in enumerate(oas):
-                    self.writes.append(Write(m, oa, out[BLOCK * k:BLOCK * (k + 1)],
-                                             {e - 4 * k for e in oe if 4 * k <= e < 4 * k + 4}))
+            if d.wr_mode == "req":
+                wr_to = [me]
+            elif d.wr_mode == "rank_mod":
+                wr_to = [job.members[b % nmem]]
+            else:
+                wr_to = job.members
+            if d.wr_per_member:
+                for m, (mdata, merrs, _) in zip(job.members, got):
+                    oa = oas[0]
+                    self.writes.append(Write(m, oa, bytes(mdata), set(merrs)))
                     st = write(m, oa)
                     if st and err is None:
                         err = dict(w=1, bstatus=st, accid=m, fail_addr=oa)
+            else:
+                out, oe = reduce_block(cb, b, [g[0] for g in got], [g[1] for g in got])
+                for m in wr_to:
+                    for k, oa in enumerate(oas):
+                        self.writes.append(Write(m, oa, out[BLOCK * k:BLOCK * (k + 1)],
+                                                 {e - 4 * k for e in oe if 4 * k <= e < 4 * k + 4}))
+                        st = write(m, oa)
+                        if st and err is None:
+                            err = dict(w=1, bstatus=st, accid=m, fail_addr=oa)
             if err:
                 break
         sa = status_addr(cb, job.base, self.amask)

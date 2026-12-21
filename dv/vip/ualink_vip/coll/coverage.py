@@ -2,7 +2,18 @@
 from __future__ import annotations
 
 from ualink._gen import RdrspStatus, ReqCmd
-from ualink.inc.block import CTYPES, ControlBlock, decode_invoke_status
+from ualink.inc.block import (
+    ALL_REDUCE,
+    BROADCAST,
+    CTYPES,
+    REDUCE,
+    VENDOR_ALLGATHER,
+    VENDOR_GATHER,
+    VENDOR_REDUCE_SCATTER,
+    VENDOR_SCATTER,
+    ControlBlock,
+    decode_invoke_status,
+)
 from ualink.inc.reduce import STATUS_OKAY, STATUS_TARGET_ABORT, decode_ropdt
 
 STATUS_INC_MIXED = int(RdrspStatus.INC_MIXED)
@@ -26,11 +37,21 @@ BC_ACCESS_BINS = ("BLOCK_READ", "BLOCK_WRITE_FULL")
 BC_CTYPE_BINS = (
     "BROADCAST", "REDUCE", "ALL_REDUCE",
     "BROADCAST_STRIDED", "REDUCE_STRIDED", "ALL_REDUCE_STRIDED",
+    "VENDOR_SCATTER", "VENDOR_GATHER", "VENDOR_ALLGATHER", "VENDOR_REDUCE_SCATTER",
+    "VENDOR_SCATTER_STRIDED", "VENDOR_GATHER_STRIDED", "VENDOR_ALLGATHER_STRIDED", "VENDOR_REDUCE_SCATTER_STRIDED",
 )
 BC_STATUS_BINS = ("alloc_ok", "alloc_err", "invoke_ok", "invoke_err", "invoke_terminated")
 
 _RMODE_NAME = {0: "rne", 1: "rna", 2: "rtz", 3: "rtp", 4: "rtn", 7: "sr"}
-_KIND_NAME = {0: "BROADCAST", 1: "REDUCE", 2: "ALL_REDUCE"}
+_KIND_NAME = {
+    BROADCAST: "BROADCAST",
+    REDUCE: "REDUCE",
+    ALL_REDUCE: "ALL_REDUCE",
+    VENDOR_SCATTER: "VENDOR_SCATTER",
+    VENDOR_GATHER: "VENDOR_GATHER",
+    VENDOR_ALLGATHER: "VENDOR_ALLGATHER",
+    VENDOR_REDUCE_SCATTER: "VENDOR_REDUCE_SCATTER",
+}
 
 
 class CollCoverage(LayerCoverage):

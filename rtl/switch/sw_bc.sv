@@ -1,6 +1,7 @@
 // Block Collectives engine of the switch (CS 6.3, 6.7; docs/spec_notes/inc_notes.md B1..B10,
-// docs/design/inc.md): BlockCollAllocate, BlockCollDeallocate, BlockCollInvoke; BROADCAST, REDUCE and
-// ALL-REDUCE, non-strided and strided, with the Address Mask Register.
+// docs/design/inc.md): BlockCollAllocate, BlockCollDeallocate, BlockCollInvoke; BROADCAST, REDUCE,
+// ALL-REDUCE, and vendor-defined SCATTER, GATHER, ALLGATHER, REDUCE-SCATTER, non-strided and strided,
+// with the Address Mask Register.
 //
 // Ingress, one Request at a time (header, then its OrigData beats, from the request crossbar):
 //   Allocate     Submission Queue ReqAddr[21:16] takes ReqAddr[28:22]+1 Control Block Queue entries of
@@ -83,6 +84,123 @@ module sw_bc
   localparam int CW  = (CBQ > 1) ? $clog2(CBQ) : 1;
   localparam int SJW = (SJ > 1) ? $clog2(SJ) : 1;
   localparam int DW  = (DQ > 1) ? $clog2(DQ) : 1;
+
+  // Unified Block Collective descriptor decoded from CTYPE[7:0] (CS 6.3, Table 6-8)
+  typedef enum logic [2:0] {
+    CK_BCAST    = 3'd0,
+    CK_RED      = 3'd1,
+    CK_ALLRED   = 3'd2,
+    CK_VSCAT    = 3'd3,
+    CK_VGATH    = 3'd4,
+    CK_VALLGATH = 3'd5,
+    CK_VREDSCAT = 3'd6,
+    CK_INVALID  = 3'd7
+  } ckind_e;
+
+  typedef enum logic [1:0] {
+    WR_ALL      = 2'd0,
+    WR_REQ      = 2'd1,
+    WR_RANK_MOD = 2'd2
+  } wrmode_e;
+
+  typedef struct packed {
+    logic    valid;
+    ckind_e  kind;
+    logic    strided;
+    logic    needs_rop;
+    logic    max_m4;
+    logic    rd_from_req;
+    logic    rd_scatter;
+    logic    pack_gather;
+    logic    wr_per_member;
+    wrmode_e wr_mode;
+  } cdesc_t;
+
+  function automatic cdesc_t decode_ctype(logic [7:0] ctype);
+    cdesc_t d;
+    d         = '0;
+    d.kind    = CK_INVALID;
+    d.strided = ctype[7];
+    d.wr_mode = WR_ALL;
+    if (ctype[6:2] == 5'd0) begin
+      case (ctype[1:0])
+        2'd0: begin
+          d.valid       = 1'b1;
+          d.kind        = CK_BCAST;
+          d.rd_from_req = 1'b1;
+          d.wr_mode     = WR_ALL;
+        end
+        2'd1: begin
+          d.valid     = 1'b1;
+          d.kind      = CK_RED;
+          d.needs_rop = 1'b1;
+          d.wr_mode   = WR_REQ;
+        end
+        2'd2: begin
+          d.valid     = 1'b1;
+          d.kind      = CK_ALLRED;
+          d.needs_rop = 1'b1;
+          d.wr_mode   = WR_ALL;
+        end
+        default: ;
+      endcase
+    end else if (ctype[6:4] == 3'b111) begin
+      case (ctype[3:0])
+        4'h0: begin
+          d.valid         = 1'b1;
+          d.kind          = CK_VSCAT;
+          d.max_m4        = 1'b1;
+          d.rd_from_req   = 1'b1;
+          d.rd_scatter    = 1'b1;
+          d.wr_per_member = 1'b1;
+          d.wr_mode       = WR_ALL;
+        end
+        4'h1: begin
+          d.valid       = 1'b1;
+          d.kind        = CK_VGATH;
+          d.max_m4      = 1'b1;
+          d.pack_gather = 1'b1;
+          d.wr_mode     = WR_REQ;
+        end
+        4'h2: begin
+          d.valid       = 1'b1;
+          d.kind        = CK_VALLGATH;
+          d.max_m4      = 1'b1;
+          d.pack_gather = 1'b1;
+          d.wr_mode     = WR_ALL;
+        end
+        4'h3: begin
+          d.valid     = 1'b1;
+          d.kind      = CK_VREDSCAT;
+          d.needs_rop = 1'b1;
+          d.wr_mode   = WR_RANK_MOD;
+        end
+        default: ;
+      endcase
+    end
+    return d;
+  endfunction
+
+  function automatic logic [GW-1:0] rank_of(logic [N-1:0] s, logic [GW-1:0] idx);
+    logic [GW-1:0] r;
+    r = '0;
+    for (int j = 0; j < N; j++) begin
+      if (s[j] && j < int'(idx)) r = r + GW'(1);
+    end
+    return r;
+  endfunction
+
+  function automatic logic [GW-1:0] member_at_rank(logic [N-1:0] s, logic [GW-1:0] rk);
+    logic [GW-1:0] c;
+    c = '0;
+    for (int j = 0; j < N; j++) begin
+      if (s[j]) begin
+        if (c == rk) return GW'(j);
+        c = c + GW'(1);
+      end
+    end
+    return '0;
+  endfunction
 
   function automatic logic [15:0] sat_inc(logic [15:0] c);
     return (c == 16'hFFFF) ? c : c + 16'd1;
@@ -183,6 +301,8 @@ module sw_bc
   upli_origdata_t       in_b;
   logic [56:0]          a_sa;
   rop_t                 a_rop;
+  cdesc_t               a_desc;
+  cdesc_t               x_desc;
   logic [GW:0]          rd_nx, wr_nx;
   /* verilator lint_on UNUSEDSIGNAL */
   logic [GW-1:0]        g_q, cj_q;
@@ -221,6 +341,7 @@ module sw_bc
     a_base = {h_q.addr[56:22], 22'd0};
     a_sa   = (a_base + {1'b0, cbd_q[192+:48], 8'd0}) & ~am | (a_base & am);
     a_rop  = rop_decode(cbd_q[46:40]);
+    a_desc = decode_ctype(cbd_q[15:8]);
     a_dq_v = 1'b0;
     a_dq   = '0;
     for (int d = DQ - 1; d >= 0; d--) begin
@@ -234,13 +355,14 @@ module sw_bc
     // Table 6-8: reserved Control Block bytes must be zero
     rsvd_ok   = cbd_q[63:56] == 8'd0 && cbd_q[127:112] == 16'd0 && cbd_q[191:176] == 16'd0 &&
                 cbd_q[255:240] == 16'd0 && cbd_q[447:416] == 32'd0 && cbd_q[511:448] == 64'd0;
-    fields_ok = cbd_q[7:0] == 8'd0 && cbd_q[14:10] == 5'd0 && cbd_q[9:8] != 2'd3 && rsvd_ok;
-    if (cbd_q[9:8] != 2'd0) begin     // REDUCE, ALL-REDUCE
+    fields_ok = cbd_q[7:0] == 8'd0 && a_desc.valid && rsvd_ok;
+    if (a_desc.needs_rop) begin       // REDUCE, ALL-REDUCE, VENDOR_REDUCE_SCATTER
       if (cbd_q[47] || cbd_q[55:51] != 5'd0 || !rop_legal(cbd_q[46:40], cbd_q[50:48]) || a_rop.osz < a_rop.isz)
         fields_ok = 1'b0;
     end
     geom_ok = !perr_q && h_q.len == 6'd15 && nb_q == 3'd1 && h_q.addr[5:0] == 6'd0;
-    pre_ok  = gv_q && int'(acc_q[g_q]) < N && nmem >= 2 && !cerr_q && fields_ok && geom_ok;
+    pre_ok  = gv_q && int'(acc_q[g_q]) < N && nmem >= 2 && (!a_desc.max_m4 || nmem <= 4) &&
+              !cerr_q && fields_ok && geom_ok;
     if (pre_ok && !mask_q[acc_q[g_q][GW-1:0]]) pre_ok = 1'b0;
     a_ok   = 1'b0;
     a_code = 4'd0;
@@ -350,6 +472,7 @@ module sw_bc
   cbe_t          c_q;
   logic [GW-1:0] cp_q, rr_q;        // its port; round-robin pointer
   logic [31:0]   xx_q, yy_q, b_q;
+  logic [GW-1:0] rs_rk_q;           // b_q % M for VENDOR_REDUCE_SCATTER
   logic [56:0]   in_cur_q, out_cur_q, in_row_q, out_row_q;
   logic          term_q, ev_q, ew_q;
   logic [3:0]    est_q;
@@ -384,8 +507,10 @@ module sw_bc
 
   // the Collective running
   rop_t          x_rop;
-  logic [1:0]    x_kind;            // 0 BROADCAST, 1 REDUCE, 2 ALL-REDUCE
-  logic [1:0]    x_rsh;             // log2 of output blocks per input block
+  logic [1:0]    x_rsh;             // log2 of output blocks per input block (reduction)
+  logic [GW:0]   x_nmem;            // member count M in c_q.mask
+  logic [2:0]    x_in_blks;         // input blocks per step (1, or M for VENDOR_SCATTER)
+  logic [2:0]    x_out_blks;        // output blocks per step (1..4)
   logic [31:0]   x_n, y_n, s_n, s2_n;
   logic [56:0]   x_base;
   logic [9:0]    x_req;
@@ -394,19 +519,27 @@ module sw_bc
   logic [8:0]    n_el;
   always_comb begin
     x_rop  = rop_decode(c_q.rop);
-    x_kind = c_q.ctype[1:0];
-    x_rsh  = (x_kind == 2'd0 || x_rop.osz == x_rop.isz) ? 2'd0 : (x_rop.osz == {x_rop.isz[2:0], 1'b0}) ? 2'd1 : 2'd2;
-    x_n    = c_q.ctype[7] ? c_q.xs : {8'd0, c_q.len};
-    y_n    = c_q.ctype[7] ? c_q.ys : 32'd0;
-    s_n    = c_q.ctype[7] ? c_q.ss : 32'd0;
-    s2_n   = c_q.ctype[7] ? c_q.ss2 : 32'd0;
+    x_desc = decode_ctype(c_q.ctype);
+    x_rsh  = (!x_desc.needs_rop || x_rop.osz == x_rop.isz) ? 2'd0
+             : (x_rop.osz == {x_rop.isz[2:0], 1'b0}) ? 2'd1 : 2'd2;
+    x_nmem = '0;
+    for (int j = 0; j < N; j++) x_nmem = x_nmem + (GW+1)'(c_q.mask[j]);
+    x_in_blks  = x_desc.rd_scatter  ? 3'(x_nmem) : 3'd1;
+    x_out_blks = x_desc.pack_gather ? 3'(x_nmem) : (3'd1 << x_rsh);
+    x_n    = x_desc.strided ? c_q.xs  : {8'd0, c_q.len};
+    y_n    = x_desc.strided ? c_q.ys  : 32'd0;
+    s_n    = x_desc.strided ? c_q.ss  : 32'd0;
+    s2_n   = x_desc.strided ? c_q.ss2 : 32'd0;
     x_base = {c_q.base, 22'd0};
     x_req  = acc_q[cp_q];
     x_rj   = x_req[GW-1:0];
-    rd_set = (x_kind == 2'd0) ? N'(1) << x_rj : c_q.mask;
-    wr_set = (x_kind == 2'd1) ? N'(1) << x_rj : c_q.mask;
-    n_el   = (x_rop.isz == 4'd0) ? 9'd256 : 9'(256 / int'(x_rop.isz));
-    if (x_kind == 2'd0) n_el = 9'd256;
+    rd_set = (x_desc.rd_from_req && !x_desc.rd_scatter) ? (N'(1) << x_rj) : c_q.mask;
+    case (x_desc.wr_mode)
+      WR_REQ:      wr_set = N'(1) << x_rj;
+      WR_RANK_MOD: wr_set = N'(1) << member_at_rank(c_q.mask, rs_rk_q);
+      default:     wr_set = c_q.mask;
+    endcase
+    n_el   = (!x_desc.needs_rop || x_rop.isz == 4'd0) ? 9'd256 : 9'(256 / int'(x_rop.isz));
   end
 
   function automatic logic [56:0] amask(logic [56:0] a, logic [56:0] base, logic [56:0] m);
@@ -437,7 +570,7 @@ module sw_bc
       if (rd_set[j] && j > int'(fm)) fm_last = 1'b0;
       if (rd_set[j] && j > int'(rd_nx[GW-1:0])) rd_last = 1'b0;
       if (wr_set[j] && j > int'(wr_nx[GW-1:0])) wr_last = 1'b0;
-      if (wr_set[j]) wexp = wexp + (9'd1 << x_rsh);
+      if (wr_set[j]) wexp = wexp + {6'd0, x_out_blks};
     end
     bo = wb_q[1:0] - 2'd1;
   end
@@ -473,16 +606,17 @@ module sw_bc
 
   // response matching
   logic          rd_hit, wr_hit, st_hit;
-  logic [GW-1:0] rj, wj;
+  logic [GW-1:0] rj, wj, rd_src_exp;
   logic [1:0]    wk;
-  assign rj     = rd_in.tag[GW-1:0];
-  assign wj     = wr_in.tag[GW+1:2];
-  assign wk     = wr_in.tag[1:0];
-  assign rd_hit = rd_in_valid && x_q == X_RW && rd_in.tag[10:9] == 2'd1 && int'(rd_in.tag[8:0]) < N &&
-                  pend_q[rj] && rd_in_src == c_q.ports[rj];
-  assign wr_hit = wr_in_valid && x_q == X_WW && wr_in.tag[10:9] == 2'd2 && int'(wr_in.tag[8:2]) < N &&
-                  wr_set[wj] && wr_in_src == c_q.ports[wj] && int'(wk) < (1 << x_rsh);
-  assign st_hit = wr_in_valid && x_q == X_SW && wr_in.tag[10:9] == 2'd3 && wr_in_src == sp_q;
+  assign rj         = rd_in.tag[GW-1:0];
+  assign wj         = wr_in.tag[GW+1:2];
+  assign wk         = wr_in.tag[1:0];
+  assign rd_src_exp = x_desc.rd_from_req ? c_q.ports[x_rj] : c_q.ports[rj];
+  assign rd_hit     = rd_in_valid && x_q == X_RW && rd_in.tag[10:9] == 2'd1 && int'(rd_in.tag[8:0]) < N &&
+                      pend_q[rj] && rd_in_src == rd_src_exp;
+  assign wr_hit     = wr_in_valid && x_q == X_WW && wr_in.tag[10:9] == 2'd2 && int'(wr_in.tag[8:2]) < N &&
+                      wr_set[wj] && wr_in_src == c_q.ports[wj] && {1'b0, wk} < x_out_blks;
+  assign st_hit     = wr_in_valid && x_q == X_SW && wr_in.tag[10:9] == 2'd3 && wr_in_src == sp_q;
   assign rd_in_ready = 1'b1;
   assign wr_in_ready = 1'b1;
 
@@ -525,14 +659,44 @@ module sw_bc
     end
   end
 
-  // addresses of the current block; row steps (B8)
-  logic [56:0] in_a, out_a, st_a, in_step, out_step;
+  // X_CP output staging (BROADCAST, VENDOR_GATHER, VENDOR_ALLGATHER)
+  logic [8191:0] cp_out;
+  logic [15:0]   cp_oe;
   always_comb begin
-    in_step  = {17'd0, x_n + s_n + 32'd2, 8'd0};
-    out_step = {17'd0, ((x_n + 32'd1) << x_rsh) + s2_n + 32'd1, 8'd0};
-    in_a  = amask(in_cur_q, x_base, am);
-    out_a = amask(out_cur_q + {47'd0, wk_q, 8'd0}, x_base, am);
-    st_a  = amask(x_base + {1'b0, c_q.soff, 8'd0}, x_base, am);
+    logic [GW-1:0] mj;
+    cp_out = '0;
+    cp_oe  = '0;
+    mj     = '0;
+    if (x_desc.kind == CK_BCAST) begin
+      cp_out[2047:0] = {sd_q[x_rj][3], sd_q[x_rj][2], sd_q[x_rj][1], sd_q[x_rj][0]};
+      cp_oe[3:0]     = se_q[x_rj];
+    end else if (x_desc.pack_gather) begin
+      for (int k = 0; k < 4; k++) begin
+        if (k < int'(x_nmem)) begin
+          mj = member_at_rank(c_q.mask, GW'(k));
+          cp_out[2048*k+:2048] = {sd_q[mj][3], sd_q[mj][2], sd_q[mj][1], sd_q[mj][0]};
+          cp_oe[4*k+:4]        = se_q[mj];
+        end
+      end
+    end
+  end
+
+  // addresses of the current block; row steps (B8)
+  logic [48:0]   in_row_blks, out_row_blks;
+  logic [GW-1:0] rd_rk, rj_rk;
+  logic [56:0]   in_a, rd_a, rj_a, out_a, st_a, in_step, out_step;
+  always_comb begin
+    in_row_blks  = (49'(x_in_blks)  * (49'(x_n) + 49'd1)) + 49'(s_n)  + 49'd1;
+    out_row_blks = (49'(x_out_blks) * (49'(x_n) + 49'd1)) + 49'(s2_n) + 49'd1;
+    in_step      = {in_row_blks,  8'd0};
+    out_step     = {out_row_blks, 8'd0};
+    rd_rk        = rank_of(c_q.mask, rd_nx[GW-1:0]);
+    rj_rk        = rank_of(c_q.mask, rj);
+    in_a         = amask(in_cur_q, x_base, am);
+    rd_a         = x_desc.rd_scatter ? amask(in_cur_q + (57'(rd_rk) << 8), x_base, am) : in_a;
+    rj_a         = x_desc.rd_scatter ? amask(in_cur_q + (57'(rj_rk) << 8), x_base, am) : in_a;
+    out_a        = amask(out_cur_q + {47'd0, wk_q, 8'd0}, x_base, am);
+    st_a         = amask(x_base + {1'b0, c_q.soff, 8'd0}, x_base, am);
   end
 
   // request output
@@ -556,12 +720,12 @@ module sw_bc
     case (x_q)
       X_RD: begin
         r.cmd             = REQ_CMD_BLOCK_READ;
-        r.dst_phys_acc_id = 10'(rd_nx[GW-1:0]);
+        r.dst_phys_acc_id = x_desc.rd_from_req ? x_req : 10'(rd_nx[GW-1:0]);
         r.tag             = {2'd1, 9'(rd_nx[GW-1:0])};
-        r.addr            = in_a;
+        r.addr            = rd_a;
         r.attr            = 8'hFF;
         rq_out_valid      = 1'b1;
-        rq_out_dst        = c_q.ports[rd_nx[GW-1:0]];
+        rq_out_dst        = x_desc.rd_from_req ? c_q.ports[x_rj] : c_q.ports[rd_nx[GW-1:0]];
         rq_out_last       = 1'b1;
         rq_out_data       = {1'b0, PW'(r)};
       end
@@ -571,10 +735,10 @@ module sw_bc
         r.tag             = {2'd2, 7'(wr_nx[GW-1:0]), wk_q};
         r.addr            = out_a;
         r.num_beats       = 2'd3;
-        d.data            = fout_q[512*{wk_q, bo}+:512];
+        d.data            = x_desc.wr_per_member ? sd_q[wr_nx[GW-1:0]][bo] : fout_q[512*{wk_q, bo}+:512];
         d.offset          = bo;
         d.last            = wb_q == 3'd4;
-        d.error           = foe_q[{wk_q, bo}];
+        d.error           = x_desc.wr_per_member ? se_q[wr_nx[GW-1:0]][bo] : foe_q[{wk_q, bo}];
         rq_out_valid      = 1'b1;
         rq_out_dst        = c_q.ports[wr_nx[GW-1:0]];
         rq_out_last       = wb_q == 3'd4;
@@ -622,6 +786,7 @@ module sw_bc
       xx_q      <= '0;
       yy_q      <= '0;
       b_q       <= '0;
+      rs_rk_q   <= '0;
       in_cur_q  <= '0;
       out_cur_q <= '0;
       in_row_q  <= '0;
@@ -704,6 +869,7 @@ module sw_bc
           xx_q      <= '0;
           yy_q      <= '0;
           b_q       <= '0;
+          rs_rk_q   <= '0;
           in_cur_q  <= x_base + {1'b0, c_q.ioff, 8'd0};
           in_row_q  <= x_base + {1'b0, c_q.ioff, 8'd0};
           out_cur_q <= x_base + {1'b0, c_q.ooff, 8'd0};
@@ -724,8 +890,8 @@ module sw_bc
               ev_q    <= 1'b1;
               ew_q    <= 1'b0;
               est_q   <= rd_in.status;
-              eacc_q  <= 10'(rj);
-              eaddr_q <= in_a;
+              eacc_q  <= x_desc.rd_from_req ? x_req : 10'(rj);
+              eaddr_q <= rj_a;
             end
             if (rd_in.last) pend_q[rj] <= 1'b0;
           end
@@ -737,12 +903,12 @@ module sw_bc
             fpos_q   <= '0;
             fout_q   <= '0;
             foe_q    <= '0;
-            x_q      <= ev_q ? X_FIN : (x_kind == 2'd0) ? X_CP : X_RED;
+            x_q      <= ev_q ? X_FIN : x_desc.needs_rop ? X_RED : X_CP;
           end
         end
         X_CP: begin
-          fout_q <= {6144'd0, sd_q[x_rj][3], sd_q[x_rj][2], sd_q[x_rj][1], sd_q[x_rj][0]};
-          foe_q  <= {12'd0, se_q[x_rj]};
+          fout_q <= cp_out;
+          foe_q  <= cp_oe;
           wj_q   <= '0;
           wk_q   <= '0;
           wb_q   <= '0;
@@ -777,7 +943,7 @@ module sw_bc
               wb_q <= wb_q + 3'd1;
             end else begin
               wb_q <= '0;
-              if (wk_q != (2'd1 << x_rsh) - 2'd1) begin
+              if ({1'b0, wk_q} != x_out_blks - 3'd1) begin
                 wk_q <= wk_q + 2'd1;
               end else begin
                 wk_q <= '0;
@@ -810,10 +976,11 @@ module sw_bc
             term_q <= 1'b1;
             x_q    <= X_FIN;
           end else begin
-            b_q    <= b_q + 32'd1;
-            pend_q <= rd_set;
-            wj_q   <= '0;
-            x_q    <= X_RD;
+            b_q     <= b_q + 32'd1;
+            rs_rk_q <= ({1'b0, rs_rk_q} + (GW+1)'(1) == x_nmem) ? '0 : rs_rk_q + GW'(1);
+            pend_q  <= rd_set;
+            wj_q    <= '0;
+            x_q     <= X_RD;
             if (xx_q == x_n) begin
               xx_q      <= '0;
               yy_q      <= yy_q + 32'd1;
@@ -823,8 +990,8 @@ module sw_bc
               out_row_q <= out_row_q + out_step;
             end else begin
               xx_q      <= xx_q + 32'd1;
-              in_cur_q  <= in_cur_q + 57'd256;
-              out_cur_q <= out_cur_q + (57'd256 << x_rsh);
+              in_cur_q  <= in_cur_q  + {46'd0, x_in_blks,  8'd0};
+              out_cur_q <= out_cur_q + {46'd0, x_out_blks, 8'd0};
             end
           end
         end

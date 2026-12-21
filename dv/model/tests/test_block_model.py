@@ -2,9 +2,10 @@
 import random
 
 from ualink.inc.block import (ALL_REDUCE, BLOCK, BROADCAST, IS_INVALID, IS_NO_RESOURCES, IS_OK, IS_TERMINATED,
-                              REDUCE, ST_DUPLICATE, ST_INVALID, ST_OK, BcSwitch, ControlBlock, alloc_addr, blocks,
-                              brand8, dealloc_addr, decode_invoke_status, invoke_addr, invoke_status, mask_addr,
-                              reduce_block, status_ptr_data)
+                              REDUCE, ST_DUPLICATE, ST_INVALID, ST_OK, VENDOR_ALLGATHER, VENDOR_GATHER,
+                              VENDOR_REDUCE_SCATTER, VENDOR_SCATTER, BcSwitch, ControlBlock, alloc_addr, block_addrs,
+                              blocks, brand8, dealloc_addr, decode_invoke_status, invoke_addr, invoke_status,
+                              mask_addr, reduce_block, status_ptr_data)
 from ualink.inc.reduce import decode_ropdt
 
 BASE = 0x1_2340_0000_0000
@@ -30,7 +31,14 @@ def test_field_checks():
     assert ControlBlock(ctype=1, ropdt=0x41).fields_ok()
     assert not ControlBlock(ctype=1, ropdt=0x41, btype=1).fields_ok()
     assert not ControlBlock(ctype=3).fields_ok()
-    assert not ControlBlock(ctype=0x70).fields_ok()                         # vendor defined: not implemented
+    for c in (0x70, 0x71, 0x72, 0xF0, 0xF1, 0xF2):
+        assert ControlBlock(ctype=c, ropdt=0xFF, rmode=0xFF).fields_ok()     # non-reducing vendor ignores ropdt/rmode
+    for c in (0x73, 0xF3):
+        assert ControlBlock(ctype=c, ropdt=0x41, rmode=0).fields_ok()
+        assert not ControlBlock(ctype=c, ropdt=0x30).fields_ok()
+        assert not ControlBlock(ctype=c, ropdt=0x41, rmode=5).fields_ok()
+    for c in (0x74, 0x7F, 0xF4, 0xF5, 0xFF):
+        assert not ControlBlock(ctype=c).fields_ok()                         # unallocated vendor sub-opcodes
     assert not ControlBlock(ctype=1, ropdt=0x30).fields_ok()                # reserved code
     assert not ControlBlock(ctype=2, ropdt=0x41 | 0x80).fields_ok()
     assert not ControlBlock(ctype=2, ropdt=0x41, rmode=8).fields_ok()
@@ -166,3 +174,95 @@ def test_run_writes_and_errors():
     sw.run(sw.queue[0].pop(0), mem_read, lambda a, b: 2 if a == 0 else 0)
     assert decode_invoke_status(sw.writes[-1].data) == dict(v0=0, v1=1, istatus=0, w=1, bstatus=2, accid=0,
                                                             fail_addr=BASE + 0x1000)
+
+
+def test_vendor_ctypes_model():
+    amask = ((1 << 13) - 1) << 20                                           # bits [56:44]
+    sw = BcSwitch(n_ports=1, cbq=8, amask=amask)
+    sw.allocate(0, 0, alloc_addr(0, 8), status_ptr_data(0x100))
+    m3 = [0, 2, 4]
+    m5 = [0, 1, 2, 3, 4]
+
+    # M > 4 rejected for SCATTER / GATHER / ALLGATHER, accepted for REDUCE_SCATTER
+    for ct in (VENDOR_SCATTER, VENDOR_GATHER, VENDOR_ALLGATHER,
+               VENDOR_SCATTER | 0x80, VENDOR_GATHER | 0x80, VENDOR_ALLGATHER | 0x80):
+        cb = ControlBlock(ctype=ct, len=0, s_off=0x30)
+        assert sw.invoke(0, 0, invoke_addr(BASE, 0), cb.pack(), m5) == IS_INVALID
+    for ct in (0x74, 0xF5):
+        cb = ControlBlock(ctype=ct, len=0, s_off=0x30)
+        assert sw.invoke(0, 0, invoke_addr(BASE, 0), cb.pack(), m3) == IS_INVALID
+    cb_rs5 = ControlBlock(ctype=VENDOR_REDUCE_SCATTER, ropdt=0x41, len=4, o_off=0x10, s_off=0x30)
+    assert sw.invoke(0, 0, invoke_addr(BASE, 0), cb_rs5.pack(), m5) == IS_OK
+    n = len(sw.writes)
+    sw.run(sw.queue[0].pop(0), mem_read, lambda a, b: 0)
+    ws = [w for w in sw.writes[n:] if not w.status]
+    assert [w.acc for w in ws] == m5                                        # b % 5 -> 0, 1, 2, 3, 4
+    assert decode_invoke_status(sw.writes[-1].data)["v0"] == 1
+
+    # Strided VENDOR_SCATTER (M=3): in_blks=3, out_blks=1, address mask folding
+    escape = 1 << 46
+    cb_sc = ControlBlock(ctype=VENDOR_SCATTER | 0x80, ropdt=0xFF, rmode=0xFF,
+                         i_off=(0x1000 + escape) >> 8, o_off=(0x10000 + escape) >> 8, s_off=0x30,
+                         xsize=1, ysize=1, ssize=1, ssize2=2)
+    ba = block_addrs(cb_sc, BASE, amask, nmem=3)
+    # Row 0: x=0 -> in 0,1,2 out 0; x=1 -> in 3,4,5 out 1
+    # Row 1: in_step = 3*2 + 1 + 1 = 8 -> x=0 in 8,9,10 out 5 (out_step = 1*2 + 2 + 1 = 5); x=1 in 11,12,13 out 6
+    assert [[a - (BASE + 0x1000) for a in ias] for _, ias, _ in ba] == [
+        [256 * k for k in r] for r in ((0, 1, 2), (3, 4, 5), (8, 9, 10), (11, 12, 13))
+    ]
+    assert [[a - (BASE + 0x10000) for a in oas] for _, _, oas in ba] == [
+        [256 * k] for k in (0, 1, 5, 6)
+    ]
+
+    def err_read(acc, addr):
+        d, _, _ = mem_read(acc, addr)
+        de = {1} if (acc == 0 and addr == BASE + 0x1000 + 256) else set()
+        return d, de, 0
+
+    assert sw.invoke(0, 0, invoke_addr(BASE, 0), cb_sc.pack(), m3) == IS_OK
+    n = len(sw.writes)
+    sw.run(sw.queue[0].pop(0), err_read, lambda a, b: 0)
+    ws = [w for w in sw.writes[n:] if not w.status]
+    assert len(ws) == 4 * 3
+    # Step 0 writes rank 0,1,2 blocks from requester 0 to members 0,2,4 at BASE+0x10000
+    assert [(w.acc, w.addr, w.errs) for w in ws[:3]] == [
+        (0, BASE + 0x10000, set()),
+        (2, BASE + 0x10000, {1}),
+        (4, BASE + 0x10000, set()),
+    ]
+    assert ws[1].data == mem_read(0, BASE + 0x1000 + 256)[0]
+
+    # VENDOR_SCATTER read error on rank 1 reports requester accid=0 and in_cur+256*1
+    def scatter_fail(acc, addr):
+        d, e, _ = mem_read(acc, addr)
+        return d, e, 3 if (acc == 0 and addr == BASE + 0x1000 + 256) else 0
+
+    assert sw.invoke(0, 0, invoke_addr(BASE, 0), cb_sc.pack(), m3) == IS_OK
+    sw.run(sw.queue[0].pop(0), scatter_fail, lambda a, b: 0)
+    assert decode_invoke_status(sw.writes[-1].data) == dict(
+        v0=0, v1=1, istatus=0, w=0, bstatus=3, accid=0, fail_addr=BASE + 0x1000 + 256
+    )
+
+    # Strided VENDOR_GATHER and VENDOR_ALLGATHER (M=3): in_blks=1, out_blks=3
+    for ct, exp_accs in ((VENDOR_GATHER | 0x80, [0]), (VENDOR_ALLGATHER | 0x80, m3)):
+        cb_g = ControlBlock(ctype=ct, i_off=0x10, o_off=0x100, s_off=0x30,
+                            xsize=1, ysize=1, ssize=1, ssize2=2)
+        assert sw.invoke(0, 0, invoke_addr(BASE, 0), cb_g.pack(), m3) == IS_OK
+        n = len(sw.writes)
+        sw.run(sw.queue[0].pop(0), mem_read, lambda a, b: 0)
+        ws = [w for w in sw.writes[n:] if not w.status]
+        assert len(ws) == 4 * len(exp_accs) * 3
+        assert [w.data for w in ws[:3]] == [mem_read(m, BASE + 0x1000)[0] for m in m3]
+        assert [w.addr - (BASE + 0x10000) for w in ws[:3]] == [0, 256, 512]
+        assert decode_invoke_status(sw.writes[-1].data)["v0"] == 1
+
+    # Strided widening VENDOR_REDUCE_SCATTER (M=3, ratio=4): b % 3 cycles 0 -> 2 -> 4 -> 0
+    cb_rs = ControlBlock(ctype=VENDOR_REDUCE_SCATTER | 0x80, ropdt=0x4E, rmode=7, sseed=1234,
+                         i_off=0x10, o_off=0x100, s_off=0x30, xsize=1, ysize=1, ssize=0, ssize2=1)
+    assert sw.invoke(0, 0, invoke_addr(BASE, 0), cb_rs.pack(), m3) == IS_OK
+    n = len(sw.writes)
+    sw.run(sw.queue[0].pop(0), mem_read, lambda a, b: 0)
+    ws = [w for w in sw.writes[n:] if not w.status]
+    assert len(ws) == 4 * 4
+    assert [ws[4 * b].acc for b in range(4)] == [0, 2, 4, 0]
+    assert decode_invoke_status(sw.writes[-1].data)["v0"] == 1

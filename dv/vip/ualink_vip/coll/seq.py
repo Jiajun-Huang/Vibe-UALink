@@ -21,7 +21,8 @@ from cocotb.utils import get_sim_time
 from pyuvm import uvm_sequence
 
 from ualink._gen import ReqCmd
-from ualink.inc.block import (ALL_REDUCE, BLOCK, BROADCAST, REDUCE, BcSwitch, ControlBlock, Job, Sq, alloc_addr,
+from ualink.inc.block import (ALL_REDUCE, BLOCK, BROADCAST, REDUCE, VENDOR_ALLGATHER, VENDOR_GATHER,
+                              VENDOR_REDUCE_SCATTER, VENDOR_SCATTER, BcSwitch, ControlBlock, Job, Sq, alloc_addr,
                               dealloc_addr, invoke_addr, status_addr, status_ptr_data)
 from ualink.inc.reduce import (STATUS_OKAY, beats_for, decode_ropdt, legal, read_reduce, read_reduce_errors,
                                reduce_status, rr_check, rr_member_len)
@@ -240,11 +241,15 @@ class BcSeq(_CollSeq):
             n["aptr"] += 1
             return req(ReqCmd.BLOCK_COLL_DEALLOCATE, dealloc_addr(sq, do), status_ptr_data(sa)), sa
 
-        def cb(kind=None, bad=None, long=False):
+        ALL_KINDS = [BROADCAST, REDUCE, ALL_REDUCE,
+                     VENDOR_SCATTER, VENDOR_GATHER, VENDOR_ALLGATHER, VENDOR_REDUCE_SCATTER]
+
+        def cb(kind=None, bad=None, long=False, strided=None):
             i = n["coll"]
             n["coll"] += 1
-            kind = rng.choice([BROADCAST, REDUCE, ALL_REDUCE]) if kind is None else kind
-            strided = rng.random() < 0.4 and not long
+            kind = rng.choice(ALL_KINDS) if kind is None else kind
+            if strided is None:
+                strided = rng.random() < 0.4 and not long
             code, rm = (0x4E, 0) if long else rng.choice(BC_LEGAL)
             ioff = IN + BLOCK * rng.randint(0, 255)
             x = 1.0 if long else rng.random()
@@ -261,16 +266,16 @@ class BcSeq(_CollSeq):
                              len=7 if long else rng.randint(0, 3), i_off=ioff >> 8, o_off=ooff >> 8,
                              s_off=(STS + 256 * i) >> 8, xsize=rng.randint(0, 2), ysize=rng.randint(0, 2),
                              ssize=rng.randint(0, 2), sseed=rng.getrandbits(32), ssize2=rng.randint(0, 3))
-            if kind == BROADCAST:
+            if not c.desc.needs_rop:
                 c.ropdt, c.rmode = rng.getrandbits(8), rng.getrandbits(8)       # ignored
             if bad == "ctype":
-                c.ctype = rng.choice([3, 0x40, 0x70, 0x83, 0xF5])
+                c.ctype = rng.choice([3, 0x40, 0x74, 0x83, 0xF5])
             elif bad == "btype":
                 c.btype = rng.randint(1, 255)
             elif bad == "rop":
-                c.ctype, c.ropdt = rng.choice([1, 2]), rng.choice([0x30, 0x75, 0x17, 0x80 | code])
+                c.ctype, c.ropdt = rng.choice([1, 2, VENDOR_REDUCE_SCATTER]), rng.choice([0x30, 0x75, 0x17, 0x80 | code])
             elif bad == "rm":
-                c.ctype, c.rmode = rng.choice([1, 2]), rng.choice([5, 6, 8 | rm])
+                c.ctype, c.rmode = rng.choice([1, 2, VENDOR_REDUCE_SCATTER]), rng.choice([5, 6, 8 | rm])
             return c
 
         def invoke(sq, c, gid=None):
@@ -305,17 +310,19 @@ class BcSeq(_CollSeq):
         if single:
             bads.append((None, rng.choice(single)))
         rng.shuffle(bads)
+        std_kinds = [BROADCAST, REDUCE, ALL_REDUCE]
+        v_kind = [VENDOR_SCATTER, VENDOR_GATHER, VENDOR_ALLGATHER, VENDOR_REDUCE_SCATTER][me % 4]
         a_st = []
         for k in range(3):
             if k < 2:
                 for bad, gid in bads[k::2]:
                     out.append([invoke(sq_a, cb(bad=bad), gid)[0]])
-            it, sa = invoke(sq_a, cb())
+            it, sa = invoke(sq_a, cb(kind=std_kinds[k], strided=bool((me + k) & 1)))
             out.append([it])
             a_st.append(sa)
         b_st = []
-        for _ in range(2):
-            it, sa = invoke(sq_b, cb())
+        for strided_v in (False, True):
+            it, sa = invoke(sq_b, cb(kind=v_kind, strided=strided_v))
             out.append([it])
             b_st.append(sa)
         # SQ C: the second finds the SQ full, unless delays let the first end before it (then it runs)
