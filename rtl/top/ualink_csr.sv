@@ -836,7 +836,7 @@ module ualink_csr (
       end
       A_SEC_MK15: begin
       end
-      default: pslverr = psel;
+      default: pslverr = psel && penable;
     endcase
   end
 endmodule

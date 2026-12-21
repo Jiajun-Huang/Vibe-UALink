@@ -138,7 +138,7 @@ def gen_sv(spec, regs):
                 v = f["name"]
             L.append(f"        prdata[{r}] = {v};")
         L.append("      end")
-    L += ["      default: pslverr = psel;",
+    L += ["      default: pslverr = psel && penable;",
           "    endcase",
           "  end",
           "endmodule", ""]
