@@ -44,8 +44,15 @@ python3 -m pytest -q -p no:cacheprovider \
   "dv/vip/tests/test_station.py::test_accel[1]" \
   dv/vip/tests/test_station.py::test_accel_sec
 
-echo "== Directed TL/SEC/DL coverage closure"
-python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_cov_closure.py
+echo "== Directed TL/SEC/DL block tests (FC per-VC, single-beat Block Rsp, Shared Data, NOP pair, AUTH packing, DL messages)"
+python3 -m pytest -q -p no:cacheprovider \
+  dv/vip/tests/test_blocks.py::test_tl_per_vc_flow_control \
+  dv/vip/tests/test_blocks.py::test_tl_single_beat_block_rsp \
+  dv/vip/tests/test_blocks.py::test_tl_shared_data_init \
+  dv/vip/tests/test_blocks.py::test_tl_nop_message_pair \
+  dv/vip/tests/test_blocks.py::test_tl_auth_multi_slot_pack \
+  dv/vip/tests/test_blocks.py::test_dl_basic_message_exchange \
+  dv/vip/tests/test_blocks.py::test_dl_rx_noop_uart_pending
 
 echo "== Switch INC + Block Collectives"
 python3 -m pytest -q -p no:cacheprovider \

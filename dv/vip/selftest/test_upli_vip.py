@@ -20,14 +20,14 @@ SOURCES = [
 ]
 
 POSITIVE = ["UpliSmokeTest", "UpliRandTest", "UpliMixedCreditTest", "UpliAtomicTest", "UpliIsolateTest",
-            "UpliCovClosureTest", "UpliStressTest"]
+            "UpliAuthTrafficTest", "UpliMsgAndVdcTest", "UpliStressTest"]
 
 
 @pytest.mark.parametrize("name,chk,np,tests", [
     ("np4", 1, 4, POSITIVE),
     ("np2", 1, 2, POSITIVE),
     ("np1", 1, 1, POSITIVE),
-    ("parcov", 0, 4, ["UpliParityCovTest"]),
+    ("parity_err", 0, 4, ["UpliParityErrorTest"]),
     ("neg", 0, 4, ["UpliNoCreditTest", "UpliBadDataTest"]),
 ])
 def test_upli_vip(name, chk, np, tests):

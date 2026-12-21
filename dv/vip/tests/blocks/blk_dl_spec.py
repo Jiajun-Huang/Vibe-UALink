@@ -1,14 +1,19 @@
 """Focused DL spec compliance tests (DL 2.4, 2.5, 2.7.1.4, 2.7.4.2, 2.8.4) on dl_msg / dl_link / dl_resil / ualink_dl."""
 from __future__ import annotations
 
+import os
+import random
+
 import cocotb
 import pyuvm
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
-from ualink._gen import DlMcmd, DlOp
+from ualink._gen import DL_SECTORS, DlMcmd, DlOp
 from ualink.dl.flit import DlFlit, FlitHdr, SegHdr, beats, msg, msg_field, msg_type
 from ualink_vip.block import BlockTest
+from ualink_vip.checks import Checker
+from ualink_vip.dl import DlTxChecker
 
 
 async def _init_clk_rst(dut, zero_sigs):
@@ -371,3 +376,124 @@ class DlResilSpecTest(BlockTest):
 @pyuvm.test()
 class DlTxPacingTest(BlockTest):
     BODY = staticmethod(dl_tx_pacing)
+
+
+async def _bring_up_dl_pair(dut, n_tl=30):
+    import blk_dl_pair as dp
+
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    pair = dp.Pair(dut, dp.Cfg(n_tl=n_tl, p_tl=0.5, max_cycles=12000), random.Random(101))
+    for s in dp.SIDES:
+        for n in ("tl_tx_valid", "tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start", "rx_pd_valid",
+                  "rx_pd_flit_start", "rx_pd_data_err", "fw_enable", "req_basic"):
+            pair.sig(s, n).value = 0
+        pair.sig(s, "rx_pd_data").value = 0
+        pair.sig(s, "rx_pd_link_event").value = 0
+        pair.sig(s, "req_type").value = 0
+        pair.sig(s, "tl_tx_flit").value = 0
+        pair.sig(s, "tl_tx_m").value = 0
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 5)
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 1
+    for s in dp.SIDES:
+        cocotb.start_soon(dp.tl_source(dut, pair, s, random.Random(200 + ord(s))))
+        cocotb.start_soon(dp.firmware(dut, pair, s))
+    return dp, pair
+
+
+# ====================================================================== 5. Basic DL Message Exchange (DL 2.4.2)
+async def dl_basic_message_exchange(dut):
+    """DL 2.4.2: Two ualink_dl instances exchange all 4 Basic message types (TL_RATE, DEVICE_ID, PORT_NUM, TX_READY)."""
+    dp, pair = await _bring_up_dl_pair(dut, n_tl=30)
+
+    async def all_basic_reqs(s: str):
+        while not int(pair.sig(s, "link_up").value):
+            await FallingEdge(dut.clk)
+        for t in (0, 1, 2, 3):  # 0=TL_RATE, 1=DEVICE_ID, 2=PORT_NUM, 3=TX_READY
+            while int(pair.sig(s, "req_busy").value):
+                await FallingEdge(dut.clk)
+            pair.sig(s, "req_type").value = t
+            pair.sig(s, "req_basic").value = 1
+            await FallingEdge(dut.clk)
+            pair.sig(s, "req_basic").value = 0
+            await FallingEdge(dut.clk)
+            while int(pair.sig(s, "req_busy").value):
+                await FallingEdge(dut.clk)
+
+    tasks = [cocotb.start_soon(all_basic_reqs(s)) for s in dp.SIDES]
+    while pair.c < 12000:
+        await FallingEdge(dut.clk)
+        pair.step()
+        if all(t.done() for t in tasks) and all(len(pair.sent[s]) >= 30 for s in dp.SIDES) and \
+                all(pair.got_pos[s] == len(pair.sent[dp.PEER[s]]) - 1 for s in dp.SIDES):
+            break
+
+    assert all(t.done() for t in tasks), "all 4 req_basic types did not complete"
+    for s in dp.SIDES:
+        assert int(pair.sig(s, "peer_valid").value) == 0b111
+        assert pair.ev[s][5] == 0, f"{s}: unexpected msg_err {pair.ev[s]}"
+        assert {"TL_RATE", "DEVICE_ID", "PORT_NUM", "TX_READY"}.issubset(set(pair.chk[s].msgs))
+    cov_dir = os.environ.get("COV_DIR")
+    if cov_dir:
+        for s in dp.SIDES:
+            pair.chk[s].cov.export(f"blk_dl_basic_msg_{s}", cov_dir)
+
+
+# ====================================================================== 6. DL Rx NOOP / UART / PENDING (DL 2.4)
+async def dl_rx_noop_uart_pending(dut):
+    """DL 2.4.2.5 / 2.4.3 / 2.4.4: ualink_dl receives NOOP, UART_DATA, and CHANNEL(PENDING) with zero msg_err."""
+    dp, pair = await _bring_up_dl_pair(dut, n_tl=10)
+    while pair.c < 8000:
+        await FallingEdge(dut.clk)
+        pair.step()
+        if all(int(pair.sig(s, "link_up").value) for s in dp.SIDES) and \
+                all(len(pair.sent[s]) >= 10 for s in dp.SIDES) and \
+                all(pair.got_pos[s] == len(pair.sent[dp.PEER[s]]) - 1 for s in dp.SIDES):
+            break
+    for _ in range(30):
+        await FallingEdge(dut.clk)
+        pair.step()
+
+    peer_chk = DlTxChecker("peer_msg", Checker(dut._log, "dl_rx_msgs"))
+    dws = [
+        msg("NOOP"),
+        msg("UART_DATA"),
+        msg("CHANNEL", command=DlMcmd.PENDING, target=0b1000, response=0),
+    ]
+    next_seq = (pair.chk["a"].last_new % 511) + 1
+    for idx, dw in enumerate(dws):
+        f_chk = DlFlit(FlitHdr(DlOp.ORG, True, idx + 1), sh=[SegHdr(alt=True).pack(), 0, 0, 0, 0],
+                       sectors=[dw] + [0] * (DL_SECTORS - 1))
+        peer_chk.flit(f_chk.to_bytes())
+        f_dut = DlFlit(FlitHdr(DlOp.ORG, True, next_seq), sh=[SegHdr(alt=True).pack(), 0, 0, 0, 0],
+                       sectors=[dw] + [0] * (DL_SECTORS - 1))
+        next_seq = (next_seq % 511) + 1
+        for k, bbeat in enumerate(beats(f_dut.to_bytes())):
+            pair.sig("b", "rx_pd_valid").value = 1
+            pair.sig("b", "rx_pd_flit_start").value = int(k == 0)
+            pair.sig("b", "rx_pd_data").value = bbeat
+            pair.sig("b", "rx_pd_data_err").value = 0
+            pair.sig("b", "rx_pd_link_event").value = 0
+            await FallingEdge(dut.clk)
+            assert (int(pair.sig("b", "ev").value) & (1 << 5)) == 0, f"ualink_dl raised msg_err on {dw:#010x}"
+        pair.sig("b", "rx_pd_valid").value = 0
+        pair.sig("b", "rx_pd_flit_start").value = 0
+        await ClockCycles(dut.clk, 5)
+        await FallingEdge(dut.clk)
+        assert (int(pair.sig("b", "ev").value) & (1 << 5)) == 0, f"ualink_dl raised msg_err on {dw:#010x}"
+
+    assert not peer_chk.chk.errors, f"peer_chk errors: {peer_chk.chk.errors}"
+    cov_dir = os.environ.get("COV_DIR")
+    if cov_dir:
+        peer_chk.cov.export("blk_dl_rx_msgs", cov_dir)
+
+
+@pyuvm.test()
+class DlBasicMessageExchangeTest(BlockTest):
+    BODY = staticmethod(dl_basic_message_exchange)
+
+
+@pyuvm.test()
+class DlRxNoopUartPendingTest(BlockTest):
+    BODY = staticmethod(dl_rx_noop_uart_pending)

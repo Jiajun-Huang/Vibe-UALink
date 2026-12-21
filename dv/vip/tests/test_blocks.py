@@ -62,6 +62,36 @@ def test_tl_backoff_mode():
         dict(USE_ADDR_CACHE=0, MAX_UNC_REQ=1), testcase=["TlBackoffModeTest"])
 
 
+def test_tl_per_vc_flow_control():
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_spec", "blk_tl_per_vc_fc",
+        dict(REQ_DEPTH=16, ORIG_DEPTH=32, RSP_DEPTH=16, RD_DEPTH=32),
+        testcase=["TlPerVcFlowControlTest"])
+
+
+def test_tl_single_beat_block_rsp():
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_spec", "blk_tl_sb_blk",
+        dict(REQ_DEPTH=16, ORIG_DEPTH=32, RSP_DEPTH=16, RD_DEPTH=32),
+        testcase=["TlSingleBeatBlockRspTest"])
+
+
+def test_tl_shared_data_init():
+    run("ualink_tl", TL_SRC, "blk_tl_spec", "blk_tl_shared_init",
+        dict(REQ_Q=8, RSP_Q=8, REQ_DATA=16, RSP_DATA=16, SHARED_DATA_BUF=1),
+        testcase=["TlSharedDataInitTest"])
+
+
+def test_tl_nop_message_pair():
+    run("ualink_tl", TL_SRC, "blk_tl_spec", "blk_tl_nop_pair",
+        dict(REQ_Q=8, RSP_Q=8, REQ_DATA=16, RSP_DATA=16),
+        testcase=["TlNopMessagePairTest"])
+
+
+def test_tl_auth_multi_slot_pack():
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_spec", "blk_tl_auth_pack",
+        dict(AUTH=1, REQ_DEPTH=16, ORIG_DEPTH=32, RSP_DEPTH=16, RD_DEPTH=32),
+        testcase=["TlAuthMultiSlotPackTest"])
+
+
 def test_dl_pair():
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))
@@ -86,6 +116,18 @@ def test_dl_pacing_spec():
     run("ualink_dl", DL_SRC, "blk_dl_spec", "blk_dl_pacing_spec",
         dict(REPLAY=64, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=64, FLIT_TIME=10, LF_HOLD=30),
         testcase=["DlTxPacingTest"])
+
+
+def test_dl_basic_message_exchange():
+    run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_spec", "blk_dl_basic_msg",
+        dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300),
+        testcase=["DlBasicMessageExchangeTest"])
+
+
+def test_dl_rx_noop_uart_pending():
+    run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_spec", "blk_dl_rx_msgs",
+        dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300),
+        testcase=["DlRxNoopUartPendingTest"])
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
