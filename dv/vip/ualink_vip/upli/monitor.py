@@ -14,9 +14,10 @@ from collections import deque
 import cocotb
 from pyuvm import ConfigDB, uvm_analysis_port, uvm_monitor
 
-from ualink._gen import UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
+from ualink._gen import ReqCmd, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
 from ualink.upli.credit import POOL, CreditSenderModel
 
+from ..cfg import COMPLETER, ORIGINATOR
 from ..checks import Checker
 from . import rules
 from .credit import decode
@@ -166,7 +167,11 @@ class UpliMonitor(uvm_monitor):
             p, cls = beat.port_id, POOL if beat.pool else beat.vc
             ok = self.expect(full, "UPLI-CONN-2", f"{ch} beat before connected")
             ok = ok and self.expect(m.init_complete[p], "UPLI-CR-1", f"{ch} beat on port {p} before credit init")
-            ok = ok and self.expect(m.cnt[p][cls] > 0, "UPLI-CR-2", f"{ch} beat on port {p} class {cls} without credit")
+            # a credit returned in the same sample counts: the sender may spend it at the edge it arrives
+            # (upli_credit_sender), and a credit the VIP returns is sampled here one edge after the DUT saw it
+            now = sum(n for q, k, n in good if (q, k) == (p, cls))
+            ok = ok and self.expect(m.cnt[p][cls] + now > 0, "UPLI-CR-2",
+                                    f"{ch} beat on port {p} class {cls} without credit")
             b = (p, cls) if ok else None
         m.cycle(good, idn, b)
         if self.cov and b is not None:
@@ -177,6 +182,8 @@ class UpliMonitor(uvm_monitor):
     def on_req(self, h, orig):
         c, p = self.c, h.port_id
         it = UpliReqItem.from_wire(h, c)
+        if self.cfg.role == ORIGINATOR and h.cmd == ReqCmd.READ_REDUCE:
+            it.src_field, it.src_id = h.src_phys_acc_id, self.cfg.my_id    # SrcPhysAccID carries the ROPDT
         for rule, msg in rules.req_errors(h, auth=self.cfg.auth):
             self.fail(rule, f"{msg}: {it}")
         if self.iso_cycle is not None and c > self.iso_cycle + self.cfg.iso_latency:
@@ -185,9 +192,14 @@ class UpliMonitor(uvm_monitor):
             r = (h.dst_phys_acc_id, h.addr >> 8)
             q = self.region.setdefault(r, p)
             self.expect(q == p, "UPLI-PORT-1", f"256 B region {h.addr >> 8 << 8:#x} on port {p}, before on {q}")
+        if self.cfg.role == COMPLETER and self.cfg.check_route:
+            self.expect(h.dst_phys_acc_id == self.cfg.my_id or h.dst_phys_acc_id in self.cfg.member_of,
+                        "UPLI-ROUTE-1",
+                        f"request for accelerator {h.dst_phys_acc_id} at Completer {self.cfg.my_id}: {it}")
         k = it.key()
-        self.expect(k not in self.outstanding, "UPLI-TAG-1", f"tag {h.tag} reused: {it}")
-        self.outstanding[k] = it
+        if h.dst_phys_acc_id not in self.cfg.no_rsp_ids:
+            self.expect(k not in self.outstanding, "UPLI-TAG-1", f"tag {h.tag} reused: {it}")
+            self.outstanding[k] = it
         it.depth = self.depth[p]
         self.depth[p] += 1
         self.pend[p].append(it)
@@ -296,6 +308,7 @@ class UpliMonitor(uvm_monitor):
 
     def complete(self, k, r, gone=False):
         it = r.req
+        r.abandoned = gone
         if gone:
             del self.abandoned[k]
         else:
@@ -313,6 +326,8 @@ class UpliMonitor(uvm_monitor):
         if not (self.cfg.end_checks and self.connected):
             return
         for ch, m in self.credit.items():
+            if ch in self.cfg.cr4_skip:
+                continue
             for p in range(self.np):
                 for cls in range(5):
                     if m.cnt[p][cls] != self.init_cr[ch][p][cls]:

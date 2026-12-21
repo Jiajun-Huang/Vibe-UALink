@@ -35,6 +35,8 @@ class UpliReqItem(uvm_sequence_item):
         self.byte_en = list(byte_en or [])
         self.poison = list(poison or [])
         self.src_id = 0
+        self.src_field = None                 # ReqSrcPhysAccID when it is not the Requester (ReadReduce: ROPDT)
+        self.asi = 0
         self.tag = 0
         self.num_beats = None                 # from the wire; else from the geometry
         self.hdr: UpliReq | None = None
@@ -71,12 +73,14 @@ class UpliReqItem(uvm_sequence_item):
                  port=hdr.port_id, ln=hdr.len, attr=hdr.attr, meta=hdr.meta_data)
         it.num_beats = hdr.num_beats
         it.src_id, it.tag, it.hdr, it.cycle = hdr.src_phys_acc_id, hdr.tag, hdr, cycle
+        it.asi = hdr.asi
         return it
 
     def to_wire(self):
         """-> (UpliReq, [UpliOrigdata]) with PortID / Pool left for the driver to set per beat."""
         n = self.data_beats
-        hdr = UpliReq(port_id=0, asi=0, auth_tag=0, src_phys_acc_id=self.src_id, dst_phys_acc_id=self.dst_id,
+        src = self.src_id if self.src_field is None else self.src_field
+        hdr = UpliReq(port_id=0, asi=self.asi, auth_tag=0, src_phys_acc_id=src, dst_phys_acc_id=self.dst_id,
                       tag=self.tag, num_beats=max(n - 1, 0), addr=self.addr, cmd=self.cmd, len=self.ln,
                       attr=self.attr, meta_data=self.meta, vc=self.vc, pool=0)
         dflt = (lambda i: rules.range_be(self.addr, self.ln, i)) if self.cmd in rules.PARTIAL_WRITE_CMDS \

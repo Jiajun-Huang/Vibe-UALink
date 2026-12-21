@@ -2,7 +2,7 @@
 """Generates from spec/yaml/*.yaml (Common Spec tables, plus the DL spec flit layout in dl_flit.yaml):
   rtl/common/ualink_pkg.sv          SV package (enums / TL field structs / UPLI payload structs / parity functions)
   dv/model/ualink/_gen.py           bit-exact Python codecs (same bit order as the SV structs)
-  dv/cocotb/gen/ualink_pkg_probe.sv cross-check probe: raw vector -> every subfield, split by the SV struct
+  dv/vip/tests/tb/ualink_pkg_probe.sv cross-check probe: raw vector -> every subfield, split by the SV struct
 
 The YAML is the single source of truth. Generated files are committed too (so the RTL is usable without Python).
 Usage: python3 spec/scripts/gen_fields.py [--check]   (--check: exit non-zero if generated files are stale)
@@ -20,7 +20,7 @@ ROOT = Path(__file__).resolve().parents[2]
 YAML_DIR = ROOT / "spec" / "yaml"
 OUT_SV = ROOT / "rtl" / "common" / "ualink_pkg.sv"
 OUT_PY = ROOT / "dv" / "model" / "ualink" / "_gen.py"
-OUT_PROBE = ROOT / "dv" / "cocotb" / "gen" / "ualink_pkg_probe.sv"
+OUT_PROBE = ROOT / "dv" / "vip" / "tests" / "tb" / "ualink_pkg_probe.sv"
 
 HEADER = "Generated file, do not edit. Source: spec/yaml/*.yaml, generator: spec/scripts/gen_fields.py"
 

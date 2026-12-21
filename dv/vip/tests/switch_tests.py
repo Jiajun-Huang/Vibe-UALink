@@ -1,0 +1,146 @@
+"""Switch system tests (pyuvm, tb_switch_sys): four VIP accelerators, each behind a ualink_station, linked
+port by port to a ualink_switch of four stations (SwitchEnv). Every accelerator sends random reads and writes
+on every port to every accelerator, itself included (U-turn, 9.7.2), and some to IDs with no route, which the
+switch must drop silently and count.
+
+Checked: every UPLI rule on all eight interfaces, read data per Requester (scoreboards), every ordinary
+request unchanged at the accelerator it names in 2.7.9 order, every DL flit on every link, drop counters,
+all credits home, no error flags, no link down; with collectives also the CollChecker (responses, replicas,
+multicast memory, Block requests, status buffers and outputs) and the switch's collective counters.
+
+Environment: NUM_PORTS, SEED, DL_R2V.
+"""
+from __future__ import annotations
+
+import os
+
+import cocotb
+import pyuvm
+from cocotb.clock import Clock
+from cocotb.triggers import ClockCycles, FallingEdge
+from pyuvm import ConfigDB, uvm_factory, uvm_test
+
+from ualink._gen import ReqCmd
+from ualink_vip.coll import BcSeq, CollCompleterDriver, IncSeq
+from ualink_vip.env.scoreboard import _Tap
+from ualink_vip.pl import PlCfg
+from ualink_vip.seq_lib import UpliRandRwSeq
+from ualink_vip.sys.station import regions
+from ualink_vip.sys.switch import NA, SwitchCfg, SwitchEnv
+from ualink_vip.upli import UpliCompleterDriver
+
+NP = int(os.environ.get("NUM_PORTS", "1"))
+SEED = int(os.environ.get("SEED", "1"))
+R2V = int(os.environ.get("DL_R2V", "3"))
+BASIC = ((ReqCmd.READ, 2), (ReqCmd.WRITE, 1), (ReqCmd.WRITE_FULL, 1))
+LOSSY = dict(p_bad=0.03, p_fec=0.02, p_drop=0.02, latency=4, group=2)
+
+
+class SwitchTest(uvm_test):
+    N = 40                          # ordinary requests per accelerator port
+    N_INC = 0                       # Collective Primitives per accelerator port
+    BC = False                      # a Block Collective program per accelerator port
+    PL = {}
+    HOT = None                      # every accelerator sends only to this one (index)
+    MAX_CYCLES = 600000
+
+    def build_phase(self):
+        cocotb.top.rst_n.value = 0
+        coll = bool(self.N_INC or self.BC)
+        self.sc = SwitchCfg(np=NP, r2v=R2V, pl=PlCfg(**self.PL), coll=coll, bc=self.BC, seed=SEED)
+        if coll:
+            uvm_factory().set_type_override_by_type(UpliCompleterDriver, CollCompleterDriver)
+        ConfigDB().set(None, "*", "switch_cfg", self.sc)
+        ConfigDB().set(None, "*", "cov_tag", None)
+        self.env = SwitchEnv("env", self)
+        self.n_dead = 0
+        dead = set(self.sc.dead)
+
+        def count(it):
+            self.n_dead += it.dst_id in dead
+        self.dead_tap = _Tap("dead_tap", self, count)
+
+    def connect_phase(self):
+        for k in range(NA):
+            self.env.agent(f"a{k}_o").monitor.req_ap.connect(self.dead_tap.analysis_export)
+
+    async def run_phase(self):
+        self.raise_objection()
+        dut, sc, env = cocotb.top, self.sc, self.env
+        cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+        await ClockCycles(dut.clk, 5)
+        dut.rst_n.value = 1
+        while not env.ctl.configured:
+            await FallingEdge(dut.clk)
+        ids = sc.ids
+        dst = [ids[self.HOT]] if self.HOT is not None else list(ids) * 4 + sc.dead
+        tasks = []
+        for k in range(NA):
+            me, seqr = ids[k], env.originator(f"a{k}_o").seqr
+            for p in range(NP):
+                s = SEED * 1009 + 97 * k + p
+                seqs = [UpliRandRwSeq(f"rw{k}{p}", n=self.N, dst_ids=tuple(dst), base=regions(me)[p], lines=32,
+                                      seed=s, port=p, cmds=BASIC)]
+                if self.N_INC:
+                    seqs.append(IncSeq(f"inc{k}{p}", env.world, me, p, self.N_INC, s + 1))
+                if self.BC:
+                    seqs.append(BcSeq(f"bc{k}{p}", env.world, me, p, s + 2))
+                tasks += [cocotb.start_soon(q.start(seqr)) for q in seqs]
+        for t in tasks:
+            await t
+        if self.BC:
+            for _ in range(self.MAX_CYCLES // 100):
+                if env.coll.status_seen():
+                    break
+                await ClockCycles(dut.clk, 100)
+        await env.drain(timeout=self.MAX_CYCLES)
+        await ClockCycles(dut.clk, 400)
+        if env.coll:
+            env.coll.final()
+        env.ctl.end_check(self.n_dead)
+        self.drop_objection()
+
+
+@pyuvm.test()
+class SwitchCleanTest(SwitchTest):
+    """All-to-all random reads and writes through the switch, error-free links."""
+
+
+@pyuvm.test()
+class SwitchHotspotTest(SwitchTest):
+    """Every accelerator sends only to accelerator 2: one egress per plane takes all the requests (arbitration
+    fairness, packet locking, TL credit back-pressure through the switch), all responses leave it."""
+    HOT = 2
+
+
+@pyuvm.test()
+class SwitchLossyTest(SwitchTest):
+    """The same with CRC errors, FEC failures and lost DL flits on every link."""
+    PL = LOSSY
+
+
+@pyuvm.test()
+class SwitchIncTest(SwitchTest):
+    """Collective Primitives (ReadReduce with every ReduceOp / DataType and RoundMode, WriteMulticast,
+    WriteFullMulticast, AtomicNRMulticast, refused ones) next to ordinary traffic."""
+    N, N_INC = 20, 40
+
+
+@pyuvm.test()
+class SwitchIncLossyTest(SwitchTest):
+    """The same over impaired links."""
+    N, N_INC, PL = 10, 25, LOSSY
+
+
+@pyuvm.test()
+class SwitchBcTest(SwitchTest):
+    """Block Collectives (Submission Queues, BROADCAST / REDUCE / ALL-REDUCE, strided, every ReduceOp and
+    RoundMode, address masking, read / write / data errors, deallocation, termination) next to ordinary
+    traffic."""
+    N, BC, MAX_CYCLES = 20, True, 1500000
+
+
+@pyuvm.test()
+class SwitchBcLossyTest(SwitchTest):
+    """The same over impaired links, with Collective Primitives mixed in."""
+    N, N_INC, BC, PL, MAX_CYCLES = 10, 10, True, LOSSY, 1500000

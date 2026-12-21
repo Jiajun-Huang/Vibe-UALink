@@ -38,18 +38,17 @@ class CreditSenderModel:
               beat: tuple[int, int] | None) -> None:
         """Advance one clock. returns: (port, cls, n) credit groups seen this cycle;
         beat: (port, cls) issued this cycle or None."""
+        for p, c, n in returns:          # a credit returned at this edge may be spent at it (upli_credit_sender)
+            if not 1 <= n <= 4:
+                raise CreditError("a credit return carries 1..4 credits")
+            self.cnt[p][c] += n
         if beat is not None:
             p, c = beat
             if not self.init_complete[p]:
                 raise CreditError(f"beat on port {p} before initial credit release completed")
             if self.cnt[p][c] == 0:
                 raise CreditError(f"beat on port {p} class {c} without a credit")
-        for p, c, n in returns:
-            if not 1 <= n <= 4:
-                raise CreditError("a credit return carries 1..4 credits")
-            self.cnt[p][c] += n
-        if beat is not None:
-            self.cnt[beat[0]][beat[1]] -= 1
+            self.cnt[p][c] -= 1
         for p in range(NUM_PORTS):
             if self.init_complete[p]:
                 continue

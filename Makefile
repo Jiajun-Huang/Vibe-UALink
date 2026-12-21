@@ -16,7 +16,7 @@ help:
 	@echo "make gen         generate the SV package / Python codecs from spec/yaml"
 	@echo "make gen-check   check that generated files are up to date"
 	@echo "make lint        slang (full elaboration) + Verible + Verilator lint"
-	@echo "make test        run Python unit tests + cocotb tests (SIM=$(SIM)); K=<pytest -k>, WAVES=1 for FST"
+	@echo "make test        run model unit tests + VIP tests (pyuvm on cocotb) (SIM=$(SIM)); K=<pytest -k>, WAVES=1 for FST"
 	@echo "make waves T=x   open build/x/dump.fst in Surfer (after make test WAVES=1)"
 	@echo "make formal      SymbiYosys proofs (flows/oss/formal/*.sby)"
 	@echo "make synth SYNTH_TOP=x   Yosys + yosys-slang generic synthesis of one block"
@@ -45,8 +45,8 @@ RTL_SV  := $(shell find rtl -name '*.sv' 2>/dev/null | sort)
 RTL_PKG := rtl/common/ualink_pkg.sv rtl/pl/rs_pkg.sv $(filter-out rtl/common/ualink_pkg.sv rtl/pl/rs_pkg.sv,$(shell find rtl -name '*_pkg.sv' | sort))
 RTL_MOD := $(filter-out $(RTL_PKG),$(RTL_SV))
 SVA_SV  := $(shell find dv/sva -name '*.sv' 2>/dev/null | sort)
-TB_SV   := $(shell find dv/cocotb/tb -name '*.sv' 2>/dev/null | sort)
-GEN_SV  := $(shell find dv/cocotb/gen -name '*.sv' 2>/dev/null | sort)
+TB_SV   := $(filter-out %/ualink_pkg_probe.sv,$(shell find dv/vip/tests/tb -name '*.sv' 2>/dev/null | sort))
+GEN_SV  := dv/vip/tests/tb/ualink_pkg_probe.sv
 
 # slang elaborates every top (design, checkers, then each testbench); any warning fails.
 # Verilator lints each module file as its own top (with the packages first).
@@ -94,4 +94,4 @@ synth:
 regress: gen-check lint formal test
 
 clean:
-	rm -rf build sim_build obj_dir results.xml dv/cocotb/sim_build
+	rm -rf build sim_build obj_dir results.xml

@@ -20,8 +20,16 @@ from .scoreboard import _Tap
 
 
 def signature(it):
-    return (int(it.cmd), it.addr, it.ln, it.attr, tuple(b.data for b in it.beats),
-            tuple(b.byte_en for b in it.beats))
+    """What must arrive unchanged. A beat poisoned on the way (OrigDataError set at egress only) has lost
+    its data (the TL carries a Data-Poisoned message instead): its data is a wildcard (None)."""
+    return (int(it.cmd), it.addr, it.ln, it.attr, tuple(b.byte_en for b in it.beats),
+            tuple(None if getattr(b, "error", 0) else b.data for b in it.beats))
+
+
+def same(sent, got):
+    if sent[:5] != got[:5] or len(sent[5]) != len(got[5]):
+        return False
+    return all(g is None or s == g for s, g in zip(sent[5], got[5]))
 
 
 def domain(it, mode):
@@ -40,15 +48,18 @@ class OrderTracker:
         assert mode in ("region", "vc", "all"), mode
         self.mode = mode
         self.q = defaultdict(deque)                 # domain -> signatures in ingress order
+        self.n_in = self.n_out = 0
 
     def ingress(self, it):
         self.q[domain(it, self.mode)].append((signature(it), str(it)))
+        self.n_in += 1
         return []
 
     def egress(self, it):
         q, sig = self.q[domain(it, self.mode)], signature(it)
+        self.n_out += 1
         for i, (s, name) in enumerate(q):
-            if s == sig:
+            if same(s, sig):
                 del q[i]
                 if i:
                     return [("UPLI-ORD-1", f"{it} overtook {i} earlier request(s) of its domain, first {q[0][1]}")]
@@ -62,15 +73,15 @@ class OrderTracker:
 class UpliOrderChecker(uvm_component):
     """Connect the ingress monitor's req_ap to .ingress_export and the egress one's to .egress_export."""
 
-    def __init__(self, name, parent, mode="region", allow_drop=False):
+    def __init__(self, name, parent, mode="region", allow_drop=False, skip=None):
         super().__init__(name, parent)
-        self.mode, self.allow_drop = mode, allow_drop
+        self.mode, self.allow_drop, self.skip = mode, allow_drop, skip or (lambda it: False)
 
     def build_phase(self):
         self.core = OrderTracker(self.mode)
         self.chk = Checker(self.logger, "ordering")
-        self.in_tap = _Tap("in_tap", self, lambda it: self.report(self.core.ingress(it)))
-        self.out_tap = _Tap("out_tap", self, lambda it: self.report(self.core.egress(it)))
+        self.in_tap = _Tap("in_tap", self, lambda it: self.skip(it) or self.report(self.core.ingress(it)))
+        self.out_tap = _Tap("out_tap", self, lambda it: self.skip(it) or self.report(self.core.egress(it)))
 
     @property
     def ingress_export(self):

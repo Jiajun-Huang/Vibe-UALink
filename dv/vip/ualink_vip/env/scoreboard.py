@@ -54,6 +54,10 @@ class UpliScoreboard(uvm_component):
         self.next_id = 1
         self.atomic_model = None        # (line, addr, attr, data, be) -> new line or None
         self.atomic_double = (2,)       # double-operand OpTypes (lanes of a double-operand atomic)
+        self.skip_ids = ()              # GroupIDs and IDs nobody answers (set by the env from the cfg)
+        self.skip_cmds = ()
+        self.rsp_errors_ok = True       # set by the env from the interface's cfg
+        self.poison_ok = True
         self.n_rd = self.n_wr = self.n_atomic = self.n_err_rsp = self.n_deferred = 0
 
     @property
@@ -75,8 +79,14 @@ class UpliScoreboard(uvm_component):
         ln = self.line(it, i)
         return lanes, ln.val, ln.known, tuple(ln.owner)
 
+    def modeled(self, it):
+        """Memory traffic to one accelerator: not to a Group (collectives), not to the switch (Block Collective
+        control), not to an ID nobody answers."""
+        return rules.has_address(it.cmd) and it.cmd not in rules.BC_CMDS and it.dst_id not in self.skip_ids \
+            and int(it.cmd) not in self.skip_cmds
+
     def on_req(self, it):
-        if not rules.has_address(it.cmd):
+        if not self.modeled(it):
             return
         kind = rules.data_kind(it.cmd)
         if kind == "none":
@@ -124,13 +134,17 @@ class UpliScoreboard(uvm_component):
         it = r.req
         it.rsp = r
         kind = rules.data_kind(it.cmd)
-        if not rules.has_address(it.cmd) or getattr(it, "done", False):
+        if not self.modeled(it) or getattr(it, "done", False):
             return
         if (kind == "none" and it.expect is None) or (kind != "none" and not hasattr(it, "wid")):
             return                      # response before the request was published: on_req comes back
         it.done = True
         bad = bool(r.status) or any(b.data_error for b in r.rd)
         self.n_err_rsp += bad
+        if r.status and not self.rsp_errors_ok and not getattr(r, "abandoned", False):
+            self.chk.fail("SB-RSP-1", f"status {r.status:#x}: {it}")
+        if any(b.data_error for b in r.rd) and not self.poison_ok and not getattr(r, "abandoned", False):
+            self.chk.fail("SB-RSP-1", f"DataError: {it}")
         if kind != "none":
             self.n_atomic += kind == "atomic"
             self.n_wr += kind == "write"

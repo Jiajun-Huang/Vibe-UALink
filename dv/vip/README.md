@@ -1,6 +1,6 @@
 # UALink VIP (pyuvm)
 
-Reusable verification IP for UALink interfaces. Unlike the test-specific agents in `dv/cocotb/`, nothing
+Reusable verification IP for UALink interfaces. Nothing
 here knows about a DUT: an agent binds to a set of signals by prefix, plays a configurable side, and
 checks the protocol on whatever is on the wire. Built on [pyuvm](https://github.com/pyuvm/pyuvm)
 (UVM class library in Python on cocotb), so it runs on Verilator and, unchanged, on commercial simulators.
@@ -31,8 +31,19 @@ ualink_vip/
   seq_lib/        UpliRandRwSeq (command mix with atomics, doubleword-granular ranges, ByteEnable patterns,
                   poison), UpliAtomicCheckSeq, UpliWriteReadSeq
   covreport.py    merges coverage files, reports holes per group with spec sections
-  tlflit/         TL <-> DL flit agent (placeholder)
+  dl/             DlTxChecker: every DL flit one DL transmits against the DL rules (DL-TX-1..8)
+  pl/             link / channel models below the DL: DL-PL level (StationPl), 64B/66B (RsPl), PMA (PmaPl)
+  apb/            APB master and firmware model (link bring-up through the register space)
+  sys/            system environments: StationEnv (two stations, UPLI agents on both sides, end-of-test
+                  error / link / security checks), SwitchEnv (four accelerators through the switch)
+  coll/           collectives: CollWorld (member memories), INC / Block Collective sequences, a Completer
+                  that answers INC / Block accesses, CollChecker (every status buffer, every output line)
+  block.py        BlockTest: base of the block-level tests (an RTL block against its Python model)
+  sim.py          build-and-run helper on cocotb_tools.runner (build/<name>, WAVES=1 for FST)
+  tlflit/         TL stimulus helpers (stim.py); TL <-> DL flit agent (placeholder)
 selftest/         VIP <-> VIP on a DUT-less harness, with the dv/sva checkers bound in
+tests/            the IP's tests: station_tests.py / accel_tests.py / switch_tests.py (system level) and
+                  blocks/ (block level), pytest entries test_*.py, source lists srcs.py, harnesses tb/
 cov_regress.sh    self-test at NUM_PORTS 1/2/4 over N seeds -> build/cov/report.md
 ```
 
@@ -101,7 +112,7 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | UPLI-WBE-1 | 2.8 | Write ByteEnables zero outside ReqAddr/ReqLen; WriteFull ByteEnables all ones |
 | UPLI-TAG-1 | 2.7.4 | a Tag is not reused on a port while its request is outstanding |
 | UPLI-TAG-2 | 2.7.5, 2.7.6 | a response matches an outstanding request (Dst = ReqSrc, Tag) on the channel its command uses |
-| UPLI-RSP-1 | 2.7.5.1, 2.7.6.1 | status is defined; INC-MixedResponses only for Block requests; ISOLATE only where allowed |
+| UPLI-RSP-1 | 2.7.5.1, 2.7.6.1 | status is defined; INC-MixedResponses only for Collective / Block requests (Table 6-1); ISOLATE only where allowed |
 | UPLI-RSP-2 | 2.7.5, 2.7.6 | response VC matches the request VC |
 | UPLI-RSP-3 | 2.7.8 | a WrRsp no earlier than the cycle after the request's last OrigData beat |
 | UPLI-TO-1 | 3.1.3 | every request gets its response within the timeout |
@@ -160,10 +171,23 @@ python -m pytest -q dv/vip/selftest -k "inject and par_ctl"   # one injection by
 | UpliInjectTest | negative, `INJECT=<name>` (28 of them): one violation, the rule it targets must be reported |
 | test_rules.py | unit tests of `rules.py` and the ordering checker |
 
+## IP tests
+
+Verification of the IP is this VIP plus the formal proofs in `flows/oss/formal/`; there is no other test
+bench.
+
+```
+python -m pytest -q dv/vip/tests                       # everything
+python -m pytest -q dv/vip/tests/test_station.py -k rs # one family
+```
+
+| Entry | Tests |
+|---|---|
+| `test_station.py` | two `ualink_station` nodes (DL-PL level, RS, PMA level, resilient links, security, accelerator top with firmware): clean / mixed / atomic / lossy / fault / rate match / FEC / stress / containment / LOS / RAS / resiliency |
+| `test_switch.py` | four accelerators through `ualink_switch`: all-to-all, hot spot, impaired links, unrouted IDs (drop counters), In-Network Collectives, Block Collectives |
+| `test_blocks.py` | TL tx / rx / loopback, DL pair, RS, PCS, security core / port, INC ALU, UPLI credit / connection / TDM, `ualink_pkg` bit order |
+
 ## Next
 
-1. Hook the UPLI agents to `ualink_station` (interfaces `o` and `c`) next to the existing station tests,
-   with `UpliOrderChecker` across it.
-2. Remaining holes: Block / collective commands and INC responses, READ_REDUCE, UPLI Write Messages, VDC
-   (all need a switch / INC model or vendor definitions).
-3. TL flit agent on top of `ualink.tl` (packer / decoder), then DL and switch-port agents.
+1. Remaining coverage holes: UPLI Write Messages and VDC (need vendor definitions).
+2. TL flit agent on top of `ualink.tl` (packer / decoder), then DL and switch-port agents.

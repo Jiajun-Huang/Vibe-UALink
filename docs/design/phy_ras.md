@@ -13,9 +13,9 @@
 * **Error containment**: `dl_err_inject` (or an egress error) sends the poisoned flit with an inverted CRC,
   raises `tx_dp_uerr` for `DL_UERR_HOLD` cycles and takes the DL to DL Idle; the far side follows.
 
-Interpretations: `docs/spec_notes/dl_notes.md` D18-D25. Tests: `cocotb_station_resil.py` (clean, skew,
+Interpretations: `docs/spec_notes/dl_notes.md` D18-D25. Tests: `Resil* tests in `station_tests.py`` (clean, skew,
 lossy with rate matching, PL fault, fold / unfold, recover, negotiation conflicts / priority / lockout,
-containment) and `contain` in `cocotb_station_rs.py`.
+containment) and `contain` in `station_tests.py`.
 
 ## M12: PCS, RS-FEC and the PMA interface
 
@@ -36,9 +36,9 @@ Verification:
 
 * model unit tests (field arithmetic, generator, 1-15 errors corrected, 16+ detected, scrambler, transcoder,
   markers, round trips);
-* `cocotb_pcs.py`: the PCS alone against the model, bit-exact on transmit, at NPL 1/2/4: random bit
+* `blocks/blk_pcs.py`: the PCS alone against the model, bit-exact on transmit, at NPL 1/2/4: random bit
   offsets, symbol errors (corrected and uncorrectable), PMD power down and relock;
-* `cocotb_station_phy.py`: two full nodes linked at the PMA by `pma_ch.PmaLink` (latency, skew, symbol
+* `station_tests.py (`test_station_phy`)`: two full nodes linked at the PMA by `ualink_vip.pl.pma_channel.PmaLink` (latency, skew, symbol
   errors, uncorrectable codewords, loss of signal), NUM_PORTS 1/2/4 and with Link Resiliency.
 
 ## M13: register space, UPLI parity and RAS
@@ -64,6 +64,6 @@ ualink_accel                 the accelerator station product: everything below p
   responses discarded, credits still returned.
 
 Decisions: `docs/spec_notes/ras_notes.md`. Tests: `ras_link_down` and `ras_ctl_err` in
-`cocotb_station_phy.py` (plain RAS pins); `cocotb_accel.py` with firmware that uses only the registers
-(`apb_fw.py`): traffic with register cross-checks, parity poison, parity control error with interrupt and
+`station_tests.py (`test_station_phy`)` (plain RAS pins); `accel_tests.py` with firmware that uses only the registers
+(`ualink_vip/apb`): traffic with register cross-checks, parity poison, parity control error with interrupt and
 recovery.

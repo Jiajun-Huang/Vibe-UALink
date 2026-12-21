@@ -13,6 +13,11 @@ from ualink._gen import REQ_CMD_INFO, REQ_CMD_VDC_RANGES, ReqCmd, RdrspStatus, W
 ALL_BE = (1 << 64) - 1
 FULL_CMDS = {ReqCmd.WRITE_FULL, ReqCmd.WRITE_FULL_MULTICAST, ReqCmd.BLOCK_WRITE_FULL}
 BLOCK_CMDS = {ReqCmd.BLOCK_READ, ReqCmd.BLOCK_WRITE_FULL}
+# requests whose response may reduce member statuses to INC-MixedResponses (Table 6-1): Collective Primitives
+# (sent to a Group) and the Block accesses of a Block Collective
+COLL_CMDS = {ReqCmd.READ_REDUCE, ReqCmd.WRITE_MULTICAST, ReqCmd.WRITE_FULL_MULTICAST, ReqCmd.ATOMIC_NR_MULTICAST}
+MIXED_OK = {int(c) for c in BLOCK_CMDS | COLL_CMDS}
+BC_CMDS = {ReqCmd.BLOCK_COLL_ALLOCATE, ReqCmd.BLOCK_COLL_DEALLOCATE, ReqCmd.BLOCK_COLL_INVOKE}   # to the switch
 ATOMIC_CMDS = {c for c, (k, _) in REQ_CMD_INFO.items() if k == "atomic"}
 PARTIAL_WRITE_CMDS = {ReqCmd.WRITE, ReqCmd.WRITE_MULTICAST}
 WRITE_MSG = ReqCmd.UPLI_WRITE_MSG
@@ -244,16 +249,16 @@ def orig_be_errors(h, i, be):
 def rd_status_error(status, cmd):
     if status in RD_RESERVED:
         return ("UPLI-RSP-1", f"reserved RdRspStatus {status:#x}")
-    if status == INC_MIXED and int(cmd) not in BLOCK_CMDS:
-        return ("UPLI-RSP-1", "INC-MixedResponses on a non-Block request")
+    if status == INC_MIXED and int(cmd) not in MIXED_OK:
+        return ("UPLI-RSP-1", "INC-MixedResponses on a request that is no Collective / Block access")
     return None
 
 
 def wr_status_error(status, cmd):
     if status in WR_RESERVED:
         return ("UPLI-RSP-1", f"reserved WrRspStatus {status:#x}")
-    if status == INC_MIXED and int(cmd) not in BLOCK_CMDS:
-        return ("UPLI-RSP-1", "INC-MixedResponses on a non-Block request")
+    if status == INC_MIXED and int(cmd) not in MIXED_OK:
+        return ("UPLI-RSP-1", "INC-MixedResponses on a request that is no Collective / Block access")
     return None
 
 

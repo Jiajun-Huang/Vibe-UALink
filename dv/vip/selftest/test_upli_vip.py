@@ -12,7 +12,7 @@ SIM = os.environ.get("SIM", "verilator")
 
 
 def wave_args():
-    """FST waveforms with WAVES=1 (same convention as dv/cocotb)."""
+    """FST waveforms with WAVES=1 (the convention of ualink_vip.sim)."""
     return ["--trace-fst", "--trace-structs"] if os.environ.get("WAVES", "0") not in ("", "0") else []
 
 ROOT = Path(__file__).resolve().parents[3]

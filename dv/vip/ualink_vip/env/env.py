@@ -33,6 +33,10 @@ class UpliEnv(uvm_env):
 
     def connect_phase(self):
         for prefix, (sb, i) in self.sb.items():
+            c = self.cfgs[i]
+            sb.rsp_errors_ok, sb.poison_ok = c.rsp_errors_ok, c.poison_ok
+            sb.skip_ids = tuple(c.group_ids) + tuple(c.no_rsp_ids)
+            sb.skip_cmds = tuple(int(x) for x in c.sb_skip_cmds)
             comp = [c for c in self.cfgs if c.prefix == prefix and c.active and c.role == COMPLETER]
             if comp:                            # the VIP's own Completer: its atomic results are known
                 d = comp[0].atomic_double
@@ -47,18 +51,40 @@ class UpliEnv(uvm_env):
         return next(a for a in self.agents if a.cfg.active and a.cfg.role == ORIGINATOR
                     and prefix in (None, a.cfg.prefix))
 
-    async def drain(self, timeout=200000, settle=50):
-        """Wait until every active driver is idle and all monitors have no outstanding requests (nor
-        responses still due to requests abandoned by Isolation Mode)."""
+    async def drain(self, timeout=200000, settle=50, abandoned_settle=1000):
+        """Wait until every active driver is idle and all monitors have no outstanding requests. Requests
+        abandoned by Isolation Mode (and outstanding ones of an Originator that isolated itself) may never be
+        answered: they are waited for until their count stops changing for abandoned_settle cycles."""
         clk = getattr(cocotb.top, self.cfgs[0].clk)
+        self._ab = (None, 0)
         for _ in range(timeout // settle):
             await ClockCycles(clk, settle)
-            if self.quiet():
+            self._ab_cycles = settle
+            if self.quiet(abandoned_settle):
                 await ClockCycles(clk, 4)       # the monitors see a driver's last beat / credit a cycle later
-                if self.quiet():
+                self._ab_cycles = 4
+                if self.quiet(abandoned_settle):
                     return
         raise TimeoutError(f"traffic did not drain in {timeout} cycles")
 
-    def quiet(self):
-        return all(a.idle() for a in self.agents) and \
-            all(not a.monitor.outstanding and not a.monitor.abandoned for a in self.agents)
+    def isolated(self, prefix):
+        return any(a.cfg.prefix == prefix and a.cfg.active and a.cfg.role == ORIGINATOR and
+                   getattr(a.driver, "iso", None) is not None for a in self.agents)
+
+    def quiet(self, abandoned_settle=1000):
+        if not all(a.idle() for a in self.agents):
+            return False
+        left = 0
+        for a in self.agents:
+            m = a.monitor
+            if self.isolated(a.cfg.prefix):
+                left += len(m.outstanding) + len(m.abandoned)
+            elif m.outstanding:
+                return False
+            else:
+                left += len(m.abandoned)
+        if not left:
+            return True
+        n, since = self._ab
+        self._ab = (left, since + self._ab_cycles) if n == left else (left, 0)
+        return self._ab[1] >= abandoned_settle

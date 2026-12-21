@@ -66,4 +66,4 @@ Results (seed 1):
 | Rx vs model | 852 flits (250 requests, 300 responses, FC fields, 40 messages, 76 poisoned HFs) |
 | Loopback | 300 requests each way, about 970 flits per direction, every read checked against a reference memory |
 
-Command: `pytest dv/cocotb/test_tl.py` (`SEED=n` picks another seed). The loopback bench also decodes each link with the Python RxDecoder, so a failure can be traced to `tl_tx` or `tl_rx`.
+Command: `pytest dv/vip/tests/test_blocks.py -k tl` (`SEED=n` picks another seed). The loopback bench also decodes each link with the Python RxDecoder, so a failure can be traced to `tl_tx` or `tl_rx`.

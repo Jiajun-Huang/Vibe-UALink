@@ -51,6 +51,15 @@ class UpliCfg:
     iso_latency: int = 16             # cycles the Originator may still issue requests after ISOLATE
     rsp_timeout: int | None = None    # UPLI-TO-1: cycles a request may wait for its response
     end_checks: bool = True           # UPLI-CR-4 at the end of the test
+    cr4_skip: tuple = ()              # channels ("req", "orig", "rd", "wr") left out of UPLI-CR-4
+    check_route: bool = True          # UPLI-ROUTE-1 on a Completer: requests name my_id
+    member_of: tuple = ()             # Completer: GroupIDs it is a member of (collective replicas name them)
+    group_ids: tuple = ()             # Originator: GroupIDs (requests to them are collectives: no scoreboard)
+    no_rsp_ids: tuple = ()            # Originator: IDs nobody answers (a switch drops them): no response due
+    sb_skip_cmds: tuple = ()          # ReqCmds the scoreboard leaves to another checker (e.g. Block accesses)
+    # scoreboard (the first cfg of an interface)
+    rsp_errors_ok: bool = True        # False: an error status is SB-RSP-1 (unless the Originator isolated)
+    poison_ok: bool = True            # False: a DataError response is SB-RSP-1
     clk: str = "clk"
     rst_n: str = "rst_n"
 

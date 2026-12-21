@@ -1,0 +1,79 @@
+"""pytest entries for the block-level tests (blocks/): one RTL block against its Python model."""
+from __future__ import annotations
+
+import pytest
+
+from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl
+from ualink_vip import sim
+
+R = sim.ROOT
+BLOCKS = sim.Path(__file__).resolve().parent / "blocks"
+UPLI_CREDIT_SRC = rtl("upli", "upli_conn", "upli_credit_sender", "upli_credit_receiver", "upli_tdm") + \
+    [R / "dv/sva/upli_conn_chk.sv", R / "dv/sva/upli_credit_chk.sv"]
+
+
+def run(top, sources, module, name, params=None, env=None, testcase=None):
+    sim.run(top, COMMON + sources, module, name, params=params, env=env, testcase=testcase, test_dir=BLOCKS,
+            always=True)
+
+
+def test_pkg_probe():
+    """Bit order of every SV struct in ualink_pkg against the Python codecs."""
+    sim.run("ualink_pkg_probe", [R / "rtl/common/ualink_pkg.sv", TB / "ualink_pkg_probe.sv"], "blk_pkg_probe",
+            "blk_pkg_probe", test_dir=BLOCKS, always=True)
+
+
+def test_tl_tx():
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_tx", "blk_tl_tx",
+        dict(REQ_DEPTH=32, ORIG_DEPTH=64, RSP_DEPTH=32, RD_DEPTH=64))
+
+
+def test_tl_rx():
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx", "blk_tl_rx")
+
+
+@pytest.mark.parametrize("auth", [0, 1])
+def test_tl_loop(auth):
+    run("tb_tl_loop", TL_SRC + [TB / "tb_tl_loop.sv"], "blk_tl_loop", f"blk_tl_loop_auth{auth}", {"AUTH": auth})
+
+
+def test_dl_pair():
+    run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
+        dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))
+
+
+@pytest.mark.parametrize("np", [1, 2, 4])
+def test_rs(np):
+    run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs", f"blk_rs_np{np}", dict(NP=np, R2V=3))
+
+
+@pytest.mark.parametrize("npl", [1, 2, 4])
+def test_pcs(npl):
+    """PCS / RS-FEC below the RS, looped back through the PMA channel model."""
+    run("ualink_pcs", PCS_SRC, "blk_pcs", f"blk_pcs{npl}", dict(NPL=npl, AM_PERIOD=64, RAM_PERIOD=16))
+
+
+def test_sec_core():
+    run("tb_sec_core", SEC_CORE_SRC + [TB / "tb_sec_core.sv"], "blk_sec_core", "blk_sec_core")
+
+
+def test_sec_port():
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_port", "blk_sec_port", {"NPEER": 2})
+
+
+def test_inc_alu():
+    run("tb_inc_alu", INC_SRC + [TB / "tb_inc_alu.sv"], "blk_inc_alu", "blk_inc_alu")
+
+
+CREDIT = dict(POOL_BUFS=6, VC_BUFS=2, NUM_VC=3, CNT_W=8, INIT_HOLD=3, COMP_WAIT=1)
+
+
+@pytest.mark.parametrize("name,params,tests", [
+    ("chk", dict(CREDIT, CHK=1), None),                              # all tests, protocol checkers on
+    ("nowait", dict(CREDIT, CHK=1, COMP_WAIT=0, POOL_BUFS=9, VC_BUFS=1, NUM_VC=4, INIT_HOLD=2), None),
+    ("nochk", dict(CREDIT, CHK=0), ["BeatWithoutCreditTest"]),        # negative test only
+])
+def test_upli_credit(name, params, tests):
+    """UPLI credit sender / receiver, connection handshake and TDM (formal: flows/oss/formal fv_upli_credit)."""
+    run("tb_upli_credit", UPLI_CREDIT_SRC + [TB / "tb_upli_credit.sv"], "blk_upli_credit", f"blk_upli_credit_{name}",
+        params, testcase=tests)

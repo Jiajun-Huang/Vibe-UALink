@@ -33,21 +33,22 @@ Where the spec left a choice open, the interpretation is recorded in `docs/spec_
 
 ## Verification environment
 
-The environment is cocotb (Python), not SV UVM: free simulators cannot run the UVM library well. The UVM roles map as follows:
+Verification is two things only: the pyuvm VIP in `dv/vip/` (UVM structure in Python on cocotb, with free
+simulators) and formal proofs in `flows/oss/formal/` (SymbiYosys). The Python reference model in `dv/model/`
+is what both check against. See `dv/vip/README.md` for the VIP and its rule table.
 
 | UVM role | Here |
 |---|---|
 | Reference model / predictor | `dv/model/ualink/` (TL packer / decoder, DL, INC, RS, PCS channel) |
-| Agent (driver + monitor + sequencer) | `dv/cocotb/upli_agent.py` (accelerator: Originator and Completer), `inc_agent.py`, `bc_agent.py` |
-| Sequences | `gen_requests` in `upli_agent.py` (random reads / writes / atomics) and per-test traffic set-ups |
-| Scoreboards | Reference memories and per-request checks in the agents; `dl_pl.TxChecker` (every DL flit against DL rules); lockstep compares in `cocotb_rs.py`, `cocotb_tl_tx.py`; end-of-test credit and error checks |
-| Environment / virtual sequencer | `run()` in `cocotb_station.py`, `cocotb_switch.py`, `cocotb_station_rs.py` |
-| Link / channel models | `dl_pl.py` (DL-PL level), `rs_pl.py` + `ualink/pl/pcs.py` (64B/66B level), `phy_pl.py` + `pma_ch.py` (PMA level) |
-| Firmware model | `apb_fw.py`: APB master and link bring-up through the register space |
+| Agents (driver + monitor + sequencer) | `dv/vip/ualink_vip/upli/` (UPLI Originator and Completer, any port count) |
+| Sequences | `dv/vip/ualink_vip/seq_lib/` (random traffic), `coll/seq.py` (INC and Block Collective programs) |
+| Scoreboards / checkers | `env/scoreboard.py` (reference memory), `env/ordering.py`, `coll/checker.py`, `dl/txcheck.py` (every DL flit), the monitors' protocol rules, end-of-test system checks (`sys/`) |
+| Environments | `sys/station.py` (two stations), `sys/switch.py` (four accelerators through the switch) |
+| Link / channel models | `pl/links.py`: DL-PL level, 64B/66B level (RS), PMA level |
+| Firmware model | `apb/`: APB master and link bring-up through the register space |
+| Block-level tests | `dv/vip/tests/blocks/`: TL, DL, RS, PCS, security, INC ALU, UPLI credit, package bit order, each against the model |
 | Assertions | SVA in the RTL and `dv/sva/`; formal in `flows/oss/formal/` |
-| Tests / regression | `dv/cocotb/test_tl.py`, `dv/model/tests/`; `make regress` |
-
-A reusable, DUT-independent VIP on pyuvm (UVM structure in Python) is being built in `dv/vip/` (see `dv/vip/README.md`).
+| Tests / regression | `dv/vip/tests/test_*.py`, `dv/vip/selftest/`, `dv/model/tests/`; `make regress` |
 
 ## Layout
 
@@ -55,7 +56,7 @@ A reusable, DUT-independent VIP on pyuvm (UVM structure in Python) is being buil
 rtl/          synthesizable SystemVerilog: common / upli / tl / dl / pl / sec / switch / inc / top
 spec/yaml/    signal tables and field layouts extracted from the spec (source of truth for code generation)
 spec/scripts/ environment setup, code generation
-dv/           model (Python reference model) / cocotb (tests, agents, testbenches) / sva / vip (pyuvm VIP)
+dv/           model (Python reference model) / vip (pyuvm VIP, tests, testbenches) / sva
 flows/oss/    lint rules, formal proofs (SymbiYosys + yosys-slang), synthesis script (Yosys + yosys-slang)
 docs/         plan, design notes, spec interpretation notes
 ```
@@ -76,7 +77,7 @@ SymbiYosys and Yosys with the yosys-slang SystemVerilog front end. See `docs/ENV
 ## Changing a field definition
 
 1. Edit `spec/yaml/*.yaml` (the single source of truth).
-2. `make gen` regenerates `rtl/common/ualink_pkg.sv`, `dv/model/ualink/_gen.py` and `dv/cocotb/gen/ualink_pkg_probe.sv` (and, from `spec/yaml/csr.yaml` and the PCS model, `rtl/top/ualink_csr.sv`, `docs/csr.md`, `rtl/pl/pcs_pkg.sv`).
+2. `make gen` regenerates `rtl/common/ualink_pkg.sv`, `dv/model/ualink/_gen.py` and `dv/vip/tests/tb/ualink_pkg_probe.sv` (and, from `spec/yaml/csr.yaml` and the PCS model, `rtl/top/ualink_csr.sv`, `docs/csr.md`, `rtl/pl/pcs_pkg.sv`).
 3. `make regress`: its cocotb cross-check verifies that the SV structs and the Python codecs agree bit for bit.
 
 > The spec PDFs are copyrighted and are not committed. Keep local copies in `docs/` or `spec/pdf/` (`*.pdf` is ignored).

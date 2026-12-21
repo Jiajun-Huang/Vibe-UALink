@@ -36,7 +36,7 @@ RULES = {
     "UPLI-TAG-1": ("2.7.4", "a Tag is not reused on a port while its request is outstanding"),
     "UPLI-TAG-2": ("2.7.5, 2.7.6", "a response matches an outstanding request (Dst = ReqSrc, Tag) on the "
                    "channel its command uses"),
-    "UPLI-RSP-1": ("2.7.5.1, 2.7.6.1", "status is defined; INC-MixedResponses only for Block requests; "
+    "UPLI-RSP-1": ("2.7.5.1, 2.7.6.1", "status is defined; INC-MixedResponses only for Collective / Block requests (Table 6-1); "
                    "ISOLATE only where allowed"),
     "UPLI-RSP-2": ("2.7.5, 2.7.6", "response VC matches the request VC"),
     "UPLI-RSP-3": ("2.7.8", "a WrRsp no earlier than the cycle after the request's last OrigData beat"),
@@ -48,7 +48,23 @@ RULES = {
     "UPLI-PAR-2": ("3.1.1, 3.1.2", "data parity: OrigData, OrigDataByteEn, RdRspData"),
     # end to end
     "UPLI-ORD-1": ("2.7.9", "requests of one source/destination pair, VC and 256 B region arrive in order"),
+    "UPLI-ROUTE-1": ("2.7.4", "a request reaches the Completer whose ID it names (ReqDstPhysAccID)"),
     "SB-DATA-1": ("-", "read data matches what was written (scoreboard)"),
+    "SB-RSP-1": ("-", "no error response (status or DataError) unless the test allows one (scoreboard)"),
+    # DL: every DL flit a DL transmits, before the channel (ualink.dl model)
+    "DL-TX-1": ("DL", "a transmitted DL flit has a good CRC"),
+    "DL-TX-2": ("DL", "the flit header op is not reserved"),
+    "DL-TX-3": ("DL", "an explicit flit header at least every 7 flits"),
+    "DL-TX-4": ("DL", "a NOP flit carries no payload"),
+    "DL-TX-5": ("DL", "flit sequence numbers continue (or are announced by an explicit header)"),
+    "DL-TX-6": ("DL", "a payload flit is new or a replay identical to the original"),
+    "DL-TX-7": ("DL", "new payload flits unpack under the packing rules"),
+    "DL-TX-8": ("DL", "the TL flits carried are the TL flits handed to the DL, in order"),
+    "DLPL-1": ("DL App. B", "DL-PL interface: a flit starts only between flits and is 10 beats long"),
+    # system: status of the blocks under test
+    "SYS-ERR-1": ("-", "no block reports an error on its status outputs (UPLI, TL, DL, RS, resiliency)"),
+    "SYS-LINK-1": ("-", "no link goes down unless the test expects it"),
+    "SYS-SEC-1": ("-", "UALinkSec: every port ready, no failure, no authentication failure, keys rolled"),
 }
 
 

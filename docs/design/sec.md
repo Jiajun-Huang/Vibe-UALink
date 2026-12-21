@@ -58,7 +58,7 @@ clear and fail the peer's integrity check.
 | `test_sec_crypto`, `test_sec_engine` (model) | AES / GCM / KMAC / KDF against published vectors; two model ports end to end, KeyDerive flows, swaps, tampering |
 | `test_sec_core` | `sec_aes256`, `sec_kdf`, GF(2^128) and `sec_gcm` against the model (random jobs) |
 | `test_sec_port` | `sec_port` RTL between model peers B and C: enc + auth with a swap, auth + PCRC, enc only, tampering -> integrity failure and source stop |
-| `test_tl_loopback_auth` | TL with AUTH = 1: AuthTags half-flits, tags delivered with their items |
+| `test_tl_loop[1]` | TL with AUTH = 1: AuthTags half-flits, tags delivered with their items |
 | `test_station_sec` | two stations (2 ports, SEC = 1) end to end, clean / local fault / lossy links, many KeyDerive flows |
 | `test_accel_sec` | two `ualink_accel` over the PMA with FEC errors, configured by firmware through the registers only, a key swap mid-traffic; the status registers agree, the keys read back 0 |
 

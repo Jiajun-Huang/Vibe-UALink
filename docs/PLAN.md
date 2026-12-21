@@ -29,8 +29,8 @@ DL-to-PL interface of DL Appendix B.
 |---|---|---|
 | RTL | **SystemVerilog-2017, synthesizable subset** | Industry delivery standard, supported by Synopsys and open-source tools. Packages and structs describe flit fields. |
 | Field definitions | **YAML as the single source of truth → code generation** | The spec has many signal and bit-field tables (Table 2-x, 5.9). Writing them once in YAML and generating the SV package, Python codecs and docs avoids three hand-copied versions drifting apart. |
-| Reference model | **Python 3** | Bit-exact flit packing/unpacking and a transaction-level UPLI model, used directly as the cocotb scoreboard. |
-| Testbench | **cocotb 2.x + pytest** | Free. Constrained-random tests and coverage in Python; the same tests run on Verilator now and VCS later. |
+| Reference model | **Python 3** | Bit-exact flit packing/unpacking and a transaction-level UPLI model, used directly by the VIP's scoreboards and checkers. |
+| Testbench | **pyuvm VIP (`dv/vip`) on cocotb 2.x + pytest**, plus formal (SymbiYosys) | Free. UVM-structured, constrained-random tests and coverage in Python; the same tests run on Verilator now and VCS later. Verification is the VIP and formal only. |
 | Assertions | **SVA** (`dv/sva`) | Protocol checkers (no credit overrun, unique tags, NOP/swap rules), shared by simulation and formal. |
 | Build | Makefile + `.f` filelists | One filelist for open-source and commercial flows. |
 
@@ -41,7 +41,7 @@ Considered but not chosen: Chisel/SpinalHDL (generated code is hard to hand over
 | Step | Open-source tool (primary) | Synopsys equivalent (optional, with a license) |
 |---|---|---|
 | Simulation | **Verilator 5.x** (multithreaded, FST waveforms) | VCS |
-| Test framework | **cocotb** + pytest + cocotb-coverage | VCS + UVM / Synopsys UALink VIP |
+| Test framework | **pyuvm** on cocotb + pytest + cocotb-coverage | VCS + UVM / Synopsys UALink VIP |
 | Waveforms | **Surfer** (new, fast) / GTKWave | Verdi |
 | Lint / format | **Verible** (lint + format) + Verilator `--lint-only` | VC SpyGlass Lint |
 | CDC | Mostly a single clock domain by design; async FIFOs use proven structures + review | VC SpyGlass CDC |
@@ -105,7 +105,7 @@ ualink_switch                 NUM_STATIONS x NUM_PORTS switch (M7): one ualink_s
 | M0 | Repo, layout, environment scripts, plan | ✅ |
 | M1 | Spec extraction: UPLI signal tables and TL field layouts in YAML + generator | ✅ SV package / Python codecs agree bit for bit in a cocotb cross-check |
 | M2 | Python TL reference model | ✅ Replays spec Tables 5-5..5-25 (5.2, 5.3, 5.4, 5.6, 5.7) plus randomized packer -> Rx round trips |
-| M3 | UPLI connection, TDM and credit flow-control RTL + SVA | ✅ Random single-channel cocotb tests against a Python credit model (3 configs). k-induction proof (SymbiYosys) of no buffer overflow and credit conservation. See `docs/design/upli_credit.md` |
+| M3 | UPLI connection, TDM and credit flow-control RTL + SVA | ✅ Random single-channel cocotb tests against a Python credit model (3 configs). k-induction proofs (SymbiYosys) of no buffer overflow and credit conservation, of the connection handshake (`upli_conn.sby`) and of the TDM phase tracker against a reference (`upli_tdm.sby`). See `docs/design/upli_credit.md` |
 | M4 | TL Tx/Rx (uncompressed, no authentication) | ✅ `tl_tx` matches the model flit for flit (bits and M0/M1); `tl_rx` matches the model decoder on streams from the general M2 packer (FC fields, messages, poison), plus 8 error checks; Acc↔Acc loopback with 300 random reads/writes each way, data checked end to end. One half-flit per cycle (line rate came in M5). See `docs/design/tl_txrx.md` |
 | M5 | TL flow-control fields, catch buffer, compression and address caches | ✅ `tl_tx` matches the M5 packer flit for flit (compression, cache loads/evictions, credits, FC fields, init message); `tl_rx` matches the model decoder in a closed credit loop, plus 10 error checks; `ualink_tl` loopback with 4-entry Rx buffers; Tables 5-18/5-20/5-22 streams reach 0.954-0.956 efficiency (table 0.952) at 1.000 flit/cycle. See `docs/design/tl_m5.md` |
 | M6 | DL (DL spec ch. 2) + parameterised end-to-end station: UPLI ports (TDM, credits, handshake) + TL + DL per port | ✅ Two stations over a PL model, NUM_PORTS = 1/2/4: random UPLI reads/writes delivered end to end with CRC errors, FEC fails and dropped flits recovered by link level replay; DL flits rule-checked by the model; all credits returned. DL pair tests add burst errors, local faults and link down / up. See `docs/design/dl_station.md` |

@@ -249,6 +249,8 @@ class UpliOriginatorDriver(_UpliDriverBase):
         self.q[p].popleft()
         it.tag = self.alloc_tag(p)
         hdr, beats = it.to_wire()
+        if it.dst_id in self.cfg.no_rsp_ids:   # dropped on the way (no route): no response will come
+            self.tags[p].pop(it.tag, None)
         if beats:
             orig = (beats[0], co)
             self.rem[p] = [(b, co) for b in beats[1:]]

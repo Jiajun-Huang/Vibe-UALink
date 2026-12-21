@@ -40,3 +40,18 @@ A sender and a receiver are wired back to back. Beats and buffer frees are uncon
 3. The receiver's "beat without credit" error never fires.
 4. `a_pending_picked`: whenever a credit is pending, the return arbiter selects a class (added in M6 after
    the station test found VC 3 starved by a 3-bit round-robin index; see `docs/design/dl_station.md` section 7).
+
+## Formal proofs of the connection and TDM (`upli_conn.sby`, `upli_tdm.sby`)
+
+`upli_conn.sby`: an Originator side (`WAIT_FOR_PEER = 0`) and a Completer side (`WAIT_FOR_PEER = 1`) back to
+back, with `upli_conn_chk` on the wires, free start / ready inputs. k-induction proves the checker's rules
+(sticky Req / Ack, no Req in the first cycle after reset, an Ack only answers a Req), that `credit_en` /
+`beat_en` follow the wires and agree on both sides, that the Completer only asks once the Originator half is
+up, and that with start and ready held from reset both halves are up within 5 cycles.
+
+`upli_tdm.sby`: `upli_tdm` against a reference written from the TDM rules (the first lock beat fixes the
+phase, it then advances modulo the bifurcation, any mismatched PortID is a sticky error). k-induction proves
+`locked`, `err`, and the phase (until the first error) equal the reference every cycle.
+
+Simulation: `dv/vip/tests/blocks/blk_upli_credit.py` (connection orders, initial release, random traffic,
+reset mid-stream, beat without credit, TDM) at three parameter sets, through `test_blocks.py`.

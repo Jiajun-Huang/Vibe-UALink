@@ -41,7 +41,7 @@ authentication (M11), non-strict ordering (optional).
 
 ## 3. Verification
 
-`dv/cocotb/cocotb_switch.py` on `tb_switch_sys`: four `ualink_station` accelerators with UPLI agents and one
+`dv/vip/tests/switch_tests.py` (`ualink_vip.sys.switch`) on `tb_switch_sys`: four `ualink_station` accelerators with UPLI agents and one
 switch of four stations, NUM_PORTS = 1 / 2 / 4. Accelerator a (ID 7 / 1 / 12 / 4) is linked port by port to
 switch station 2 / 0 / 3 / 1; every port's Route Table is programmed for its port plane (one entry written
 wrong first, then rewritten).

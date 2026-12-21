@@ -105,24 +105,24 @@ x4 port. With fewer lanes per port the PL slot rate drops to 1/NUM_PORTS and the
 
 ## 6. Verification
 
-Results (M6): Python model 27 tests; `cocotb_dl_pair` 5 tests x 12 seeds; `cocotb_station` 2 tests x
+Results (M6): Python model 27 tests; `blocks/blk_dl_pair.py` 5 tests x 12 seeds; `station_tests` 2 tests x
 NUM_PORTS 1/2/4 x 4 seeds; full `make regress` green. Problems the tests found and their fixes are in
 section 7.
 
 | Level | What | Checked against |
 |---|---|---|
 | Python model (`dv/model/ualink/dl`) | Byte map, CRC, packer and unpacker, flit rule checker, LLR Tx/Rx rule engines, messages | Spec examples: App. A CRC, Figures 2-6..2-8 mappings, Table 2-1 sector counts, Figure 2-19 ranges; random lossy-link runs reach lossless in-order delivery |
-| `ualink_dl` cocotb | Two DLs through the PL model, with CRC corruption, FEC fails, dropped flits, local faults | Every Tx flit decoded and rule-checked by the Python model; TL flit streams delivered exactly once and in order |
-| `ualink_station` cocotb | Two stations, accelerator UPLI agents with credits and TDM, random reads/writes on all ports | End-to-end data, tags and ordering; every UPLI and TL credit returned at the end; runs for NUM_PORTS = 1, 2, 4 |
+| `ualink_dl` (`blocks/blk_dl_pair.py`) | Two DLs through the PL model, with CRC corruption, FEC fails, dropped flits, local faults | Every Tx flit decoded and rule-checked by the Python model; TL flit streams delivered exactly once and in order |
+| `ualink_station` (`station_tests.py`) | Two stations, accelerator UPLI agents with credits and TDM, random reads/writes on all ports | End-to-end data, tags and ordering; every UPLI and TL credit returned at the end; runs for NUM_PORTS = 1, 2, 4 |
 
 | Test | Stimulus | Checked |
 |---|---|---|
-| `cocotb_dl_pair.clean_link` | Two DLs, error-free PL | Bring-up, channel 0 negotiation, basic messages both ways, 500 TL flits each way exactly once in order |
-| `cocotb_dl_pair.lossy_link` | 5 % CRC errors, 3 % FEC failures, 3 % lost flits, groups of 2 | Same, through replays |
-| `cocotb_dl_pair.burst_errors` | 30 % CRC errors, 10 % lost flits, groups of 1 | Rx_ambiguous, repeated replay requests, replay limit; still exact delivery |
-| `cocotb_dl_pair.short_local_fault` | Local faults shorter than the DL Up fault delay, on each side | Link stays up (Remote Fault / Idle handling, D11), replay recovers |
-| `cocotb_dl_pair.link_down_and_up` | Long local fault | DL Fault -> Idle -> NOP -> Up with firmware enables, traffic resumes |
-| `cocotb_station.clean` / `.lossy` | Two stations, NUM_PORTS 1/2/4, random reads / writes (1-4 beats) on every port both ways, small UPLI and TL credits, lossy links | Read data against reference memories, headers and data unchanged, every DL flit rule-checked, every UPLI credit back with its owner at the end, no error flags |
+| `CleanLinkTest` | Two DLs, error-free PL | Bring-up, channel 0 negotiation, basic messages both ways, 500 TL flits each way exactly once in order |
+| `LossyLinkTest` | 5 % CRC errors, 3 % FEC failures, 3 % lost flits, groups of 2 | Same, through replays |
+| `BurstErrorsTest` | 30 % CRC errors, 10 % lost flits, groups of 1 | Rx_ambiguous, repeated replay requests, replay limit; still exact delivery |
+| `ShortLocalFaultTest` | Local faults shorter than the DL Up fault delay, on each side | Link stays up (Remote Fault / Idle handling, D11), replay recovers |
+| `LinkDownAndUpTest` | Long local fault | DL Fault -> Idle -> NOP -> Up with firmware enables, traffic resumes |
+| `StationCleanTest` / `.lossy` | Two stations, NUM_PORTS 1/2/4, random reads / writes (1-4 beats) on every port both ways, small UPLI and TL credits, lossy links | Read data against reference memories, headers and data unchanged, every DL flit rule-checked, every UPLI credit back with its owner at the end, no error flags |
 
 ## 7. Problems found during M6
 
