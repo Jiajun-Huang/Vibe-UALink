@@ -123,3 +123,23 @@ def test_upli_credit(name, params, tests):
     """UPLI credit sender / receiver, connection handshake and TDM (formal: flows/oss/formal fv_upli_credit)."""
     run("tb_upli_credit", UPLI_CREDIT_SRC + [TB / "tb_upli_credit.sv"], "blk_upli_credit", f"blk_upli_credit_{name}",
         params, testcase=tests)
+
+
+def test_upli_in_chan_spec():
+    run("upli_in_chan", rtl("upli", "upli_credit_receiver", "upli_in_chan"), "blk_upli_sec_ras_spec",
+        "blk_upli_in_chan_spec", dict(NUM_PORTS=1), testcase=["UpliInChanUnusedInitTest"])
+
+
+def test_upli_out_rsp_isolate_pool():
+    run("upli_out_rsp", rtl("upli", "upli_credit_sender", "upli_out_rsp"), "blk_upli_sec_ras_spec",
+        "blk_upli_out_rsp_iso", dict(NUM_PORTS=1), testcase=["UpliOutRspIsolatePoolTest"])
+
+
+def test_sec_port_spec():
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_upli_sec_ras_spec",
+        "blk_sec_port_spec", dict(NPEER=2), testcase=["SecPortSpecTest"])
+
+
+def test_csr_lw_nack_spec():
+    run("tb_apb_csr", [R / "rtl/top/ualink_csr.sv", TB / "tb_apb_csr.sv"], "blk_upli_sec_ras_spec",
+        "blk_csr_lw_nack_spec", testcase=["CsrLwNackStickyTest"])
