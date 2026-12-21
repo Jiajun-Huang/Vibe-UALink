@@ -42,11 +42,11 @@ def regions(src_id):
     return [0x1_2345_6700_0000 + (src_id << 28) + (i << 20) for i in range(6)]
 
 
-def sec_cfg(en, start, acc_id, peer_id, threshold=SEC_THRESHOLD, enc=1, auth=1, pcrc=0, swap=0):
+def sec_cfg(en, start, acc_id, peer_id, threshold=SEC_THRESHOLD, enc=1, auth=1, pcrc=0, swap=0, swap_delay=0):
     """sec_cfg_pkg::sec_cfg_t, packed (first field in the highest bits); peer 0 = peer_id, port p <-> port p."""
     v = 0
-    for x, w in ((en, 1), (enc, 1), (auth, 1), (pcrc, 1), (start, 1), (swap, 1), (threshold, 32), (acc_id, 10),
-                 (0, 10), (peer_id, 10), (0, 20), (0b01, 2),
+    for x, w in ((en, 1), (enc, 1), (auth, 1), (pcrc, 1), (start, 1), (swap, 1), (swap_delay, 16), (threshold, 32),
+                 (acc_id, 10), (0, 10), (peer_id, 10), (0, 20), (0b01, 2),
                  (int.from_bytes(SEC_MK[1], "big"), 256), (int.from_bytes(SEC_MK[0], "big"), 256)):
         v = (v << w) | x
     return v

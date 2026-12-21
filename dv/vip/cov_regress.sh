@@ -27,18 +27,26 @@ echo "== APB3 CSR register suite"
 python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_apb_csr.py
 
 echo "== B2B PL/RS/DL/TL/UPLI (ip2ip)"
-python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_b2b.py -k "pl-ip2ip"
+python3 -m pytest -q -p no:cacheprovider "dv/vip/tests/test_b2b.py::test_layer_b2b[ip2ip-pl]"
 
 echo "== Two-station UALinkSec + Resiliency + Accel (PMA/PCS/RS/DL/TL/SEC/APB)"
-python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_station.py -k "test_station_sec or test_station_resil[1] or test_accel[1]"
+python3 -m pytest -q -p no:cacheprovider \
+  dv/vip/tests/test_station.py::test_station_sec \
+  "dv/vip/tests/test_station.py::test_station_resil[1]" \
+  "dv/vip/tests/test_station.py::test_accel[1]"
 
 echo "== Switch INC + Block Collectives"
-python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_switch.py -k "test_switch_inc[1] or test_switch_bc[1]"
+python3 -m pytest -q -p no:cacheprovider \
+  "dv/vip/tests/test_switch.py::test_switch_inc[1]" \
+  "dv/vip/tests/test_switch.py::test_switch_bc[1]"
 
 if [[ "$FULL" == "1" ]]; then
   echo "== Full multi-port station & switch sweeps"
-  python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_station.py -k "test_station[4] or test_station_phy[2] or test_accel_sec"
-  python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_switch.py -k "test_switch[2]"
+  python3 -m pytest -q -p no:cacheprovider \
+    "dv/vip/tests/test_station.py::test_station[4]" \
+    "dv/vip/tests/test_station.py::test_station_phy[2]" \
+    dv/vip/tests/test_station.py::test_accel_sec
+  python3 -m pytest -q -p no:cacheprovider "dv/vip/tests/test_switch.py::test_switch[2]"
 fi
 
 PYTHONPATH="dv/model:dv/vip" python3 -m ualink_vip.covreport "$COV_DIR"/*.yml \

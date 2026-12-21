@@ -424,7 +424,7 @@ class StationLosTest(StationTest):
 
 
 # ---------------------------------------------------------------------------------------------- RAS (CS 3.1)
-RAS_EN, RAS_CLR, RAS_CTL_ERR = 8, 4, 2
+RAS_EN, RAS_CLR, RAS_DATA_AS_CTL, RAS_CTL_ERR = 32, 16, 8, 4
 RAS_FIELDS = [("drop", 4), ("link_down", 4), ("iso_sent", 4), ("ctl_err", 1), ("poison", 1), ("first_vld", 1),
               ("first_type", 1), ("first_port", 2), ("drop_cnt", 32), ("poison_cnt", 32)]
 

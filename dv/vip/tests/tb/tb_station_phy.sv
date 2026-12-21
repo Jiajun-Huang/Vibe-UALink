@@ -54,7 +54,7 @@ module tb_station_phy
   logic [NUM_PORTS-1:0][7:0] P``_dl_ev; \
   logic [NUM_PORTS-1:0][9:0] P``_tl_err; \
   logic [7:0] P``_upli_err; \
-  logic [3:0] P``_ras_ctl; \
+  ras_pkg::ras_ctl_t P``_ras_ctl; \
   ras_pkg::ras_stat_t P``_ras_stat; \
   ualink_station_phy #( \
       .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(4), \
