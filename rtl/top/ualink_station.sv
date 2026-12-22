@@ -309,6 +309,7 @@ module ualink_station
   logic [NP-1:0][15:0]            sec_rolls, sec_swaps, sec_afail;
   logic [NP-1:0][NPEER-1:0]       sec_failed;
   logic [NP-1:0][1:0]             sec_err;
+  logic [NP-1:0]                  sec_swap_act, sec_swap_to;
   function automatic logic [NPEER-1:0][9:0] peer_port(logic [NPEER-1:0][9:0] base, logic [9:0] p);
     logic [NPEER-1:0][9:0] r;
     for (int i = 0; i < NPEER; i++) r[i] = base[i] + p;
@@ -317,12 +318,14 @@ module ualink_station
   always_comb begin
     sec_stat = '0;
     for (int p = 0; p < NP; p++) begin
-      sec_stat.ready[p]     = sec_ready[p];
-      sec_stat.failed[p]    = sec_failed[p];
-      sec_stat.err[p]       = sec_err[p];
-      sec_stat.rolls[p]     = sec_rolls[p];
-      sec_stat.swaps[p]     = sec_swaps[p];
-      sec_stat.auth_fail[p] = sec_afail[p];
+      sec_stat.swap_timeout[p] = sec_swap_to[p];
+      sec_stat.swap_active[p]  = sec_swap_act[p];
+      sec_stat.ready[p]        = sec_ready[p];
+      sec_stat.failed[p]       = sec_failed[p];
+      sec_stat.err[p]          = sec_err[p];
+      sec_stat.rolls[p]        = sec_rolls[p];
+      sec_stat.swaps[p]        = sec_swaps[p];
+      sec_stat.auth_fail[p]    = sec_afail[p];
     end
   end
   if (!SEC) begin : g_sec_unused
@@ -333,13 +336,15 @@ module ualink_station
     if (SEC) begin : g_on
       sec_port #(.NPEER(sec_cfg_pkg::SEC_NPEER)) u_sec (
           .clk, .rst_n, .en(sec_cfg.en), .cfg_enc(sec_cfg.enc), .cfg_auth(sec_cfg.auth), .cfg_pcrc(sec_cfg.pcrc),
+          .cfg_link_mode(sec_cfg.link_mode),
           .cfg_threshold(sec_cfg.threshold), .cfg_acc_id(sec_cfg.acc_id), .cfg_port_num(10'(p)),
           .cfg_peer_en(sec_cfg.peer_en), .cfg_peer_id(sec_cfg.peer_id),
           .cfg_peer_port(peer_port(sec_cfg.peer_port_base, 10'(p))),
           .cfg_master(sec_cfg.master), .start(sec_cfg.start), .swap_req(sec_cfg.swap),
-          .cfg_swap_delay(sec_cfg.swap_delay),
+          .cfg_swap_delay(sec_cfg.swap_delay), .cfg_swap_timeout(sec_cfg.swap_timeout),
           .ready(sec_ready[p]), .st_rolls(sec_rolls[p]), .st_swaps(sec_swaps[p]), .st_auth_fail(sec_afail[p]),
           .st_failed(sec_failed[p]), .st_err(sec_err[p]),
+          .st_swap_active(sec_swap_act[p]), .st_swap_timeout(sec_swap_to[p]),
           .a_req_v(tl_req_v[p]), .a_req_r(tl_req_r[p]), .a_req(tl_req_d[p]),
           .a_orig_v(tl_orig_v[p]), .a_orig_r(tl_orig_r[p]), .a_orig(tl_orig_d[p]),
           .a_rd_v(tl_rd_v[p]), .a_rd_r(tl_rd_r[p]), .a_rd(tl_rd_d[p]),
@@ -358,7 +363,9 @@ module ualink_station
           .d_wr_v(rx_wr_v[p]), .d_wr_r(rx_wr_r[p]), .d_wr(rx_wr[p])
       );
     end else begin : g_off
-      assign sec_ready[p]  = 1'b1;
+      assign sec_swap_to[p]  = 1'b0;
+      assign sec_swap_act[p] = 1'b0;
+      assign sec_ready[p]    = 1'b1;
       assign sec_rolls[p]  = '0;
       assign sec_swaps[p]  = '0;
       assign sec_afail[p]  = '0;

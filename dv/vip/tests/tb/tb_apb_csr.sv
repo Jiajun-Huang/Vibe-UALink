@@ -18,8 +18,8 @@ module tb_apb_csr (
   logic [8:0]  irq_en, irq_status;
   logic [0:0]  lw_nack0, lw_nack1, lw_nack2, lw_nack3;
   logic [21:0] par_err_log;
-  logic [0:0]  sec_en, sec_enc, sec_auth, sec_pcrc, sec_start, sec_swap;
-  logic [15:0] sec_swap_delay;
+  logic [0:0]  sec_en, sec_enc, sec_auth, sec_pcrc, sec_link_mode, sec_start, sec_swap;
+  logic [15:0] sec_swap_delay, sec_swap_timeout;
   logic [31:0] sec_threshold;
   logic [9:0]  sec_peer_id0, sec_peer_port0, sec_peer_id1, sec_peer_port1;
   logic [0:0]  sec_peer_en0, sec_peer_en1;
@@ -50,7 +50,8 @@ module tb_apb_csr (
       .dl_fw_enable, .dl_err_inject, .lw_req, .lw_lock_clr,
       .ras_clr, .fec_cnt_clr, .cnt_clr, .lw_tgt, .lw_prio,
       .irq_en, .irq_status, .lw_nack0, .lw_nack1, .lw_nack2, .lw_nack3, .par_err_log,
-      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_start, .sec_swap, .sec_swap_delay,
+      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_link_mode, .sec_start, .sec_swap,
+      .sec_swap_delay, .sec_swap_timeout,
       .sec_threshold,
       .sec_peer_id0, .sec_peer_port0, .sec_peer_en0,
       .sec_peer_id1, .sec_peer_port1, .sec_peer_en1,

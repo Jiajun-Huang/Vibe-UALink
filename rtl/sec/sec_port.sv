@@ -5,19 +5,21 @@
 // Per peer accelerator (one UALink security resource, 8.5.7.8), separately for TX (to the peer) and RX (from
 // the peer): the derived key per stream (request / read response / write response), the precomputed next
 // key, the epoch, the master key in use (0 / 1) and the IV counter per stream.
-//   TX engine: one transaction at a time (store and forward): collect it, AES-256-GCM it (sec_gcm), send it.
-//              It also sends the KeyDerive messages: KEYROLL_REQ when cfg_threshold transactions used the
-//              key (or for a key swap), and the answers the RX engine asks for.
-//   RX engine: collect a transaction, check and decrypt it, pass it to the accelerator or consume it (a
-//              KeyDerive message); an integrity failure drops it and stops the source (8.5.11). A KEYROLL_REQ
-//              waits while the previous flow of that peer is unfinished (S6).
+//   TX engine: 3 decoupled stages (ingress/collect, multi-flight sec_gcm + metadata ring, egress).
+//              KeyDerive flows/jobs and plaintext bypass drain in-flight GCM jobs so epoch transitions
+//              and ordering stay bit-exact with SecPort.
+//   RX engine: 3 decoupled stages (ingress/collect, multi-flight sec_gcm + metadata ring, egress).
+//              KeyDerive messages and plaintext bypass drain in-flight GCM jobs; an integrity failure
+//              drops the transaction and any later in-flight slots from that peer, stopping the source (8.5.11).
 //   KDF:       one sec_kdf shared by all key derivations (initial keys, next keys).
+//   Timers:    dual CS 8.5.7.4.2 swap timers: cfg_swap_delay (start window) and cfg_swap_timeout (watchdog).
 // ISOLATE write responses pass unprotected (8.5.3). en = 0: plain pass-through.
 // Responses find their peer through the table of outstanding request tags (8.5.1.1, S5).
 module sec_port
   import ualink_pkg::*;
 #(
-    parameter int NPEER = 2
+    parameter int NPEER       = 2,
+    parameter int GCM_FLIGHTS = 2
 ) (
     input  logic                  clk,
     input  logic                  rst_n,
@@ -26,6 +28,7 @@ module sec_port
     input  logic                  cfg_enc,
     input  logic                  cfg_auth,
     input  logic                  cfg_pcrc,
+    input  logic                  cfg_link_mode,      // CS 8.6 hop-by-hop link security (all traffic -> peer 0)
     input  logic [31:0]           cfg_threshold,      // transactions per derived key
     input  logic [9:0]            cfg_acc_id,
     input  logic [9:0]            cfg_port_num,
@@ -36,12 +39,15 @@ module sec_port
     input  logic                  start,              // pulse: derive the initial keys (master key 0)
     input  logic                  swap_req,           // pulse: SW key swap (8.5.7.4.2)
     input  logic [15:0]           cfg_swap_delay,     // CS 8.5.7.4.2 swap window delay in cycles (0 = immediate)
+    input  logic [15:0]           cfg_swap_timeout,   // CS 8.5.7.4.2 swap completion timeout in cycles (0 = off)
     output logic                  ready,              // initial keys derived
     output logic [15:0]           st_rolls,           // KeyDerive flows started (TX)
     output logic [15:0]           st_swaps,           // key swaps completed (TX)
     output logic [15:0]           st_auth_fail,       // integrity failures (RX)
     output logic [NPEER-1:0]      st_failed,          // RX: source stopped
     output logic [1:0]            st_err,             // sticky: [0] unknown peer, [1] reserved tag used
+    output logic                  st_swap_active,     // live: swap delay window or swap completion pending
+    output logic                  st_swap_timeout,    // sticky: swap completion timer expired (CS 8.5.7.4.2)
     // ---------------- accelerator -> link, plaintext
     input  logic                  a_req_v,
     output logic                  a_req_r,
@@ -96,6 +102,7 @@ module sec_port
     output upli_wrrsp_t           d_wr
 );
   localparam int PW   = (NPEER > 1) ? $clog2(NPEER) : 1;
+  localparam int GF_W = (GCM_FLIGHTS > 1) ? $clog2(GCM_FLIGHTS) : 1;
   localparam int MSGB = 296;                       // 4 x (64 data + 8 BE) + 4 address bytes, rounded
   localparam int AADB = 32;                        // 16 + 3 x 4
 
@@ -114,7 +121,7 @@ module sec_port
   // TX post actions
   localparam logic [1:0] P_NONE = 2'd0, P_SWREQ = 2'd1, P_SWRD = 2'd2, P_SWWR = 2'd3;
 
-  // ------------------------------------------------------------------ one transaction
+  // ------------------------------------------------------------------ one transaction & flight metadata
   typedef struct packed {
     logic [1:0]        kind;
     upli_req_t         rq;
@@ -136,6 +143,23 @@ module sec_port
     logic [8*MSGB-1:0] mask;
     logic [8:0]        mlen;
   } gjob_t;
+
+  typedef struct packed {
+    txn_t          txn;
+    logic [PW-1:0] p;
+    logic [1:0]    post;
+    logic          is_kd;
+  } tmeta_t;
+
+  typedef struct packed {
+    txn_t          txn;
+    logic [PW-1:0] p;
+  } rmeta_t;
+
+  function automatic logic [GF_W-1:0] gf_inc(input logic [GF_W-1:0] p);
+    if (GCM_FLIGHTS == 1) return '0;
+    else return (int'(p) == GCM_FLIGHTS - 1) ? '0 : (p + GF_W'(1));
+  endfunction
 
   // AAD / MSG of a transaction (Tables 8-16 to 8-26, sec_notes S1-S4, S9)
   function automatic gjob_t mk_job(txn_t t);
@@ -305,15 +329,16 @@ module sec_port
   logic [NPEER-1:0][2:0][31:0]  tx_ctr, rx_ctr;
   logic [NPEER-1:0][1:0]        tx_stage, rx_stage;
   logic [NPEER-1:0]             swap_pend, swap_queued, rx_failed;
-  logic [15:0]                  swap_tmr_q;
-  logic                         swap_arm_q, swap_fire;
+  logic [15:0]                  swap_tmr_q, swap_to_tmr_q;
+  logic                         swap_arm_q, swap_to_arm_q, swap_fire;
   logic [1:0][NPEER-1:0]        init_pend;          // [0] TX, [1] RX
   logic [NPEER-1:0][4:0]        jf;                 // TX jobs asked by the RX engine
   logic [NPEER-1:0][2:0][10:0]  jtag;               // tags of the peer's KeyDerive requests (type 1..3) to echo
   logic [PW-1:0]                tag_peer [2048];
   logic [2047:0]                tag_plain;          // 1 = outbound request went in clear (unconfigured peer)
   logic                         started;
-  assign swap_fire = (swap_req && cfg_swap_delay == 16'd0) || (swap_arm_q && swap_tmr_q == 16'd1);
+  assign swap_fire      = (swap_req && cfg_swap_delay == 16'd0) || (swap_arm_q && swap_tmr_q == 16'd1);
+  assign st_swap_active = swap_arm_q || (|swap_pend) || (|swap_queued);
 
   // ------------------------------------------------------------------ peer lookups
   function automatic logic [PW:0] find(logic [9:0] id, logic [NPEER-1:0][9:0] ids, logic [NPEER-1:0] ena);
@@ -376,40 +401,66 @@ module sec_port
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
-  // ------------------------------------------------------------------ GCM units
-  logic              tg_start, tg_busy, tg_done, rg_start, rg_busy, rg_done;
+  // ------------------------------------------------------------------ Multi-flight GCM units
+  logic              tg_start, tg_out_ready, tg_in_ready, tg_active, tg_done;
+  logic              rg_start, rg_out_ready, rg_in_ready, rg_active, rg_done;
   logic [255:0]      tg_key, rg_key;
   logic [95:0]       tg_iv, rg_iv;
   gjob_t             tg_job, rg_job;
   logic [8*MSGB-1:0] tg_out, rg_out;
   logic [63:0]       tg_tag, rg_tag;
 
-  sec_gcm #(.AADB(AADB), .MSGB(MSGB)) u_tgcm (
-      .clk, .rst_n, .start(tg_start), .encrypt(1'b1), .enc_en(cfg_enc), .pcrc_en(cfg_pcrc && cfg_auth),
-      .key(tg_key), .iv(tg_iv), .aad(tg_job.aad), .aad_len(tg_job.alen), .msg(tg_job.msg), .mask(tg_job.mask),
-      .msg_len(tg_job.mlen), .busy(tg_busy), .done(tg_done), .out(tg_out), .tag(tg_tag)
+  /* verilator lint_off PINCONNECTEMPTY */
+  sec_gcm #(.AADB(AADB), .MSGB(MSGB), .NFLIGHT(GCM_FLIGHTS)) u_tgcm (
+      .clk, .rst_n(rst_n && en), .start(tg_start), .encrypt(1'b1), .enc_en(cfg_enc),
+      .pcrc_en(cfg_pcrc && cfg_auth), .key(tg_key), .iv(tg_iv), .aad(tg_job.aad), .aad_len(tg_job.alen),
+      .msg(tg_job.msg), .mask(tg_job.mask), .msg_len(tg_job.mlen), .out_ready(tg_out_ready),
+      .in_ready(tg_in_ready), .active(tg_active), .busy(), .done(tg_done), .out(tg_out), .tag(tg_tag)
   );
-  sec_gcm #(.AADB(AADB), .MSGB(MSGB)) u_rgcm (
-      .clk, .rst_n, .start(rg_start), .encrypt(1'b0), .enc_en(cfg_enc), .pcrc_en(cfg_pcrc && cfg_auth),
-      .key(rg_key), .iv(rg_iv), .aad(rg_job.aad), .aad_len(rg_job.alen), .msg(rg_job.msg), .mask(rg_job.mask),
-      .msg_len(rg_job.mlen), .busy(rg_busy), .done(rg_done), .out(rg_out), .tag(rg_tag)
+  sec_gcm #(.AADB(AADB), .MSGB(MSGB), .NFLIGHT(GCM_FLIGHTS)) u_rgcm (
+      .clk, .rst_n(rst_n && en), .start(rg_start), .encrypt(1'b0), .enc_en(cfg_enc),
+      .pcrc_en(cfg_pcrc && cfg_auth), .key(rg_key), .iv(rg_iv), .aad(rg_job.aad), .aad_len(rg_job.alen),
+      .msg(rg_job.msg), .mask(rg_job.mask), .msg_len(rg_job.mlen), .out_ready(rg_out_ready),
+      .in_ready(rg_in_ready), .active(rg_active), .busy(), .done(rg_done), .out(rg_out), .tag(rg_tag)
   );
+  /* verilator lint_on PINCONNECTEMPTY */
 
-  // ================================================================== TX engine
-  typedef enum logic [2:0] {T_IDLE, T_COLL, T_GCM, T_WAIT, T_OUT} tst_e;
-  tst_e          ts_q;
-  txn_t          tb_q;
-  logic [PW-1:0] tp_q;
-  logic [1:0]    tsm_q;      // stream
-  logic          tplain_q;   // unprotected (ISOLATE)
-  logic          tdrop_q;    // drop illegal reserved-tag accelerator request without transmitting
-  logic          tacc_q;     // from the accelerator (counts towards the threshold)
-  logic [1:0]    tpost_q;
-  logic [2:0]    tcnt_q;     // beats collected / sent
-  logic          thdr_q;     // request header sent
-  logic [1:0]    trr_q;      // round robin over req / rd / wr
+  // ================================================================== TX engine (3 stages)
+  typedef enum logic [1:0] {TI_IDLE, TI_COLL, TI_PUSH} tist_e;
+  tist_e            ti_s_q;
+  txn_t             ti_b_q;
+  logic [PW-1:0]    ti_p_q;
+  logic [1:0]       ti_sm_q;
+  logic             ti_plain_q;
+  logic             ti_drop_q;
+  logic             ti_acc_q;
+  logic [1:0]       ti_post_q;
+  logic             ti_kd_q;
+  logic [2:0]       ti_cnt_q;
+  logic [1:0]       trr_q;
+  logic             tx_kd_inflight_q;
 
-  // job selection (T_IDLE)
+  tmeta_t           tmeta_q [GCM_FLIGHTS];
+  logic [GF_W-1:0]  tmeta_wr_q, tmeta_rd_q;
+  tmeta_t           tm_head;
+
+  logic             to_v_q;
+  txn_t             to_b_q;
+  logic [PW-1:0]    to_p_q;
+  logic             to_plain_q;
+  logic [1:0]       to_post_q;
+  logic             to_kd_q;
+  logic [2:0]       to_cnt_q;
+  logic             to_hdr_q;
+
+  always_comb begin
+    tm_head = '0;
+    for (int s = 0; s < GCM_FLIGHTS; s++) begin
+      if (tmeta_rd_q == GF_W'(s)) tm_head = tmeta_q[s];
+    end
+  end
+
+  // job selection (TI_IDLE)
   logic          tj_v;       // a job asked by the RX engine
   logic [PW-1:0] tj_p;
   logic [2:0]    tj_k;
@@ -442,25 +493,30 @@ module sec_port
         default: if (a_wr_v) ta_sel = 2'd2;
       endcase
     end
-    case (ta_sel)
-      2'd0:    ta_peer = find(a_req.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
-      2'd1:    ta_peer = find(a_rd.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
-      default: ta_peer = find(a_wr.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
-    endcase
+    if (cfg_link_mode) begin
+      ta_peer = {cfg_peer_en[0], PW'(0)};
+    end else begin
+      case (ta_sel)
+        2'd0:    ta_peer = find(a_req.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
+        2'd1:    ta_peer = find(a_rd.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
+        default: ta_peer = find(a_wr.dst_phys_acc_id, cfg_peer_id, cfg_peer_en);
+      endcase
+    end
   end
 
-  logic t_go_job, t_go_flow, t_go_acc;
-  assign t_go_job  = en && ready && ts_q == T_IDLE && tj_v;
-  assign t_go_flow = en && ready && ts_q == T_IDLE && !tj_v && tf_v;
-  assign t_go_acc  = en && ready && ts_q == T_IDLE && !tj_v && !tf_v && ta_sel != 2'd3;
+  logic tx_drained, t_go_job, t_go_flow, t_go_acc;
+  assign tx_drained = !tg_active && !to_v_q;
+  assign t_go_job   = en && ready && ti_s_q == TI_IDLE && !tx_kd_inflight_q && tx_drained && tj_v;
+  assign t_go_flow  = en && ready && ti_s_q == TI_IDLE && !tx_kd_inflight_q && tx_drained && !tj_v && tf_v;
+  assign t_go_acc   = en && ready && ti_s_q == TI_IDLE && !tx_kd_inflight_q && !tj_v && !tf_v && ta_sel != 2'd3;
 
   // accelerator-side pops
   logic ta_req_pop, ta_rd_pop, ta_wr_pop, ta_orig_pop, ta_rdc_pop;
   assign ta_req_pop  = t_go_acc && ta_sel == 2'd0;
   assign ta_rd_pop   = (t_go_acc && ta_sel == 2'd1) || ta_rdc_pop;
   assign ta_wr_pop   = t_go_acc && ta_sel == 2'd2;
-  assign ta_orig_pop = ts_q == T_COLL && tb_q.kind == K_REQ && a_orig_v;
-  assign ta_rdc_pop  = ts_q == T_COLL && tb_q.kind == K_RD && a_rd_v;
+  assign ta_orig_pop = ti_s_q == TI_COLL && ti_b_q.kind == K_REQ && a_orig_v;
+  assign ta_rdc_pop  = ti_s_q == TI_COLL && ti_b_q.kind == K_RD && a_rd_v;
 
   // the transaction the selection starts; answers echo the tag of the peer's KeyDerive request
   txn_t t_new;
@@ -505,29 +561,33 @@ module sec_port
     end
   end
 
-  assign tg_job = mk_job(tb_q);
-  assign tg_key = tx_key[tp_q][tsm_q];
-  assign tg_iv  = {30'b0, cfg_acc_id, cfg_peer_id[tp_q], cfg_port_num, tsm_q, 2'b0, tx_ctr[tp_q][tsm_q]};
-  assign tg_start = ts_q == T_GCM && !tg_busy;
+  logic t_plain_go, tg_pop;
+  assign tg_job       = mk_job(ti_b_q);
+  assign tg_key       = tx_key[ti_p_q][ti_sm_q];
+  assign tg_iv        = {30'b0, cfg_acc_id, cfg_peer_id[ti_p_q], cfg_port_num, ti_sm_q, 2'b0, tx_ctr[ti_p_q][ti_sm_q]};
+  assign tg_start     = ti_s_q == TI_PUSH && !ti_plain_q && tg_in_ready;
+  assign t_plain_go   = ti_s_q == TI_PUSH && ti_plain_q && tx_drained;
+  assign tg_out_ready = !to_v_q;
+  assign tg_pop       = tg_done && tg_out_ready;
 
   // TX output to the TL
   logic t_out_done;
   always_comb begin
-    t_req          = tb_q.rq;
+    t_req          = to_b_q.rq;
     t_orig         = '0;
-    t_orig.port_id = tb_q.rq.port_id;
-    t_orig.data    = tb_q.dat[tcnt_q[1:0]];
-    t_orig.byte_en = tb_q.be[tcnt_q[1:0]];
-    t_orig.offset  = tb_q.off[tcnt_q[1:0]];
-    t_orig.last    = tb_q.last[tcnt_q[1:0]];
-    t_orig.error   = tb_q.err[tcnt_q[1:0]];
-    t_orig.vc      = tb_q.bvc[tcnt_q[1:0]];
-    t_rd            = tb_q.rd;
-    t_rd.data       = tb_q.dat[tcnt_q[1:0]];
-    t_rd.offset     = tb_q.off[tcnt_q[1:0]];
-    t_rd.last       = tb_q.last[tcnt_q[1:0]];
-    t_rd.data_error = tb_q.err[tcnt_q[1:0]];
-    t_wr            = tb_q.wr;
+    t_orig.port_id = to_b_q.rq.port_id;
+    t_orig.data    = to_b_q.dat[to_cnt_q[1:0]];
+    t_orig.byte_en = to_b_q.be[to_cnt_q[1:0]];
+    t_orig.offset  = to_b_q.off[to_cnt_q[1:0]];
+    t_orig.last    = to_b_q.last[to_cnt_q[1:0]];
+    t_orig.error   = to_b_q.err[to_cnt_q[1:0]];
+    t_orig.vc      = to_b_q.bvc[to_cnt_q[1:0]];
+    t_rd            = to_b_q.rd;
+    t_rd.data       = to_b_q.dat[to_cnt_q[1:0]];
+    t_rd.offset     = to_b_q.off[to_cnt_q[1:0]];
+    t_rd.last       = to_b_q.last[to_cnt_q[1:0]];
+    t_rd.data_error = to_b_q.err[to_cnt_q[1:0]];
+    t_wr            = to_b_q.wr;
     if (!en) begin
       t_req  = a_req;
       t_orig = a_orig;
@@ -536,219 +596,300 @@ module sec_port
     end
   end
   logic e_t_req_v, e_t_orig_v, e_t_rd_v, e_t_wr_v;
-  assign e_t_req_v  = ts_q == T_OUT && tb_q.kind == K_REQ && !thdr_q;
-  assign e_t_orig_v = ts_q == T_OUT && tb_q.kind == K_REQ && tcnt_q < tb_q.nb;
-  assign e_t_rd_v   = ts_q == T_OUT && tb_q.kind == K_RD && tcnt_q < tb_q.nb;
-  assign e_t_wr_v   = ts_q == T_OUT && tb_q.kind == K_WR && !thdr_q;
-  assign t_out_done = ts_q == T_OUT && (tb_q.kind == K_RD ? tcnt_q == tb_q.nb
-                                       : (thdr_q && (tb_q.kind == K_WR || tcnt_q == tb_q.nb)));
+  assign e_t_req_v  = to_v_q && to_b_q.kind == K_REQ && !to_hdr_q;
+  assign e_t_orig_v = to_v_q && to_b_q.kind == K_REQ && to_cnt_q < to_b_q.nb;
+  assign e_t_rd_v   = to_v_q && to_b_q.kind == K_RD && to_cnt_q < to_b_q.nb;
+  assign e_t_wr_v   = to_v_q && to_b_q.kind == K_WR && !to_hdr_q;
+  assign t_out_done = to_v_q && (to_b_q.kind == K_RD ? to_cnt_q == to_b_q.nb
+                                : (to_hdr_q && (to_b_q.kind == K_WR || to_cnt_q == to_b_q.nb)));
 
   always_ff @(posedge clk) begin
     if (!rst_n || !en) begin
-      ts_q     <= T_IDLE;
-      trr_q    <= '0;
-      tcnt_q   <= '0;
-      thdr_q   <= 1'b0;
-      tplain_q <= 1'b0;
-      tdrop_q  <= 1'b0;
-      tacc_q   <= 1'b0;
-      tpost_q  <= P_NONE;
-      tp_q     <= '0;
-      tsm_q    <= '0;
+      ti_s_q           <= TI_IDLE;
+      trr_q            <= '0;
+      ti_cnt_q         <= '0;
+      ti_plain_q       <= 1'b0;
+      ti_drop_q        <= 1'b0;
+      ti_acc_q         <= 1'b0;
+      ti_post_q        <= P_NONE;
+      ti_kd_q          <= 1'b0;
+      ti_p_q           <= '0;
+      ti_sm_q          <= '0;
+      tx_kd_inflight_q <= 1'b0;
+      tmeta_wr_q       <= '0;
+      tmeta_rd_q       <= '0;
+      to_v_q           <= 1'b0;
+      to_cnt_q         <= '0;
+      to_hdr_q         <= 1'b0;
+      to_p_q           <= '0;
+      to_plain_q       <= 1'b0;
+      to_post_q        <= P_NONE;
+      to_kd_q          <= 1'b0;
     end else begin
-      case (ts_q)
-        T_IDLE: begin
+      // Stage 1: TX Ingress / Collect / Push
+      case (ti_s_q)
+        TI_IDLE: begin
           if (t_go_job || t_go_flow || t_go_acc) begin
-            tb_q     <= t_new;
-            tcnt_q   <= 3'd1;            // a read response's first beat is in t_new
-            thdr_q   <= 1'b0;
-            tplain_q <= 1'b0;
-            tdrop_q  <= 1'b0;
-            tacc_q   <= t_go_acc;
-            tpost_q  <= P_NONE;
+            ti_b_q     <= t_new;
+            ti_cnt_q   <= 3'd1;          // a read response's first beat is in t_new
+            ti_plain_q <= 1'b0;
+            ti_drop_q  <= 1'b0;
+            ti_acc_q   <= t_go_acc;
+            ti_post_q  <= P_NONE;
+            ti_kd_q    <= t_go_job || t_go_flow;
             if (t_go_job) begin
-              tp_q <= tj_p;
+              tx_kd_inflight_q <= 1'b1;
+              ti_p_q           <= tj_p;
               case (tj_k)
-                3'(J_WR7FD): begin tsm_q <= S_WR; ts_q <= T_GCM; end
-                3'(J_REQ7FE), 3'(J_REQ7FF): begin tsm_q <= S_REQ; ts_q <= T_GCM; end
-                3'(J_RD7FE): begin tsm_q <= S_RD; tpost_q <= P_SWRD; ts_q <= T_GCM; end
-                default: begin tsm_q <= S_WR; tpost_q <= P_SWWR; ts_q <= T_GCM; end
+                3'(J_WR7FD): begin ti_sm_q <= S_WR; ti_s_q <= TI_PUSH; end
+                3'(J_REQ7FE), 3'(J_REQ7FF): begin ti_sm_q <= S_REQ; ti_s_q <= TI_PUSH; end
+                3'(J_RD7FE): begin ti_sm_q <= S_RD; ti_post_q <= P_SWRD; ti_s_q <= TI_PUSH; end
+                default: begin ti_sm_q <= S_WR; ti_post_q <= P_SWWR; ti_s_q <= TI_PUSH; end
               endcase
-              if (tj_k != 3'(J_RD7FE)) tcnt_q <= '0;
+              if (tj_k != 3'(J_RD7FE)) ti_cnt_q <= '0;
             end else if (t_go_flow) begin
-              tp_q    <= tf_p;
-              tsm_q   <= S_REQ;
-              tpost_q <= P_SWREQ;
-              tcnt_q  <= '0;
-              ts_q    <= T_GCM;
+              tx_kd_inflight_q <= 1'b1;
+              ti_p_q           <= tf_p;
+              ti_sm_q          <= S_REQ;
+              ti_post_q        <= P_SWREQ;
+              ti_cnt_q         <= '0;
+              ti_s_q           <= TI_PUSH;
             end else begin
-              trr_q <= (ta_sel == 2'd2) ? 2'd0 : ta_sel + 2'd1;
-              tp_q  <= ta_peer[PW-1:0];
+              trr_q  <= (ta_sel == 2'd2) ? 2'd0 : ta_sel + 2'd1;
+              ti_p_q <= ta_peer[PW-1:0];
               case (ta_sel)
                 2'd0: begin
-                  tsm_q  <= S_REQ;
-                  tcnt_q <= '0;
+                  ti_sm_q  <= S_REQ;
+                  ti_cnt_q <= '0;
                   if (a_req.tag >= TAG_SEC_BASE) begin
                     // CS 8.5.7.4.1: block accelerator requests using reserved KeyDerive tags
-                    tdrop_q <= 1'b1;
-                    ts_q    <= (req_beats(a_req) != '0) ? T_COLL : T_IDLE;
+                    ti_drop_q <= 1'b1;
+                    ti_s_q    <= (req_beats(a_req) != '0) ? TI_COLL : TI_IDLE;
                   end else begin
-                    ts_q <= (req_beats(a_req) != '0) ? T_COLL : T_GCM;
+                    ti_s_q <= (req_beats(a_req) != '0) ? TI_COLL : TI_PUSH;
                   end
                 end
                 2'd1: begin
-                  tsm_q <= S_RD;
-                  ts_q  <= (a_rd.num_beats != 2'd0) ? T_COLL : T_GCM;
+                  ti_sm_q <= S_RD;
+                  ti_s_q  <= (a_rd.num_beats != 2'd0) ? TI_COLL : TI_PUSH;
                 end
                 default: begin
-                  tsm_q  <= S_WR;
-                  tcnt_q <= '0;
-                  if (a_wr.status == ST_ISOLATE) begin
-                    tplain_q <= 1'b1;
-                    ts_q     <= T_OUT;
-                  end else begin
-                    ts_q <= T_GCM;
-                  end
+                  ti_sm_q  <= S_WR;
+                  ti_cnt_q <= '0;
+                  if (a_wr.status == ST_ISOLATE) ti_plain_q <= 1'b1;
+                  ti_s_q <= TI_PUSH;
                 end
               endcase
               if (!ta_peer[PW] && !(ta_sel == 2'd0 && a_req.tag >= TAG_SEC_BASE)) begin  // unconfigured peer: clear
-                tplain_q <= 1'b1;
+                ti_plain_q <= 1'b1;
                 if ((ta_sel == 2'd0 && req_beats(a_req) != '0) || (ta_sel == 2'd1 && a_rd.num_beats != '0)) begin
-                  ts_q <= T_COLL;
+                  ti_s_q <= TI_COLL;
                 end else begin
-                  ts_q   <= T_OUT;
-                  tcnt_q <= '0;
+                  ti_s_q   <= TI_PUSH;
+                  ti_cnt_q <= '0;
                 end
               end
             end
           end
         end
-        T_COLL: begin
+        TI_COLL: begin
           if (ta_orig_pop || ta_rdc_pop) begin
-            tb_q.dat[tcnt_q[1:0]]  <= ta_orig_pop ? (a_orig.error ? 512'b0 : a_orig.data)
-                                                  : (a_rd.data_error ? 512'b0 : a_rd.data);
-            tb_q.be[tcnt_q[1:0]]   <= ta_orig_pop ? a_orig.byte_en : 64'b0;
-            tb_q.err[tcnt_q[1:0]]  <= ta_orig_pop ? a_orig.error : a_rd.data_error;
-            tb_q.off[tcnt_q[1:0]]  <= ta_orig_pop ? a_orig.offset : a_rd.offset;
-            tb_q.last[tcnt_q[1:0]] <= ta_orig_pop ? a_orig.last : a_rd.last;
-            tb_q.bvc[tcnt_q[1:0]]  <= ta_orig_pop ? a_orig.vc : a_rd.vc;
-            tcnt_q <= tcnt_q + 3'd1;
-            if (tcnt_q + 3'd1 == tb_q.nb) begin
-              ts_q   <= tdrop_q ? T_IDLE : tplain_q ? T_OUT : T_GCM;
-              if (tplain_q || tdrop_q) tcnt_q <= '0;
+            ti_b_q.dat[ti_cnt_q[1:0]]  <= ta_orig_pop ? (a_orig.error ? 512'b0 : a_orig.data)
+                                                      : (a_rd.data_error ? 512'b0 : a_rd.data);
+            ti_b_q.be[ti_cnt_q[1:0]]   <= ta_orig_pop ? a_orig.byte_en : 64'b0;
+            ti_b_q.err[ti_cnt_q[1:0]]  <= ta_orig_pop ? a_orig.error : a_rd.data_error;
+            ti_b_q.off[ti_cnt_q[1:0]]  <= ta_orig_pop ? a_orig.offset : a_rd.offset;
+            ti_b_q.last[ti_cnt_q[1:0]] <= ta_orig_pop ? a_orig.last : a_rd.last;
+            ti_b_q.bvc[ti_cnt_q[1:0]]  <= ta_orig_pop ? a_orig.vc : a_rd.vc;
+            ti_cnt_q <= ti_cnt_q + 3'd1;
+            if (ti_cnt_q + 3'd1 == ti_b_q.nb) begin
+              ti_s_q   <= ti_drop_q ? TI_IDLE : TI_PUSH;
+              ti_cnt_q <= '0;
             end
           end
         end
-        T_GCM: if (tg_start) ts_q <= T_WAIT;
-        T_WAIT: begin
-          if (tg_done) begin
-            tb_q             <= apply(tb_q, tg_out);
-            tb_q.rq.auth_tag <= cfg_auth ? tg_tag : 64'b0;
-            tb_q.rd.auth_tag <= cfg_auth ? tg_tag : 64'b0;
-            tb_q.wr.auth_tag <= cfg_auth ? tg_tag : 64'b0;
-            tcnt_q           <= '0;
-            ts_q             <= T_OUT;
+        TI_PUSH: begin
+          if (tg_start) begin
+            for (int s = 0; s < GCM_FLIGHTS; s++) begin
+              if (tmeta_wr_q == GF_W'(s)) begin
+                tmeta_q[s].txn   <= ti_b_q;
+                tmeta_q[s].p     <= ti_p_q;
+                tmeta_q[s].post  <= ti_post_q;
+                tmeta_q[s].is_kd <= ti_kd_q;
+              end
+            end
+            tmeta_wr_q <= gf_inc(tmeta_wr_q);
+            ti_s_q     <= TI_IDLE;
+          end else if (t_plain_go) begin
+            ti_s_q <= TI_IDLE;
           end
         end
-        T_OUT: begin
-          if ((e_t_req_v && t_req_r) || (e_t_wr_v && t_wr_r)) thdr_q <= 1'b1;
-          if ((e_t_orig_v && t_orig_r) || (e_t_rd_v && t_rd_r)) tcnt_q <= tcnt_q + 3'd1;
-          if (t_out_done) ts_q <= T_IDLE;
-        end
-        default: ts_q <= T_IDLE;
+        default: ti_s_q <= TI_IDLE;
       endcase
+
+      // Stage 3: TX Egress (pop from u_tgcm or plaintext bypass, stream to t_*)
+      if (tg_pop) begin
+        tmeta_rd_q       <= gf_inc(tmeta_rd_q);
+        to_v_q           <= 1'b1;
+        to_b_q           <= apply(tm_head.txn, tg_out);
+        to_b_q.rq.auth_tag <= cfg_auth ? tg_tag : 64'b0;
+        to_b_q.rd.auth_tag <= cfg_auth ? tg_tag : 64'b0;
+        to_b_q.wr.auth_tag <= cfg_auth ? tg_tag : 64'b0;
+        to_p_q           <= tm_head.p;
+        to_plain_q       <= 1'b0;
+        to_post_q        <= tm_head.post;
+        to_kd_q          <= tm_head.is_kd;
+        to_cnt_q         <= '0;
+        to_hdr_q         <= 1'b0;
+      end else if (t_plain_go) begin
+        to_v_q     <= 1'b1;
+        to_b_q     <= ti_b_q;
+        to_p_q     <= ti_p_q;
+        to_plain_q <= 1'b1;
+        to_post_q  <= P_NONE;
+        to_kd_q    <= 1'b0;
+        to_cnt_q   <= '0;
+        to_hdr_q   <= 1'b0;
+      end else if (to_v_q) begin
+        if ((e_t_req_v && t_req_r) || (e_t_wr_v && t_wr_r)) to_hdr_q <= 1'b1;
+        if ((e_t_orig_v && t_orig_r) || (e_t_rd_v && t_rd_r)) to_cnt_q <= to_cnt_q + 3'd1;
+        if (t_out_done) begin
+          to_v_q <= 1'b0;
+          if (to_kd_q) tx_kd_inflight_q <= 1'b0;
+        end
+      end
     end
   end
 
-  // ================================================================== RX engine
-  typedef enum logic [2:0] {R_IDLE, R_COLL, R_GCM, R_WAIT, R_OUT} rst_e;
-  rst_e          rs_q;
-  txn_t          rb_q;
-  logic [PW-1:0] rp_q;
-  logic [1:0]    rsm_q;
-  logic          rplain_q;
-  logic          rdrop_q;    // from a stopped source: collect and drop
-  logic [2:0]    rcnt_q;
-  logic          rhdr_q;
-  logic [1:0]    rrr_q;
+  // ================================================================== RX engine (3 stages)
+  typedef enum logic [1:0] {RI_IDLE, RI_COLL, RI_PUSH} rist_e;
+  rist_e            ri_s_q;
+  txn_t             ri_b_q;
+  logic [PW-1:0]    ri_p_q;
+  logic [1:0]       ri_sm_q;
+  logic             ri_plain_q;
+  logic             ri_drop_q;
+  logic [2:0]       ri_cnt_q;
+  logic [1:0]       rrr_q;
+  logic             rx_kd_inflight_q;
+
+  rmeta_t           rmeta_q [GCM_FLIGHTS];
+  logic [GF_W-1:0]  rmeta_wr_q, rmeta_rd_q;
+  rmeta_t           rm_head;
+
+  logic             ro_v_q;
+  txn_t             ro_b_q;
+  logic [2:0]       ro_cnt_q;
+  logic             ro_hdr_q;
+
+  always_comb begin
+    rm_head = '0;
+    for (int s = 0; s < GCM_FLIGHTS; s++) begin
+      if (rmeta_rd_q == GF_W'(s)) rm_head = rmeta_q[s];
+    end
+  end
 
   logic [PW:0]   rq_peer;
   logic [PW-1:0] rd_peer, wr_peer;
-  logic          rq_kr, rq_ok, rq_swapsel;
+  logic          r_rd_plain, r_wr_plain;
+  logic          rq_kr, rq_ok, rq_is_kd, rd_is_kd, wr_is_kd, rq_need_swapsel, rx_kd_wait, rx_drained, rq_swapsel;
   logic [1:0]    ra_sel;
+  assign rx_drained = !rg_active && !ro_v_q;
+
   always_comb begin
     logic [PW-1:0] p;
-    rq_peer = find(r_req.src_phys_acc_id, cfg_peer_id, cfg_peer_en);
-    rd_peer = tag_peer[r_rd.tag];
-    wr_peer = tag_peer[r_wr.tag];
-    p       = rq_peer[PW-1:0];
-    rq_kr   = r_req.cmd == CMD_WRITE_MSG && r_req.tag >= TAG_SEC_BASE && r_req.meta_data == 8'd1;
+    rq_peer    = cfg_link_mode ? {cfg_peer_en[0], PW'(0)} : find(r_req.src_phys_acc_id, cfg_peer_id, cfg_peer_en);
+    rd_peer    = cfg_link_mode ? PW'(0) : tag_peer[r_rd.tag];
+    wr_peer    = cfg_link_mode ? PW'(0) : tag_peer[r_wr.tag];
+    r_rd_plain = cfg_link_mode ? !cfg_peer_en[0] : tag_plain[r_rd.tag];
+    r_wr_plain = (r_wr.status == ST_ISOLATE) || (cfg_link_mode ? !cfg_peer_en[0] : tag_plain[r_wr.tag]);
+    p          = rq_peer[PW-1:0];
+    rq_kr      = r_req.cmd == CMD_WRITE_MSG && r_req.tag >= TAG_SEC_BASE && r_req.meta_data == 8'd1;
     // a KEYROLL_REQ waits for the previous flow and for the next key (S6)
-    rq_ok      = !rq_kr || !rq_peer[PW] || rx_failed[p]
-                 || (rx_stage[p] == 2'd0 && rx_nxt_v[p] && rx_nxt_swap[p] == r_req.attr[0]);
-    rq_swapsel = en && ready && rs_q == R_IDLE && r_req_v && rq_kr && rq_peer[PW] && !rx_failed[p]
-                 && rx_stage[p] == 2'd0 && rx_nxt_swap[p] != r_req.attr[0];
+    rq_ok           = !rq_kr || !rq_peer[PW] || rx_failed[p]
+                      || (rx_stage[p] == 2'd0 && rx_nxt_v[p] && rx_nxt_swap[p] == r_req.attr[0]);
+    rq_is_kd        = rq_peer[PW] && !rx_failed[p] && r_req.cmd == CMD_WRITE_MSG && r_req.tag >= TAG_SEC_BASE;
+    rd_is_kd        = !r_rd_plain && !rx_failed[rd_peer] && r_rd.tag >= TAG_SEC_BASE;
+    wr_is_kd        = !r_wr_plain && !rx_failed[wr_peer] && r_wr.tag >= TAG_SEC_BASE;
+    rq_need_swapsel = r_req_v && rq_kr && rq_peer[PW] && !rx_failed[p]
+                      && rx_stage[p] == 2'd0 && rx_nxt_swap[p] != r_req.attr[0];
+    rx_kd_wait      = rq_need_swapsel || (r_req_v && rq_ok && rq_is_kd) || (r_rd_v && rd_is_kd)
+                      || (r_wr_v && wr_is_kd);
+    rq_swapsel      = en && ready && ri_s_q == RI_IDLE && !rx_kd_inflight_q && rx_drained && rq_need_swapsel;
+
     ra_sel = 2'd3;
-    for (int i = 2; i >= 0; i--) begin
-      case (2'((int'(rrr_q) + i) % 3))
-        2'd0:    if (r_req_v && rq_ok) ra_sel = 2'd0;
-        2'd1:    if (r_rd_v) ra_sel = 2'd1;
-        default: if (r_wr_v) ra_sel = 2'd2;
-      endcase
+    if (!(rx_kd_wait && !rx_drained)) begin
+      for (int i = 2; i >= 0; i--) begin
+        case (2'((int'(rrr_q) + i) % 3))
+          2'd0:    if (r_req_v && rq_ok) ra_sel = 2'd0;
+          2'd1:    if (r_rd_v) ra_sel = 2'd1;
+          default: if (r_wr_v) ra_sel = 2'd2;
+        endcase
+      end
     end
   end
 
   logic r_go;
-  assign r_go = en && ready && rs_q == R_IDLE && ra_sel != 2'd3;
+  assign r_go = en && ready && ri_s_q == RI_IDLE && !rx_kd_inflight_q && ra_sel != 2'd3;
   logic ra_req_pop, ra_rd_pop, ra_wr_pop, ra_orig_pop, ra_rdc_pop;
   assign ra_req_pop  = r_go && ra_sel == 2'd0;
   assign ra_rd_pop   = (r_go && ra_sel == 2'd1) || ra_rdc_pop;
   assign ra_wr_pop   = r_go && ra_sel == 2'd2;
-  assign ra_orig_pop = rs_q == R_COLL && rb_q.kind == K_REQ && r_orig_v;
-  assign ra_rdc_pop  = rs_q == R_COLL && rb_q.kind == K_RD && r_rd_v;
+  assign ra_orig_pop = ri_s_q == RI_COLL && ri_b_q.kind == K_REQ && r_orig_v;
+  assign ra_rdc_pop  = ri_s_q == RI_COLL && ri_b_q.kind == K_RD && r_rd_v;
 
-  assign rg_job   = mk_job(rb_q);
-  assign rg_key   = rx_key[rp_q][rsm_q];
-  assign rg_iv    = {30'b0, cfg_peer_id[rp_q], cfg_acc_id, cfg_peer_port[rp_q], rsm_q, 2'b0, rx_ctr[rp_q][rsm_q]};
-  assign rg_start = rs_q == R_GCM && !rg_busy;
+  logic r_plain_go, r_push_drop;
+  assign rg_job       = mk_job(ri_b_q);
+  assign rg_key       = rx_key[ri_p_q][ri_sm_q];
+  assign rg_iv        = {30'b0, cfg_peer_id[ri_p_q], cfg_acc_id, cfg_peer_port[ri_p_q], ri_sm_q, 2'b0,
+                         rx_ctr[ri_p_q][ri_sm_q]};
+  assign r_push_drop  = ri_s_q == RI_PUSH && !ri_plain_q && rx_failed[ri_p_q];
+  assign rg_start     = ri_s_q == RI_PUSH && !ri_plain_q && !rx_failed[ri_p_q] && rg_in_ready;
+  assign r_plain_go   = ri_s_q == RI_PUSH && ri_plain_q && rx_drained;
+  assign rg_out_ready = !ro_v_q;
 
-  // classification of a checked transaction (header fields are in clear)
+  // classification of a checked transaction at the head of u_rgcm (header fields are in clear)
   logic r_tag_bad, r_kr_rqs, r_kr_req, r_kr_rd, r_kr_wr, r_kr_rsp_rd, r_kr_rsp_wr, r_kr_rsp_req;
   logic [63:0] r_got_tag;
   always_comb begin
-    r_got_tag    = (rb_q.kind == K_REQ) ? rb_q.rq.auth_tag : (rb_q.kind == K_RD) ? rb_q.rd.auth_tag : rb_q.wr.auth_tag;
+    r_got_tag    = (rm_head.txn.kind == K_REQ) ? rm_head.txn.rq.auth_tag
+                 : (rm_head.txn.kind == K_RD)  ? rm_head.txn.rd.auth_tag : rm_head.txn.wr.auth_tag;
     r_tag_bad    = cfg_auth && rg_tag != r_got_tag;
-    r_kr_rqs     = rb_q.kind == K_REQ && rb_q.rq.cmd == CMD_WRITE_MSG && rb_q.rq.tag >= TAG_SEC_BASE;
-    r_kr_req     = r_kr_rqs && rb_q.rq.meta_data == 8'd1;
-    r_kr_rd      = r_kr_rqs && rb_q.rq.meta_data == 8'd2;
-    r_kr_wr      = r_kr_rqs && rb_q.rq.meta_data == 8'd3;
-    r_kr_rsp_rd  = rb_q.kind == K_RD && rb_q.rd.tag >= TAG_SEC_BASE && tag_type(rb_q.rd.tag) == 2'd2;
-    r_kr_rsp_wr  = rb_q.kind == K_WR && rb_q.wr.tag >= TAG_SEC_BASE && tag_type(rb_q.wr.tag) == 2'd3;
-    r_kr_rsp_req = rb_q.kind == K_WR && rb_q.wr.tag >= TAG_SEC_BASE && tag_type(rb_q.wr.tag) == 2'd1;
+    r_kr_rqs     = rm_head.txn.kind == K_REQ && rm_head.txn.rq.cmd == CMD_WRITE_MSG
+                   && rm_head.txn.rq.tag >= TAG_SEC_BASE;
+    r_kr_req     = r_kr_rqs && rm_head.txn.rq.meta_data == 8'd1;
+    r_kr_rd      = r_kr_rqs && rm_head.txn.rq.meta_data == 8'd2;
+    r_kr_wr      = r_kr_rqs && rm_head.txn.rq.meta_data == 8'd3;
+    r_kr_rsp_rd  = rm_head.txn.kind == K_RD && rm_head.txn.rd.tag >= TAG_SEC_BASE
+                   && tag_type(rm_head.txn.rd.tag) == 2'd2;
+    r_kr_rsp_wr  = rm_head.txn.kind == K_WR && rm_head.txn.wr.tag >= TAG_SEC_BASE
+                   && tag_type(rm_head.txn.wr.tag) == 2'd3;
+    r_kr_rsp_req = rm_head.txn.kind == K_WR && rm_head.txn.wr.tag >= TAG_SEC_BASE
+                   && tag_type(rm_head.txn.wr.tag) == 2'd1;
   end
-  logic r_check;     // the GCM result of this transaction is in this cycle
+  logic r_check;     // the GCM result of the oldest in-flight RX transaction is popped this cycle
   logic r_consume;
-  assign r_check   = rs_q == R_WAIT && rg_done;
+  assign r_check   = rg_done && rg_out_ready;
   assign r_consume = r_kr_rqs || r_kr_rsp_rd || r_kr_rsp_wr || r_kr_rsp_req;
 
   // RX output to the accelerator
   logic r_out_done;
   always_comb begin
-    d_req          = rb_q.rq;
+    d_req          = ro_b_q.rq;
     d_orig         = '0;
-    d_orig.port_id = rb_q.rq.port_id;
-    d_orig.data    = rb_q.dat[rcnt_q[1:0]];
-    d_orig.byte_en = rb_q.be[rcnt_q[1:0]];
-    d_orig.offset  = rb_q.off[rcnt_q[1:0]];
-    d_orig.last    = rb_q.last[rcnt_q[1:0]];
-    d_orig.error   = rb_q.err[rcnt_q[1:0]];
-    d_orig.vc      = rb_q.bvc[rcnt_q[1:0]];
-    d_rd            = rb_q.rd;
-    d_rd.data       = rb_q.dat[rcnt_q[1:0]];
-    d_rd.offset     = rb_q.off[rcnt_q[1:0]];
-    d_rd.last       = rb_q.last[rcnt_q[1:0]];
-    d_rd.data_error = rb_q.err[rcnt_q[1:0]];
-    d_wr            = rb_q.wr;
+    d_orig.port_id = ro_b_q.rq.port_id;
+    d_orig.data    = ro_b_q.dat[ro_cnt_q[1:0]];
+    d_orig.byte_en = ro_b_q.be[ro_cnt_q[1:0]];
+    d_orig.offset  = ro_b_q.off[ro_cnt_q[1:0]];
+    d_orig.last    = ro_b_q.last[ro_cnt_q[1:0]];
+    d_orig.error   = ro_b_q.err[ro_cnt_q[1:0]];
+    d_orig.vc      = ro_b_q.bvc[ro_cnt_q[1:0]];
+    d_rd            = ro_b_q.rd;
+    d_rd.data       = ro_b_q.dat[ro_cnt_q[1:0]];
+    d_rd.offset     = ro_b_q.off[ro_cnt_q[1:0]];
+    d_rd.last       = ro_b_q.last[ro_cnt_q[1:0]];
+    d_rd.data_error = ro_b_q.err[ro_cnt_q[1:0]];
+    d_wr            = ro_b_q.wr;
     if (!en) begin
       d_req  = r_req;
       d_orig = r_orig;
@@ -757,162 +898,202 @@ module sec_port
     end
   end
   logic e_d_req_v, e_d_orig_v, e_d_rd_v, e_d_wr_v;
-  assign e_d_req_v  = rs_q == R_OUT && rb_q.kind == K_REQ && !rhdr_q;
-  assign e_d_orig_v = rs_q == R_OUT && rb_q.kind == K_REQ && rcnt_q < rb_q.nb;
-  assign e_d_rd_v   = rs_q == R_OUT && rb_q.kind == K_RD && rcnt_q < rb_q.nb;
-  assign e_d_wr_v   = rs_q == R_OUT && rb_q.kind == K_WR && !rhdr_q;
-  assign r_out_done = rs_q == R_OUT && (rb_q.kind == K_RD ? rcnt_q == rb_q.nb
-                                       : (rhdr_q && (rb_q.kind == K_WR || rcnt_q == rb_q.nb)));
+  assign e_d_req_v  = ro_v_q && ro_b_q.kind == K_REQ && !ro_hdr_q;
+  assign e_d_orig_v = ro_v_q && ro_b_q.kind == K_REQ && ro_cnt_q < ro_b_q.nb;
+  assign e_d_rd_v   = ro_v_q && ro_b_q.kind == K_RD && ro_cnt_q < ro_b_q.nb;
+  assign e_d_wr_v   = ro_v_q && ro_b_q.kind == K_WR && !ro_hdr_q;
+  assign r_out_done = ro_v_q && (ro_b_q.kind == K_RD ? ro_cnt_q == ro_b_q.nb
+                                : (ro_hdr_q && (ro_b_q.kind == K_WR || ro_cnt_q == ro_b_q.nb)));
 
   always_ff @(posedge clk) begin
     if (!rst_n || !en) begin
-      rs_q     <= R_IDLE;
-      rrr_q    <= '0;
-      rcnt_q   <= '0;
-      rhdr_q   <= 1'b0;
-      rplain_q <= 1'b0;
-      rdrop_q  <= 1'b0;
-      rp_q     <= '0;
-      rsm_q    <= '0;
+      ri_s_q           <= RI_IDLE;
+      rrr_q            <= '0;
+      ri_cnt_q         <= '0;
+      ri_plain_q       <= 1'b0;
+      ri_drop_q        <= 1'b0;
+      ri_p_q           <= '0;
+      ri_sm_q          <= '0;
+      rx_kd_inflight_q <= 1'b0;
+      rmeta_wr_q       <= '0;
+      rmeta_rd_q       <= '0;
+      ro_v_q           <= 1'b0;
+      ro_cnt_q         <= '0;
+      ro_hdr_q         <= 1'b0;
     end else begin
-      case (rs_q)
-        R_IDLE: begin
+      // Stage 1: RX Ingress / Collect / Push
+      case (ri_s_q)
+        RI_IDLE: begin
           if (r_go) begin
-            rrr_q    <= (ra_sel == 2'd2) ? 2'd0 : ra_sel + 2'd1;
-            rhdr_q   <= 1'b0;
-            rplain_q <= 1'b0;
-            rdrop_q  <= 1'b0;
-            rb_q     <= '0;
+            rrr_q      <= (ra_sel == 2'd2) ? 2'd0 : ra_sel + 2'd1;
+            ri_plain_q <= 1'b0;
+            ri_drop_q  <= 1'b0;
+            ri_b_q     <= '0;
             case (ra_sel)
               2'd0: begin
-                rb_q.kind <= K_REQ;
-                rb_q.rq   <= r_req;
-                rb_q.nb   <= req_beats(r_req);
-                rp_q      <= rq_peer[PW-1:0];
-                rsm_q     <= S_REQ;
-                rcnt_q    <= '0;
-                rdrop_q   <= rq_peer[PW] && rx_failed[rq_peer[PW-1:0]];
-                rplain_q  <= !rq_peer[PW];
-                rs_q      <= (req_beats(r_req) != '0) ? R_COLL
-                           : (!rq_peer[PW] ? R_OUT : rx_failed[rq_peer[PW-1:0]] ? R_IDLE : R_GCM);
+                ri_b_q.kind <= K_REQ;
+                ri_b_q.rq   <= r_req;
+                ri_b_q.nb   <= req_beats(r_req);
+                ri_p_q      <= rq_peer[PW-1:0];
+                ri_sm_q     <= S_REQ;
+                ri_cnt_q    <= '0;
+                ri_drop_q   <= rq_peer[PW] && rx_failed[rq_peer[PW-1:0]];
+                ri_plain_q  <= !rq_peer[PW];
+                if (rq_is_kd) rx_kd_inflight_q <= 1'b1;
+                ri_s_q      <= (req_beats(r_req) != '0) ? RI_COLL
+                             : ((!rq_peer[PW] || !rx_failed[rq_peer[PW-1:0]]) ? RI_PUSH : RI_IDLE);
               end
               2'd1: begin
-                rb_q.kind    <= K_RD;
-                rb_q.rd      <= r_rd;
-                rb_q.dat[0]  <= r_rd.data;
-                rb_q.err[0]  <= r_rd.data_error;
-                rb_q.off[0]  <= r_rd.offset;
-                rb_q.last[0] <= r_rd.last;
-                rb_q.bvc[0]  <= r_rd.vc;
-                rb_q.nb      <= (r_rd.num_beats == 2'd0) ? 3'd1 : {1'b0, r_rd.num_beats} + 3'd1;
-                rp_q         <= rd_peer;
-                rsm_q        <= S_RD;
-                rcnt_q       <= 3'd1;
-                rplain_q     <= tag_plain[r_rd.tag];
-                rdrop_q      <= !tag_plain[r_rd.tag] && rx_failed[rd_peer];
-                rs_q         <= (r_rd.num_beats != 2'd0) ? R_COLL
-                              : (tag_plain[r_rd.tag] ? R_OUT : rx_failed[rd_peer] ? R_IDLE : R_GCM);
+                ri_b_q.kind    <= K_RD;
+                ri_b_q.rd      <= r_rd;
+                ri_b_q.dat[0]  <= r_rd.data;
+                ri_b_q.err[0]  <= r_rd.data_error;
+                ri_b_q.off[0]  <= r_rd.offset;
+                ri_b_q.last[0] <= r_rd.last;
+                ri_b_q.bvc[0]  <= r_rd.vc;
+                ri_b_q.nb      <= (r_rd.num_beats == 2'd0) ? 3'd1 : {1'b0, r_rd.num_beats} + 3'd1;
+                ri_p_q         <= rd_peer;
+                ri_sm_q        <= S_RD;
+                ri_cnt_q       <= 3'd1;
+                ri_plain_q     <= r_rd_plain;
+                ri_drop_q      <= !r_rd_plain && rx_failed[rd_peer];
+                if (rd_is_kd) rx_kd_inflight_q <= 1'b1;
+                ri_s_q         <= (r_rd.num_beats != 2'd0) ? RI_COLL
+                                : ((r_rd_plain || !rx_failed[rd_peer]) ? RI_PUSH : RI_IDLE);
               end
               default: begin
-                rb_q.kind <= K_WR;
-                rb_q.wr   <= r_wr;
-                rp_q      <= wr_peer;
-                rsm_q     <= S_WR;
-                rcnt_q    <= '0;
-                if (r_wr.status == ST_ISOLATE || tag_plain[r_wr.tag]) begin
-                  rplain_q <= 1'b1;
-                  rs_q     <= R_OUT;
+                ri_b_q.kind <= K_WR;
+                ri_b_q.wr   <= r_wr;
+                ri_p_q      <= wr_peer;
+                ri_sm_q     <= S_WR;
+                ri_cnt_q    <= '0;
+                if (r_wr_plain) begin
+                  ri_plain_q <= 1'b1;
+                  ri_s_q     <= RI_PUSH;
                 end else begin
-                  rs_q <= rx_failed[wr_peer] ? R_IDLE : R_GCM;
+                  if (wr_is_kd) rx_kd_inflight_q <= 1'b1;
+                  ri_s_q <= rx_failed[wr_peer] ? RI_IDLE : RI_PUSH;
                 end
               end
             endcase
           end
         end
-        R_COLL: begin
+        RI_COLL: begin
           if (ra_orig_pop || ra_rdc_pop) begin
-            rb_q.dat[rcnt_q[1:0]]  <= ra_orig_pop ? r_orig.data : r_rd.data;
-            rb_q.be[rcnt_q[1:0]]   <= ra_orig_pop ? r_orig.byte_en : 64'b0;
-            rb_q.err[rcnt_q[1:0]]  <= ra_orig_pop ? r_orig.error : r_rd.data_error;
-            rb_q.off[rcnt_q[1:0]]  <= ra_orig_pop ? r_orig.offset : r_rd.offset;
-            rb_q.last[rcnt_q[1:0]] <= ra_orig_pop ? r_orig.last : r_rd.last;
-            rb_q.bvc[rcnt_q[1:0]]  <= ra_orig_pop ? r_orig.vc : r_rd.vc;
-            rcnt_q <= rcnt_q + 3'd1;
-            if (rcnt_q + 3'd1 == rb_q.nb) begin
-              rcnt_q <= '0;
-              rs_q   <= rdrop_q ? R_IDLE : rplain_q ? R_OUT : R_GCM;
+            ri_b_q.dat[ri_cnt_q[1:0]]  <= ra_orig_pop ? r_orig.data : r_rd.data;
+            ri_b_q.be[ri_cnt_q[1:0]]   <= ra_orig_pop ? r_orig.byte_en : 64'b0;
+            ri_b_q.err[ri_cnt_q[1:0]]  <= ra_orig_pop ? r_orig.error : r_rd.data_error;
+            ri_b_q.off[ri_cnt_q[1:0]]  <= ra_orig_pop ? r_orig.offset : r_rd.offset;
+            ri_b_q.last[ri_cnt_q[1:0]] <= ra_orig_pop ? r_orig.last : r_rd.last;
+            ri_b_q.bvc[ri_cnt_q[1:0]]  <= ra_orig_pop ? r_orig.vc : r_rd.vc;
+            ri_cnt_q <= ri_cnt_q + 3'd1;
+            if (ri_cnt_q + 3'd1 == ri_b_q.nb) begin
+              ri_cnt_q <= '0;
+              ri_s_q   <= ri_drop_q ? RI_IDLE : RI_PUSH;
             end
           end
         end
-        R_GCM: if (rg_start) rs_q <= R_WAIT;
-        R_WAIT: begin
-          if (rg_done) begin
-            rb_q             <= apply(rb_q, rg_out);
-            rb_q.rq.auth_tag <= '0;
-            rb_q.rd.auth_tag <= '0;
-            rb_q.wr.auth_tag <= '0;
-            rcnt_q           <= '0;
-            rs_q             <= (r_tag_bad || r_consume) ? R_IDLE : R_OUT;
+        RI_PUSH: begin
+          if (r_push_drop) begin
+            rx_kd_inflight_q <= 1'b0;
+            ri_s_q           <= RI_IDLE;
+          end else if (rg_start) begin
+            for (int s = 0; s < GCM_FLIGHTS; s++) begin
+              if (rmeta_wr_q == GF_W'(s)) begin
+                rmeta_q[s].txn <= ri_b_q;
+                rmeta_q[s].p   <= ri_p_q;
+              end
+            end
+            rmeta_wr_q <= gf_inc(rmeta_wr_q);
+            ri_s_q     <= RI_IDLE;
+          end else if (r_plain_go) begin
+            ri_s_q <= RI_IDLE;
           end
         end
-        R_OUT: begin
-          if ((e_d_req_v && d_req_r) || (e_d_wr_v && d_wr_r)) rhdr_q <= 1'b1;
-          if ((e_d_orig_v && d_orig_r) || (e_d_rd_v && d_rd_r)) rcnt_q <= rcnt_q + 3'd1;
-          if (r_out_done) rs_q <= R_IDLE;
-        end
-        default: rs_q <= R_IDLE;
+        default: ri_s_q <= RI_IDLE;
       endcase
+
+      // Stage 3: RX Egress (pop from u_rgcm or plaintext bypass, stream to d_*)
+      if (r_check) begin
+        rmeta_rd_q       <= gf_inc(rmeta_rd_q);
+        rx_kd_inflight_q <= 1'b0;
+        if (!rx_failed[rm_head.p] && !r_tag_bad && !r_consume) begin
+          ro_v_q             <= 1'b1;
+          ro_b_q             <= apply(rm_head.txn, rg_out);
+          ro_b_q.rq.auth_tag <= '0;
+          ro_b_q.rd.auth_tag <= '0;
+          ro_b_q.wr.auth_tag <= '0;
+          ro_cnt_q           <= '0;
+          ro_hdr_q           <= 1'b0;
+        end
+      end else if (r_plain_go) begin
+        ro_v_q   <= 1'b1;
+        ro_b_q   <= ri_b_q;
+        ro_cnt_q <= '0;
+        ro_hdr_q <= 1'b0;
+      end else if (ro_v_q) begin
+        if ((e_d_req_v && d_req_r) || (e_d_wr_v && d_wr_r)) ro_hdr_q <= 1'b1;
+        if ((e_d_orig_v && d_orig_r) || (e_d_rd_v && d_rd_r)) ro_cnt_q <= ro_cnt_q + 3'd1;
+        if (r_out_done) ro_v_q <= 1'b0;
+      end
     end
   end
 
   // ================================================================== per-peer state updates
-  logic t_gcm_go, r_gcm_go;
-  assign t_gcm_go = tg_start;
-  assign r_gcm_go = rg_start;
+  logic swap_last_done;
+  assign swap_last_done = t_out_done && !to_plain_q && (to_post_q == P_SWWR)
+                          && tx_nxt_swap[to_p_q] && !swap_queued[to_p_q]
+                          && ((swap_pend & ~(NPEER'(1) << to_p_q)) == '0);
 
   always_ff @(posedge clk) begin
     if (!rst_n || !en) begin
-      started      <= 1'b0;
-      init_pend    <= '0;
-      tx_nxt_v     <= '0;
-      rx_nxt_v     <= '0;
-      tx_nxt_swap  <= '0;
-      rx_nxt_swap  <= '0;
-      tx_mk        <= '0;
-      rx_mk        <= '0;
-      tx_stage     <= '0;
-      rx_stage     <= '0;
-      swap_pend    <= '0;
-      swap_queued  <= '0;
-      swap_tmr_q   <= '0;
-      swap_arm_q   <= 1'b0;
-      tag_plain    <= '0;
-      rx_failed    <= '0;
-      jf           <= '0;
-      kj_v_q       <= 1'b0;
-      st_rolls     <= '0;
-      st_swaps     <= '0;
-      st_auth_fail <= '0;
-      st_err       <= '0;
+      started         <= 1'b0;
+      init_pend       <= '0;
+      tx_nxt_v        <= '0;
+      rx_nxt_v        <= '0;
+      tx_nxt_swap     <= '0;
+      rx_nxt_swap     <= '0;
+      tx_mk           <= '0;
+      rx_mk           <= '0;
+      tx_stage        <= '0;
+      rx_stage        <= '0;
+      swap_pend       <= '0;
+      swap_queued     <= '0;
+      swap_tmr_q      <= '0;
+      swap_arm_q      <= 1'b0;
+      swap_to_tmr_q   <= '0;
+      swap_to_arm_q   <= 1'b0;
+      st_swap_timeout <= 1'b0;
+      tag_plain       <= '0;
+      rx_failed       <= '0;
+      jf              <= '0;
+      kj_v_q          <= 1'b0;
+      st_rolls        <= '0;
+      st_swaps        <= '0;
+      st_auth_fail    <= '0;
+      st_err          <= '0;
     end else if (start) begin
-      started     <= 1'b1;
-      init_pend   <= {cfg_peer_en, cfg_peer_en};
-      tx_nxt_v    <= '0;
-      rx_nxt_v    <= '0;
-      tx_nxt_swap <= '0;
-      rx_nxt_swap <= '0;
-      tx_mk       <= '0;
-      rx_mk       <= '0;
-      tx_stage    <= '0;
-      rx_stage    <= '0;
-      swap_pend   <= '0;
-      swap_queued <= '0;
-      swap_tmr_q  <= '0;
-      swap_arm_q  <= 1'b0;
-      tag_plain   <= '0;
-      rx_failed   <= '0;
-      jf          <= '0;
-      kj_v_q      <= 1'b0;
+      started         <= 1'b1;
+      init_pend       <= {cfg_peer_en, cfg_peer_en};
+      tx_nxt_v        <= '0;
+      rx_nxt_v        <= '0;
+      tx_nxt_swap     <= '0;
+      rx_nxt_swap     <= '0;
+      tx_mk           <= '0;
+      rx_mk           <= '0;
+      tx_stage        <= '0;
+      rx_stage        <= '0;
+      swap_pend       <= '0;
+      swap_queued     <= '0;
+      swap_tmr_q      <= '0;
+      swap_arm_q      <= 1'b0;
+      swap_to_tmr_q   <= '0;
+      swap_to_arm_q   <= 1'b0;
+      st_swap_timeout <= 1'b0;
+      tag_plain       <= '0;
+      rx_failed       <= '0;
+      jf              <= '0;
+      kj_v_q          <= 1'b0;
       for (int p = 0; p < NPEER; p++) begin
         tx_epoch[p] <= '0;
         rx_epoch[p] <= '0;
@@ -955,46 +1136,46 @@ module sec_port
       if (t_go_acc && !ta_peer[PW]) st_err[0] <= 1'b1;
       if (t_go_acc && ta_sel == 2'd0 && a_req.tag >= TAG_SEC_BASE) st_err[1] <= 1'b1;
       if (t_go_acc && ta_sel == 2'd0 && a_req.tag < TAG_SEC_BASE) tag_plain[a_req.tag] <= !ta_peer[PW];
-      if (t_gcm_go) begin
-        tx_ctr[tp_q][tsm_q] <= tx_ctr[tp_q][tsm_q] + 32'd1;
-        if (tacc_q) tx_used[tp_q] <= tx_used[tp_q] + 32'd1;
-        if (tb_q.kind == K_REQ) tag_peer[tb_q.rq.tag] <= tp_q;
+      if (tg_start) begin
+        tx_ctr[ti_p_q][ti_sm_q] <= tx_ctr[ti_p_q][ti_sm_q] + 32'd1;
+        if (ti_acc_q) tx_used[ti_p_q] <= tx_used[ti_p_q] + 32'd1;
+        if (ti_b_q.kind == K_REQ) tag_peer[ti_b_q.rq.tag] <= ti_p_q;
       end
-      if (t_out_done && !tplain_q) begin
-        case (tpost_q)
+      if (t_out_done && !to_plain_q) begin
+        case (to_post_q)
           P_SWREQ: begin
-            tx_key[tp_q][S_REQ] <= tx_nxt[tp_q];
-            tx_ctr[tp_q][S_REQ] <= '0;
-            tx_stage[tp_q]      <= 2'd1;
-            tx_used[tp_q]       <= '0;
-            st_rolls            <= st_rolls + 16'd1;
+            tx_key[to_p_q][S_REQ] <= tx_nxt[to_p_q];
+            tx_ctr[to_p_q][S_REQ] <= '0;
+            tx_stage[to_p_q]      <= 2'd1;
+            tx_used[to_p_q]       <= '0;
+            st_rolls              <= st_rolls + 16'd1;
           end
           P_SWRD: begin
-            tx_key[tp_q][S_RD] <= tx_nxt[tp_q];
-            tx_ctr[tp_q][S_RD] <= '0;
+            tx_key[to_p_q][S_RD] <= tx_nxt[to_p_q];
+            tx_ctr[to_p_q][S_RD] <= '0;
           end
           P_SWWR: begin                      // flow done: advance the epoch, precompute the next key
-            tx_key[tp_q][S_WR] <= tx_nxt[tp_q];
-            tx_ctr[tp_q][S_WR] <= '0;
-            tx_stage[tp_q]     <= 2'd0;
-            tx_nxt_v[tp_q]     <= 1'b0;
-            if (tx_nxt_swap[tp_q]) begin
-              tx_mk[tp_q]       <= !tx_mk[tp_q];
-              tx_epoch[tp_q]    <= '0;
-              tx_nxt_swap[tp_q] <= 1'b0;
-              swap_pend[tp_q]   <= 1'b0;
-              if ((swap_pend & ~(NPEER'(1) << tp_q)) == '0) st_swaps <= st_swaps + 16'd1;
-              if (swap_queued[tp_q]) begin
-                swap_queued[tp_q] <= 1'b0;
-                swap_pend[tp_q]   <= 1'b1;
-                tx_nxt_swap[tp_q] <= 1'b1;
-                tx_used[tp_q]     <= cfg_threshold;
+            tx_key[to_p_q][S_WR] <= tx_nxt[to_p_q];
+            tx_ctr[to_p_q][S_WR] <= '0;
+            tx_stage[to_p_q]     <= 2'd0;
+            tx_nxt_v[to_p_q]     <= 1'b0;
+            if (tx_nxt_swap[to_p_q]) begin
+              tx_mk[to_p_q]       <= !tx_mk[to_p_q];
+              tx_epoch[to_p_q]    <= '0;
+              tx_nxt_swap[to_p_q] <= 1'b0;
+              swap_pend[to_p_q]   <= 1'b0;
+              if ((swap_pend & ~(NPEER'(1) << to_p_q)) == '0) st_swaps <= st_swaps + 16'd1;
+              if (swap_queued[to_p_q]) begin
+                swap_queued[to_p_q] <= 1'b0;
+                swap_pend[to_p_q]   <= 1'b1;
+                tx_nxt_swap[to_p_q] <= 1'b1;
+                tx_used[to_p_q]     <= cfg_threshold;
               end
             end else begin
-              tx_epoch[tp_q] <= tx_epoch[tp_q] + 32'd1;
-              if (swap_pend[tp_q] || swap_fire) begin   // a swap asked during this flow: next flow swaps
-                tx_nxt_swap[tp_q] <= 1'b1;
-                tx_used[tp_q]     <= cfg_threshold;
+              tx_epoch[to_p_q] <= tx_epoch[to_p_q] + 32'd1;
+              if (swap_pend[to_p_q] || swap_fire) begin   // a swap asked during this flow: next flow swaps
+                tx_nxt_swap[to_p_q] <= 1'b1;
+                tx_used[to_p_q]     <= cfg_threshold;
               end
             end
           end
@@ -1008,45 +1189,49 @@ module sec_port
         rx_nxt_v[rq_peer[PW-1:0]]    <= 1'b0;
       end
       if (r_go && ra_sel == 2'd0 && !rq_peer[PW]) st_err[0] <= 1'b1;
-      if (r_gcm_go) rx_ctr[rp_q][rsm_q] <= rx_ctr[rp_q][rsm_q] + 32'd1;
+      if (rg_start) rx_ctr[ri_p_q][ri_sm_q] <= rx_ctr[ri_p_q][ri_sm_q] + 32'd1;
       if (r_check) begin
-        if (r_tag_bad) begin
-          rx_failed[rp_q] <= 1'b1;
-          st_auth_fail    <= st_auth_fail + 16'd1;
+        if (rx_failed[rm_head.p]) begin
+          // peer already stopped by an earlier in-flight failure: drop silently
+        end else if (r_tag_bad) begin
+          rx_failed[rm_head.p] <= 1'b1;
+          st_auth_fail         <= st_auth_fail + 16'd1;
         end else if (r_kr_req) begin         // B RX: switch the request stream, answer, ask for the read stream
-          rx_key[rp_q][S_REQ] <= rx_nxt[rp_q];
-          rx_ctr[rp_q][S_REQ] <= '0;
-          rx_stage[rp_q]      <= 2'd1;
-          jf[rp_q][J_WR7FD]   <= 1'b1;
-          jf[rp_q][J_REQ7FE]  <= 1'b1;
-          jtag[rp_q][0]       <= rb_q.rq.tag;
+          rx_key[rm_head.p][S_REQ] <= rx_nxt[rm_head.p];
+          rx_ctr[rm_head.p][S_REQ] <= '0;
+          rx_stage[rm_head.p]      <= 2'd1;
+          jf[rm_head.p][J_WR7FD]   <= 1'b1;
+          jf[rm_head.p][J_REQ7FE]  <= 1'b1;
+          jtag[rm_head.p][0]       <= rm_head.txn.rq.tag;
         end else if (r_kr_rd) begin
-          jf[rp_q][J_RD7FE] <= 1'b1;
-          jtag[rp_q][1]     <= rb_q.rq.tag;
+          jf[rm_head.p][J_RD7FE] <= 1'b1;
+          jtag[rm_head.p][1]     <= rm_head.txn.rq.tag;
         end else if (r_kr_wr) begin
-          jf[rp_q][J_WR7FF] <= 1'b1;
-          jtag[rp_q][2]     <= rb_q.rq.tag;
+          jf[rm_head.p][J_WR7FF] <= 1'b1;
+          jtag[rm_head.p][2]     <= rm_head.txn.rq.tag;
         end else if (r_kr_rsp_rd) begin      // B RX: switch the read stream, ask for the write stream
-          rx_key[rp_q][S_RD]  <= rx_nxt[rp_q];
-          rx_ctr[rp_q][S_RD]  <= '0;
-          rx_stage[rp_q]      <= 2'd2;
-          jf[rp_q][J_REQ7FF]  <= 1'b1;
+          rx_key[rm_head.p][S_RD]  <= rx_nxt[rm_head.p];
+          rx_ctr[rm_head.p][S_RD]  <= '0;
+          rx_stage[rm_head.p]      <= 2'd2;
+          jf[rm_head.p][J_REQ7FF]  <= 1'b1;
         end else if (r_kr_rsp_wr) begin      // B RX: switch the write stream, flow done
-          rx_key[rp_q][S_WR] <= rx_nxt[rp_q];
-          rx_ctr[rp_q][S_WR] <= '0;
-          rx_stage[rp_q]     <= 2'd0;
-          rx_nxt_v[rp_q]     <= 1'b0;
-          if (rx_nxt_swap[rp_q]) begin
-            rx_mk[rp_q]       <= !rx_mk[rp_q];
-            rx_epoch[rp_q]    <= '0;
-            rx_nxt_swap[rp_q] <= 1'b0;
+          rx_key[rm_head.p][S_WR] <= rx_nxt[rm_head.p];
+          rx_ctr[rm_head.p][S_WR] <= '0;
+          rx_stage[rm_head.p]     <= 2'd0;
+          rx_nxt_v[rm_head.p]     <= 1'b0;
+          if (rx_nxt_swap[rm_head.p]) begin
+            rx_mk[rm_head.p]       <= !rx_mk[rm_head.p];
+            rx_epoch[rm_head.p]    <= '0;
+            rx_nxt_swap[rm_head.p] <= 1'b0;
           end else begin
-            rx_epoch[rp_q] <= rx_epoch[rp_q] + 32'd1;
+            rx_epoch[rm_head.p] <= rx_epoch[rm_head.p] + 32'd1;
           end
         end
       end
 
-      // ---- SW key swap (CS 8.5.7.4.2): optional cfg_swap_delay timer, queued if swap already active
+      // ---- SW key swap Timer 1 (delay window) & Timer 2 (completion timeout) (CS 8.5.7.4.2)
+      if (swap_req) st_swap_timeout <= 1'b0;
+
       if (swap_req && cfg_swap_delay != 16'd0) begin
         swap_arm_q <= 1'b1;
         swap_tmr_q <= cfg_swap_delay;
@@ -1054,6 +1239,7 @@ module sec_port
         if (swap_tmr_q <= 16'd1) swap_arm_q <= 1'b0;
         else swap_tmr_q <= swap_tmr_q - 16'd1;
       end
+
       if (swap_fire) begin
         for (int p = 0; p < NPEER; p++) begin
           if (cfg_peer_en[p]) begin
@@ -1061,13 +1247,37 @@ module sec_port
               swap_queued[p] <= 1'b1;
             end else begin
               swap_pend[p] <= 1'b1;
-              if (tx_stage[p] == 2'd0 && !(t_out_done && tp_q == PW'(p) && tpost_q == P_SWREQ)) begin
+              if (tx_stage[p] == 2'd0
+                  && !(t_out_done && !to_plain_q && to_p_q == PW'(p) && to_post_q == P_SWREQ)) begin
                 tx_nxt_swap[p] <= 1'b1;
                 tx_nxt_v[p]    <= 1'b0;
                 tx_used[p]     <= cfg_threshold;
               end
             end
           end
+        end
+        if ((|cfg_peer_en) && (cfg_swap_timeout != 16'd0)) begin
+          swap_to_arm_q <= 1'b1;
+          swap_to_tmr_q <= cfg_swap_timeout;
+        end
+      end else if (swap_last_done || ((swap_pend == '0) && !swap_arm_q)) begin
+        swap_to_arm_q <= 1'b0;
+      end else if (swap_to_arm_q) begin
+        if (swap_to_tmr_q <= 16'd1) begin
+          swap_to_arm_q <= 1'b0;
+          if (|swap_pend) begin
+            st_swap_timeout <= 1'b1;
+            swap_pend       <= '0;
+            swap_queued     <= '0;
+            for (int p = 0; p < NPEER; p++) begin
+              if (tx_stage[p] == 2'd0) begin
+                tx_nxt_swap[p] <= 1'b0;
+                tx_nxt_v[p]    <= 1'b0;
+              end
+            end
+          end
+        end else begin
+          swap_to_tmr_q <= swap_to_tmr_q - 16'd1;
         end
       end
     end

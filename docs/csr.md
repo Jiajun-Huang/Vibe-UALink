@@ -147,6 +147,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 |  |  | 1 | sec_enc | rw | 1 | encryption |
 |  |  | 2 | sec_auth | rw | 1 | authentication |
 |  |  | 3 | sec_pcrc | rw | 0 | PCRC (8.5.13), with authentication |
+|  |  | 4 | sec_link_mode | rw | 0 | hop-by-hop link security mode for switch/INC links (CS 8.6) |
 |  |  | 8 | sec_start | wp | 0 | derive the initial keys from master key 0 (8.5.8) |
 |  |  | 9 | sec_swap | wp | 0 | SW key swap (8.5.7.4.2): every pair moves to the other master key |
 | 0x404 | SEC_THRESHOLD | 31:0 | sec_threshold | rw | 4294967295 | Transactions per derived key before a KeyDerive flow (8.5.7.4) |
@@ -159,11 +160,14 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x410 | SEC_STATUS | 3:0 | sec_ready | ro |  | UALinkSec status. per port: keys derived |
 |  |  | 11:4 | sec_failed | ro |  | per port, 2 bits (per peer): source stopped after an integrity failure (8.5.11) |
 |  |  | 19:12 | sec_err | ro |  | per port, 2 bits: [0] unknown peer, [1] reserved tag used by the accelerator |
+|  |  | 23:20 | sec_swap_active | ro |  | per port: key swap in progress (delay window or pending completion) |
+|  |  | 27:24 | sec_swap_to | ro |  | per port: sticky key swap completion timeout (CS 8.5.7.4.2) |
 | 0x414 | SEC_SWAPS | 15:0 | sec_swaps0 | ro |  | Key swaps completed (ports 0-1). port 0 |
 |  |  | 31:16 | sec_swaps1 | ro |  | port 1 |
 | 0x418 | SEC_SWAPS2 | 15:0 | sec_swaps2 | ro |  | Key swaps completed (ports 2-3). port 2 |
 |  |  | 31:16 | sec_swaps3 | ro |  | port 3 |
-| 0x41C | SEC_SWAP_DELAY | 15:0 | sec_swap_delay | rw | 0 | UALinkSec key swap window delay in cycles (CS 8.5.7.4.2; 0 = immediate) |
+| 0x41C | SEC_SWAP_DELAY | 15:0 | sec_swap_delay | rw | 0 | UALinkSec key swap window delay and completion timeout in cycles (CS 8.5.7.4.2; 0 = immediate / disabled) |
+|  |  | 31:16 | sec_swap_timeout | rw | 0 | key swap completion timeout in cycles (CS 8.5.7.4.2; 0 = disabled) |
 | 0x420 | SEC_CNT_P0 | 15:0 | sec_rolls0 | ro |  | UALinkSec counters of port 0. KeyDerive flows started |
 |  |  | 31:16 | sec_auth_fail0 | ro |  | integrity failures |
 | 0x424 | SEC_CNT_P1 | 15:0 | sec_rolls1 | ro |  | UALinkSec counters of port 1. KeyDerive flows started |

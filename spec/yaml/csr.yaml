@@ -260,6 +260,7 @@ registers:
       - {name: sec_enc, lsb: 1, width: 1, access: rw, reset: 1, desc: "encryption"}
       - {name: sec_auth, lsb: 2, width: 1, access: rw, reset: 1, desc: "authentication"}
       - {name: sec_pcrc, lsb: 3, width: 1, access: rw, desc: "PCRC (8.5.13), with authentication"}
+      - {name: sec_link_mode, lsb: 4, width: 1, access: rw, desc: "hop-by-hop link security mode for switch/INC links (CS 8.6)"}
       - {name: sec_start, lsb: 8, width: 1, access: wp, desc: "derive the initial keys from master key 0 (8.5.8)"}
       - {name: sec_swap, lsb: 9, width: 1, access: wp, desc: "SW key swap (8.5.7.4.2): every pair moves to the other master key"}
   - name: SEC_THRESHOLD
@@ -283,6 +284,8 @@ registers:
       - {name: sec_ready, lsb: 0, width: 4, access: ro, src: "sec_stat.ready", desc: "per port: keys derived"}
       - {name: sec_failed, lsb: 4, width: 8, access: ro, src: "sec_stat.failed", desc: "per port, 2 bits (per peer): source stopped after an integrity failure (8.5.11)"}
       - {name: sec_err, lsb: 12, width: 8, access: ro, src: "sec_stat.err", desc: "per port, 2 bits: [0] unknown peer, [1] reserved tag used by the accelerator"}
+      - {name: sec_swap_active, lsb: 20, width: 4, access: ro, src: "sec_stat.swap_active", desc: "per port: key swap in progress (delay window or pending completion)"}
+      - {name: sec_swap_to, lsb: 24, width: 4, access: ro, src: "sec_stat.swap_timeout", desc: "per port: sticky key swap completion timeout (CS 8.5.7.4.2)"}
   - name: SEC_SWAPS
     addr: 0x414
     desc: Key swaps completed (ports 0-1)
@@ -297,9 +300,10 @@ registers:
       - {name: sec_swaps3, lsb: 16, width: 16, access: ro, src: "sec_stat.swaps[3]", desc: "port 3"}
   - name: SEC_SWAP_DELAY
     addr: 0x41C
-    desc: UALinkSec key swap window delay in cycles (CS 8.5.7.4.2; 0 = immediate)
+    desc: UALinkSec key swap window delay and completion timeout in cycles (CS 8.5.7.4.2; 0 = immediate / disabled)
     fields:
       - {name: sec_swap_delay, lsb: 0, width: 16, access: rw, reset: 0}
+      - {name: sec_swap_timeout, lsb: 16, width: 16, access: rw, reset: 0, desc: "key swap completion timeout in cycles (CS 8.5.7.4.2; 0 = disabled)"}
   - name: SEC_CNT_P{i}
     repeat: 4
     addr: 0x420

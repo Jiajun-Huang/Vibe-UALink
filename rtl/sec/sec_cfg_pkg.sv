@@ -7,9 +7,11 @@ package sec_cfg_pkg;
     logic                          enc;             // encryption
     logic                          auth;            // authentication
     logic                          pcrc;            // PCRC (with authentication)
+    logic                          link_mode;       // CS 8.6 hop-by-hop switch link mode (all traffic -> peer 0)
     logic                          start;           // pulse: derive the initial keys
     logic                          swap;            // pulse: SW key swap
     logic [15:0]                   swap_delay;      // CS 8.5.7.4.2 swap window delay in cycles (0 = immediate)
+    logic [15:0]                   swap_timeout;    // CS 8.5.7.4.2 swap completion timeout in cycles (0 = disabled)
     logic [31:0]                   threshold;       // transactions per derived key
     logic [9:0]                    acc_id;          // this accelerator's ID (normally CFG.cfg_dev_id)
     logic [SEC_NPEER-1:0][9:0]     peer_id;
@@ -19,6 +21,8 @@ package sec_cfg_pkg;
   } sec_cfg_t;
 
   typedef struct packed {
+    logic [3:0]                    swap_timeout;    // per port: sticky swap completion timeout (CS 8.5.7.4.2)
+    logic [3:0]                    swap_active;     // per port: swap in progress (delay window or pending)
     logic [3:0]                    ready;           // per port: initial keys derived
     logic [3:0][SEC_NPEER-1:0]     failed;          // per port and peer: source stopped (integrity failure)
     logic [3:0][1:0]               err;             // per port: [0] unknown peer, [1] reserved tag used

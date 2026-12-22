@@ -137,7 +137,7 @@ module ualink_accel
   logic [8:0]        irq_en, irq_status;
   logic [21:0]       par_err_log;
   logic              lw_nack0, lw_nack1, lw_nack2, lw_nack3;
-  logic [15:0]       sec_swap_delay;
+  logic [15:0]       sec_swap_delay, sec_swap_timeout;
   logic [NP-1:0]     lw_busy, lw_lock, lw_nack, link_up, tl_peer_init_done;
   logic [NP-1:0][3:0] lw_tgt, lw_cur, dl_res_err;
   logic [NP-1:0][1:0][2:0] dl_sub_state;
@@ -161,7 +161,7 @@ module ualink_accel
                      ext_ctl_err: par_ctl_err, ext_poison: par_poison};
 
   // ---------------- UALinkSec configuration (SEC_* registers; the master keys are write-only)
-  logic        sec_en, sec_enc, sec_auth, sec_pcrc, sec_start, sec_swap;
+  logic        sec_en, sec_enc, sec_auth, sec_pcrc, sec_link_mode, sec_start, sec_swap;
   logic [31:0] sec_threshold;
   logic [9:0]  sec_peer_id0, sec_peer_id1, sec_peer_port0, sec_peer_port1;
   logic        sec_peer_en0, sec_peer_en1;
@@ -174,9 +174,11 @@ module ualink_accel
     sec_cfg.enc               = sec_enc;
     sec_cfg.auth              = sec_auth;
     sec_cfg.pcrc              = sec_pcrc;
+    sec_cfg.link_mode         = sec_link_mode;
     sec_cfg.start             = sec_start;
     sec_cfg.swap              = sec_swap;
     sec_cfg.swap_delay        = sec_swap_delay;
+    sec_cfg.swap_timeout      = sec_swap_timeout;
     sec_cfg.threshold         = sec_threshold;
     sec_cfg.acc_id            = cfg_dev_id;
     sec_cfg.peer_id[0]        = sec_peer_id0;
@@ -261,7 +263,8 @@ module ualink_accel
       .dl_ev(dl_ev_r), .tl_err(tl_err_r), .upli_err, .rs_link_fault(rs_link_fault_r), .rs_err(rs_err_r),
       .pl_off, .tx_uerr, .pcs_lock(pcs_lock_r), .fec_corr_cw(corr_r), .fec_uncorr_cw(uncorr_r),
       .fec_corr_sym(sym_r), .ras_stat, .par_err, .irq,
-      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_start, .sec_swap, .sec_swap_delay, .sec_threshold,
+      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_link_mode, .sec_start, .sec_swap,
+      .sec_swap_delay, .sec_swap_timeout, .sec_threshold,
       .sec_peer_id0, .sec_peer_id1,
       .sec_peer_port0, .sec_peer_port1, .sec_peer_en0, .sec_peer_en1,
       .sec_mk0, .sec_mk1, .sec_mk2, .sec_mk3, .sec_mk4, .sec_mk5, .sec_mk6,

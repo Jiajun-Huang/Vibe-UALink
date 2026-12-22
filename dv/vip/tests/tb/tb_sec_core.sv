@@ -32,13 +32,28 @@ module tb_sec_core (
     output logic           g_busy,
     output logic           g_done,
     output logic [2367:0]  g_out,
-    output logic [63:0]    g_tag
+    output logic [63:0]    g_tag,
+    input  logic           gp_start,
+    input  logic           gp_out_ready,
+    output logic           gp_in_ready,
+    output logic           gp_active,
+    output logic           gp_done,
+    output logic [2367:0]  gp_out,
+    output logic [63:0]    gp_tag
 );
-  sec_gcm #(.AADB(32), .MSGB(296)) u_gcm (
+  /* verilator lint_off PINCONNECTEMPTY */
+  sec_gcm #(.AADB(32), .MSGB(296), .NFLIGHT(1)) u_gcm (
       .clk, .rst_n, .start(g_start), .encrypt(g_encrypt), .enc_en(g_enc_en), .pcrc_en(g_pcrc_en), .key(g_key),
       .iv(g_iv), .aad(g_aad), .aad_len(g_aad_len), .msg(g_msg), .mask(g_mask), .msg_len(g_msg_len),
-      .busy(g_busy), .done(g_done), .out(g_out), .tag(g_tag)
+      .out_ready(1'b1), .in_ready(), .active(), .busy(g_busy), .done(g_done), .out(g_out), .tag(g_tag)
   );
+  sec_gcm #(.AADB(32), .MSGB(296), .NFLIGHT(4)) u_gcm_pipe (
+      .clk, .rst_n, .start(gp_start), .encrypt(g_encrypt), .enc_en(g_enc_en), .pcrc_en(g_pcrc_en), .key(g_key),
+      .iv(g_iv), .aad(g_aad), .aad_len(g_aad_len), .msg(g_msg), .mask(g_mask), .msg_len(g_msg_len),
+      .out_ready(gp_out_ready), .in_ready(gp_in_ready), .active(gp_active), .busy(), .done(gp_done),
+      .out(gp_out), .tag(gp_tag)
+  );
+  /* verilator lint_on PINCONNECTEMPTY */
   sec_aes256 #(.IDW(8)) u_aes (.clk, .rst_n, .in_valid(aes_in_valid), .in_key(aes_key), .in_blk(aes_blk),
                                .in_id(aes_id), .out_valid(aes_out_valid), .out_blk(aes_out), .out_id(aes_out_id));
   sec_kdf u_kdf (.clk, .rst_n, .start(kdf_start), .master(kdf_master), .context_x(kdf_ctx), .busy(kdf_busy),

@@ -73,7 +73,8 @@ async def upli_out_rsp_isolate_pool(dut):
 async def sec_port_spec(dut):
     """CS 8.5.1.1 / 8.5.7.8: unconfigured-peer response bypasses R_GCM; reserved tag >=0x7C0 is blocked."""
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "start", "swap_req", "cfg_swap_delay",
+    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "cfg_link_mode", "start", "swap_req",
+              "cfg_swap_delay", "cfg_swap_timeout",
               "cfg_acc_id", "cfg_port_num", "cfg_peer_id", "cfg_peer_port", "cfg_peer_en",
               "cfg_threshold", "cfg_master",
               "a_req_v", "a_req", "a_orig_v", "a_orig", "a_rd_v", "a_rd", "a_wr_v", "a_wr",
@@ -235,3 +236,82 @@ class SecPortSpecTest(BlockTest):
 @pyuvm.test()
 class CsrLwNackStickyTest(BlockTest):
     BODY = staticmethod(csr_lw_nack_sticky)
+
+
+# ====================================================================== 5. Dual UALinkSec Hardware Swap Timers
+async def sec_swap_timers(dut):
+    """CS 8.5.7.4.2: Timer 1 (cfg_swap_delay) delays swap KeyDerive; Timer 2 (cfg_swap_timeout) flags stalled peer."""
+    cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "cfg_link_mode", "start", "swap_req",
+              "cfg_swap_delay", "cfg_swap_timeout",
+              "cfg_acc_id", "cfg_port_num", "cfg_peer_id", "cfg_peer_port", "cfg_peer_en",
+              "cfg_threshold", "cfg_master",
+              "a_req_v", "a_req", "a_orig_v", "a_orig", "a_rd_v", "a_rd", "a_wr_v", "a_wr",
+              "r_req_v", "r_req", "r_orig_v", "r_orig", "r_rd_v", "r_rd", "r_wr_v", "r_wr"):
+        getattr(dut, s).value = 0
+    for s in ("t_req_r", "t_orig_r", "t_rd_r", "t_wr_r", "d_req_r", "d_orig_r", "d_rd_r", "d_wr_r"):
+        getattr(dut, s).value = 1
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 3)
+    await FallingEdge(dut.clk)
+    dut.rst_n.value = 1
+
+    dut.en.value = 1
+    dut.cfg_enc.value = 1
+    dut.cfg_auth.value = 1
+    dut.cfg_acc_id.value = 3
+    dut.cfg_port_num.value = 0
+    dut.cfg_peer_id.value = 7
+    dut.cfg_peer_port.value = 0
+    dut.cfg_peer_en.value = 0b01
+    dut.cfg_threshold.value = 1000
+    dut.cfg_master.value = (0xA5 << 256) | 0x5A
+    dut.cfg_swap_delay.value = 16
+    dut.cfg_swap_timeout.value = 180
+    dut.start.value = 1
+    await FallingEdge(dut.clk)
+    dut.start.value = 0
+    for _ in range(600):
+        await FallingEdge(dut.clk)
+        if int(dut.ready.value):
+            break
+    assert int(dut.ready.value) == 1, "sec_port never became ready"
+    # Allow precomputed next key to finish (~75 cycles) so only swap timers govern timing
+    await ClockCycles(dut.clk, 180)
+    await FallingEdge(dut.clk)
+    assert int(dut.st_swap_active.value) == 0 and int(dut.st_swap_timeout.value) == 0
+
+    # Pulse swap_req: Timer 1 (16 cycles) must hold off swap start while st_swap_active=1
+    dut.swap_req.value = 1
+    await FallingEdge(dut.clk)
+    dut.swap_req.value = 0
+    assert int(dut.st_swap_active.value) == 1, "st_swap_active did not assert on delayed swap_req"
+
+    kr_cycle = None
+    to_cycle = None
+    for cyc in range(1, 300):
+        if int(dut.t_req_v.value) and kr_cycle is None:
+            hdr = UpliReq.unpack(int(dut.t_req.value))
+            assert hdr.cmd == int(ReqCmd.UPLI_WRITE_MSG) and (hdr.attr & 1) == 1, f"expected swap KEYROLL_REQ, got {hdr}"
+            kr_cycle = cyc
+        if int(dut.st_swap_timeout.value) and to_cycle is None:
+            to_cycle = cyc
+            break
+        await FallingEdge(dut.clk)
+
+    assert kr_cycle is not None and kr_cycle > 16, \
+        f"Timer 1 failed: swap KEYROLL_REQ emitted at cycle {kr_cycle} before 16-cycle swap_delay"
+    assert to_cycle is not None and 185 <= to_cycle <= 215, \
+        f"Timer 2 failed: st_swap_timeout fired at cycle {to_cycle} (expected ~16 + 180 = 196)"
+    assert int(dut.st_swap_active.value) == 0, "st_swap_active did not clear after swap timeout cleanup"
+
+    # Pulsing swap_req again clears sticky st_swap_timeout
+    dut.swap_req.value = 1
+    await FallingEdge(dut.clk)
+    dut.swap_req.value = 0
+    assert int(dut.st_swap_timeout.value) == 0, "sticky st_swap_timeout did not clear on new swap_req"
+
+
+@pyuvm.test()
+class SecSwapTimersTest(BlockTest):
+    BODY = staticmethod(sec_swap_timers)

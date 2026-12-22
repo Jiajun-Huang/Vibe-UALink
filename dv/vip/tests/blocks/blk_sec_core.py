@@ -11,7 +11,7 @@ from ualink.sec import crypto as c
 
 async def setup(dut):
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for n in ("aes_in_valid", "kdf_start", "g_start"):
+    for n in ("aes_in_valid", "kdf_start", "g_start", "gp_start", "gp_out_ready"):
         getattr(dut, n).value = 0
     dut.rst_n.value = 0
     for _ in range(3):
@@ -158,3 +158,90 @@ class Gf128Test(BlockTest):
 @pyuvm.test()
 class GcmTest(BlockTest):
     BODY = staticmethod(gcm)
+
+
+async def gcm_multiflight(dut):
+    """Stream 24 mixed-size jobs through NFLIGHT=1 (serial) vs NFLIGHT=4 (pipelined): bit-exact & >=1.4x speedup."""
+    await setup(dut)
+    rng = random.Random(42)
+    jobs = []
+    for i in range(24):
+        n = rng.choice([4, 4, 16, 68, 76, 132, 280])
+        key, iv = rng.randbytes(32), rng.randbytes(12)
+        aad = rng.randbytes(rng.choice([4, 16, 20, 28]))
+        data = rng.randbytes(n)
+        mask = bytes(rng.choice([0xFF, 0xFF, 0x3F]) for _ in range(n))
+        enc, encrypt, pcrc = True, (i % 2 == 0), (i % 3 == 0)
+        if not encrypt:
+            data = bytes(a & m for a, m in zip(data, mask))
+        exp_out, exp_tag = ref_gcm(key, iv, aad, data, mask, encrypt, enc, True, pcrc)
+        jobs.append((n, key, iv, aad, data, mask, encrypt, enc, pcrc, exp_out, exp_tag))
+
+    def drive_job(job):
+        n, key, iv, aad, data, mask, encrypt, enc, pcrc, _, _ = job
+        dut.g_encrypt.value = int(encrypt)
+        dut.g_enc_en.value = int(enc)
+        dut.g_pcrc_en.value = int(pcrc)
+        dut.g_key.value = int.from_bytes(key, "big")
+        dut.g_iv.value = int.from_bytes(iv, "big")
+        dut.g_aad.value = int.from_bytes(aad, "little")
+        dut.g_aad_len.value = len(aad)
+        dut.g_msg.value = int.from_bytes(data, "little")
+        dut.g_mask.value = int.from_bytes(mask, "little")
+        dut.g_msg_len.value = n
+
+    # 1. Measure serial NFLIGHT=1 baseline
+    serial_cycles = 0
+    await FallingEdge(dut.clk)
+    for idx, job in enumerate(jobs):
+        while int(dut.g_busy.value):
+            await FallingEdge(dut.clk)
+            serial_cycles += 1
+        drive_job(job)
+        dut.g_start.value = 1
+        await FallingEdge(dut.clk)
+        serial_cycles += 1
+        dut.g_start.value = 0
+        while not int(dut.g_done.value):
+            await FallingEdge(dut.clk)
+            serial_cycles += 1
+            assert serial_cycles < 5000, "serial gcm hang"
+        n, *_, exp_out, exp_tag = job
+        got_out = int(dut.g_out.value) & ((1 << (8 * n)) - 1)
+        assert got_out == int.from_bytes(exp_out, "little") and int(dut.g_tag.value) == exp_tag, f"serial job {idx}"
+
+    # 2. Measure pipelined NFLIGHT=4 throughput (full-rate streaming + occasional backpressure check)
+    pipe_cycles = 0
+    tx_i = 0
+    rx_i = 0
+    dut.gp_out_ready.value = 1
+    while rx_i < len(jobs):
+        # Apply 1-cycle backpressure on job 5 to exercise out_ready stalling while ring is full
+        hold = (rx_i == 5 and int(dut.gp_done.value) and pipe_cycles % 3 == 0)
+        dut.gp_out_ready.value = 0 if hold else 1
+        if tx_i < len(jobs) and int(dut.gp_in_ready.value):
+            drive_job(jobs[tx_i])
+            dut.gp_start.value = 1
+            tx_i += 1
+        else:
+            dut.gp_start.value = 0
+        if int(dut.gp_done.value) and not hold:
+            n, *_, exp_out, exp_tag = jobs[rx_i]
+            got_out = int(dut.gp_out.value) & ((1 << (8 * n)) - 1)
+            assert got_out == int.from_bytes(exp_out, "little"), f"pipe job {rx_i} data mismatch"
+            assert int(dut.gp_tag.value) == exp_tag, f"pipe job {rx_i} tag mismatch"
+            rx_i += 1
+        await FallingEdge(dut.clk)
+        pipe_cycles += 1
+        assert pipe_cycles < 5000, "pipelined gcm hang"
+    dut.gp_start.value = 0
+    dut.gp_out_ready.value = 0
+    speedup = serial_cycles / pipe_cycles
+    dut._log.info("GCM 24 jobs: serial=%d cyc, pipelined(NFLIGHT=4)=%d cyc, speedup=%.2fx",
+                  serial_cycles, pipe_cycles, speedup)
+    assert speedup >= 1.5, f"expected >=1.5x multi-flight GCM speedup, got {speedup:.2f}x ({serial_cycles} vs {pipe_cycles})"
+
+
+@pyuvm.test()
+class GcmMultiFlightTest(BlockTest):
+    BODY = staticmethod(gcm_multiflight)

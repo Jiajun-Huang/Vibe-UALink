@@ -182,6 +182,11 @@ def test_sec_port_spec():
         "blk_sec_port_spec", dict(NPEER=2), testcase=["SecPortSpecTest"])
 
 
+def test_sec_swap_timers():
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_upli_sec_ras_spec",
+        "blk_sec_swap_timers", dict(NPEER=2), testcase=["SecSwapTimersTest"])
+
+
 def test_csr_lw_nack_spec():
     run("tb_apb_csr", [R / "rtl/top/ualink_csr.sv", TB / "tb_apb_csr.sv"], "blk_upli_sec_ras_spec",
         "blk_csr_lw_nack_spec", testcase=["CsrLwNackStickyTest"])

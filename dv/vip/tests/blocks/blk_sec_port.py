@@ -217,6 +217,9 @@ async def run(dut, cfg: SecCfg, n: int, swap_at: int | None = None, tamper_at: i
     dut.en.value = 0
     dut.start.value = 0
     dut.swap_req.value = 0
+    dut.cfg_link_mode.value = 0
+    dut.cfg_swap_delay.value = 0
+    dut.cfg_swap_timeout.value = 0
     dut.cfg_enc.value = int(cfg.enc)
     dut.cfg_auth.value = int(cfg.auth)
     dut.cfg_pcrc.value = int(cfg.pcrc)
@@ -288,13 +291,10 @@ async def run(dut, cfg: SecCfg, n: int, swap_at: int | None = None, tamper_at: i
     for cyc in range(400_000):
         await FallingEdge(dut.clk)
         if tamper_at is None and bits(dut.st_auth_fail):
-            rb = bits(dut.rb_q)
-            raise AssertionError(f"cycle {cyc}: RTL integrity failure, peer {bits(dut.rp_q)} stream {bits(dut.rsm_q)}; "
-                                 f"rx_stage {bits(dut.rx_stage):#x} rx_nxt_swap {bits(dut.rx_nxt_swap):#x} "
-                                 f"rx_ctr {bits(dut.rx_ctr):#x}; models rx "
+            raise AssertionError(f"cycle {cyc}: RTL integrity failure; rx_stage {bits(dut.rx_stage):#x} "
+                                 f"rx_nxt_swap {bits(dut.rx_nxt_swap):#x} rx_ctr {bits(dut.rx_ctr):#x}; models rx "
                                  f"{ {pid: [(d.stage, d.ctr) for d in p.rx.values()] for pid, p in peers.items()} } tx "
-                                 f"{ {pid: [(d.stage, d.ctr) for d in p.tx.values()] for pid, p in peers.items()} }; "
-                                 f"rb kind {(rb >> (bits(dut.rb_q).bit_length() and 0))}")
+                                 f"{ {pid: [(d.stage, d.ctr) for d in p.tx.values()] for pid, p in peers.items()} }")
         live = sum(1 for k in expected if not (stopped and k[0] == X and k[2] == "rsp" and k[1] in x_to_c))
         if issued < n and live < 24 and rng.random() < 0.3:
             issued += 1

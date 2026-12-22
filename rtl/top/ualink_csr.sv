@@ -40,6 +40,7 @@ module ualink_csr (
     output logic [0:0] sec_enc,
     output logic [0:0] sec_auth,
     output logic [0:0] sec_pcrc,
+    output logic [0:0] sec_link_mode,
     output logic [0:0] sec_start,
     output logic [0:0] sec_swap,
     output logic [31:0] sec_threshold,
@@ -50,6 +51,7 @@ module ualink_csr (
     output logic [9:0] sec_peer_port1,
     output logic [0:0] sec_peer_en1,
     output logic [15:0] sec_swap_delay,
+    output logic [15:0] sec_swap_timeout,
     output logic [31:0] sec_mk0,
     output logic [31:0] sec_mk1,
     output logic [31:0] sec_mk2,
@@ -464,6 +466,10 @@ module ualink_csr (
     else if (wr && paddr == A_SEC_CTRL) sec_pcrc <= pwdata[3:3];
   end
   always_ff @(posedge clk) begin
+    if (!rst_n) sec_link_mode <= 1'd0;
+    else if (wr && paddr == A_SEC_CTRL) sec_link_mode <= pwdata[4:4];
+  end
+  always_ff @(posedge clk) begin
     if (!rst_n) sec_start <= '0;
     else sec_start <= (wr && paddr == A_SEC_CTRL) ? pwdata[8:8] : '0;
   end
@@ -502,6 +508,10 @@ module ualink_csr (
   always_ff @(posedge clk) begin
     if (!rst_n) sec_swap_delay <= 16'd0;
     else if (wr && paddr == A_SEC_SWAP_DELAY) sec_swap_delay <= pwdata[15:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_swap_timeout <= 16'd0;
+    else if (wr && paddr == A_SEC_SWAP_DELAY) sec_swap_timeout <= pwdata[31:16];
   end
   always_ff @(posedge clk) begin
     if (!rst_n) sec_mk0 <= 32'd0;
@@ -811,6 +821,7 @@ module ualink_csr (
         prdata[1:1] = sec_enc;
         prdata[2:2] = sec_auth;
         prdata[3:3] = sec_pcrc;
+        prdata[4:4] = sec_link_mode;
       end
       A_SEC_THRESHOLD: begin
         prdata[31:0] = sec_threshold;
@@ -829,6 +840,8 @@ module ualink_csr (
         prdata[3:0] = sec_stat.ready;
         prdata[11:4] = sec_stat.failed;
         prdata[19:12] = sec_stat.err;
+        prdata[23:20] = sec_stat.swap_active;
+        prdata[27:24] = sec_stat.swap_timeout;
       end
       A_SEC_SWAPS: begin
         prdata[15:0] = sec_stat.swaps[0];
@@ -840,6 +853,7 @@ module ualink_csr (
       end
       A_SEC_SWAP_DELAY: begin
         prdata[15:0] = sec_swap_delay;
+        prdata[31:16] = sec_swap_timeout;
       end
       A_SEC_CNT_P0: begin
         prdata[15:0] = sec_stat.rolls[0];
