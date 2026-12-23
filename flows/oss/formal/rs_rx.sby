@@ -1,0 +1,33 @@
+# Receive Reconciliation Sublayer (DL/PL spec 3.2.6, 3.2.8): unbounded proof (k-induction), a bounded check
+# of link_fault with sparse sequences (its traces end on the spec property), and reachability covers.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove
+bmc
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+bmc: mode bmc
+bmc: depth 20
+cover: mode cover
+cover: depth 17
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+prove: read_slang rs_pkg.sv rs_rx.sv fv_rs_rx.sv --top fv_rs_rx -DFORMAL -DSYNTHESIS
+bmc: read_slang -G MODE=2 rs_pkg.sv rs_rx.sv fv_rs_rx.sv --top fv_rs_rx -DFORMAL -DSYNTHESIS
+cover: read_slang -G MODE=1 rs_pkg.sv rs_rx.sv fv_rs_rx.sv --top fv_rs_rx -DFORMAL -DSYNTHESIS
+prep -top fv_rs_rx
+# large case statements become ROMs, whose contents are unconstrained in the induction step: map them to logic
+memory_map -rom-only
+
+[files]
+rtl/pl/rs_pkg.sv
+rtl/pl/rs_rx.sv
+flows/oss/formal/fv_rs_rx.sv

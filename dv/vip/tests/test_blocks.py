@@ -155,6 +155,12 @@ def test_rs(np):
     run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs", f"blk_rs_np{np}", dict(NP=np, R2V=3))
 
 
+@pytest.mark.parametrize("test", ["SparseLocalFault", "GroupAfterAmPeriod"])
+def test_rs_spec(test):
+    run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs_spec", f"blk_rs_{test}", dict(NP=2, R2V=3),
+        testcase=[f"{test}Test"])
+
+
 @pytest.mark.parametrize("npl", [1, 2, 4])
 def test_pcs(npl):
     """PCS / RS-FEC below the RS, looped back through the PMA channel model."""

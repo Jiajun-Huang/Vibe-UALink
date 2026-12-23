@@ -1,0 +1,31 @@
+# Transmit Reconciliation Sublayer (DL/PL spec 3.2 - 3.3.7): unbounded proof (k-induction)
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove_p1 prove p1
+prove_p2 prove p2
+group
+
+[options]
+prove: mode prove
+prove: depth 12
+group: mode prove
+
+[engines]
+group: abc pdr
+prove: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+p1: read_slang -G NP=1 ualink_fifo.sv rs_pkg.sv rs_tx.sv fv_rs_tx.sv --top fv_rs_tx -DFORMAL -DSYNTHESIS
+p2: read_slang -G NP=2 ualink_fifo.sv rs_pkg.sv rs_tx.sv fv_rs_tx.sv --top fv_rs_tx -DFORMAL -DSYNTHESIS
+group: read_slang -G NP=1 -G AM_PERIOD=4 -G RAM_PERIOD=2 -G RM_PERIOD=4 -G GROUP=2 -G GRP_ONLY=1 ualink_fifo.sv rs_pkg.sv rs_tx.sv fv_rs_tx.sv --top fv_rs_tx -DFORMAL -DSYNTHESIS
+prep -top fv_rs_tx
+# large case statements become ROMs, whose contents are unconstrained in the induction step: map them to logic
+memory_map -rom-only
+
+[files]
+rtl/common/ualink_fifo.sv
+rtl/pl/rs_pkg.sv
+rtl/pl/rs_tx.sv
+flows/oss/formal/fv_rs_tx.sv
