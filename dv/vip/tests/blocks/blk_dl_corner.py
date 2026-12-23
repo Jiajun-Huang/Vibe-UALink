@@ -130,12 +130,14 @@ async def dl_pacing_per_port(dut, chk):
         dut.tl_tx_valid.value = 0                    # an idle time must not save up a burst for the partner's FIFO
         await port.run(100)
         dut.tl_tx_valid.value = 1
-        port.accepted = 0
+        # DlPort counts valid && ready after a falling edge: the transfer of the next rising edge
+        port.accepted = int(dut.tl_tx_ready.value)
         for n in range(1, 41):
             await port.run(1)
+            sent = port.accepted - int(dut.tl_tx_ready.value)
             most = 1 + (n + 1) * rate / FULL_RATE
-            if port.accepted > most:
-                chk.fail("DL-PACE-1", f"port of {NP} at peer rate {rate}: {port.accepted} TL flits in the first {n} "
+            if sent > most:
+                chk.fail("DL-PACE-1", f"port of {NP} at peer rate {rate}: {sent} TL flits in the first {n} "
                          f"port slots after an idle time, at most {most:.1f} expected")
                 break
 
