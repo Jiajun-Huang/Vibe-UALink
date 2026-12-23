@@ -125,6 +125,19 @@ async def dl_pacing_per_port(dut, chk):
                      f"port slots, the partner reads {want:.0f}: its Rx FIFO overflows")
         if port.accepted < 0.93 * want - 4:
             chk.fail("DL-PACE-1", f"port of {NP} at peer rate {rate}: only {port.accepted} of {want:.0f} TL flits")
+        if rate >= 30664:
+            continue                                 # the line, not the pacing, sets the pace
+        dut.tl_tx_valid.value = 0                    # an idle time must not save up a burst for the partner's FIFO
+        await port.run(100)
+        dut.tl_tx_valid.value = 1
+        port.accepted = 0
+        for n in range(1, 41):
+            await port.run(1)
+            most = 1 + (n + 1) * rate / FULL_RATE
+            if port.accepted > most:
+                chk.fail("DL-PACE-1", f"port of {NP} at peer rate {rate}: {port.accepted} TL flits in the first {n} "
+                         f"port slots after an idle time, at most {most:.1f} expected")
+                break
 
 
 # ====================================================================== 2. link reset inside a transmitted flit
