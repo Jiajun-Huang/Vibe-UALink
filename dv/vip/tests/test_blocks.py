@@ -92,6 +92,12 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+def test_tl_rx_stop_after_error():
+    """CS 5.3: tl_rx forwards nothing that it receives after an error."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", "blk_tl_rx_stop_after_error",
+        testcase=["RxStopAfterErrorTest"])
+
+
 def test_dl_pair():
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))
