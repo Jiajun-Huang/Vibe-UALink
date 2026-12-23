@@ -22,7 +22,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x00C | LW_CFG | 15:0 | lw_tgt | rw | 0 | Link Width negotiation (Link Folding). 4 bits per port: target PL mask |
 |  |  | 19:16 | lw_prio | rw | 0 | per port: priority requester |
 | 0x010 | IRQ_EN | 8:0 | irq_en | rw | 0 | Interrupt enables (irq = any enabled IRQ_STATUS bit) |
-| 0x014 | IRQ_STATUS | 8:0 | irq_status | w1c | 0 | Interrupt status. [0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error |
+| 0x014 | IRQ_STATUS | 8:0 | irq_status | w1c | 0 | Interrupt status. [0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error; [6] is set by every auth fail; [8:7] by each error bit that rises in TL_ERR, PL_Q (rs_err) or LINK (res_err): those bits are sticky until reset, so a repeat of an error already shown there does not interrupt again |
 | 0x018 | UPLI_ERR | 7:0 | upli_err | ro |  | UPLI interface checks (sticky). [1:0] inbound credit / buffer, [4:2] TDM, [6:5] outbound credit |
 | 0x040 | LINK_P0 | 1:0 | link_state0 | ro |  | Link status of port 0. 0 Down, 1 Idle, 2 NOP, 3 Up |
 |  |  | 2 | link_up0 | ro |  | `link_up[0]` |
