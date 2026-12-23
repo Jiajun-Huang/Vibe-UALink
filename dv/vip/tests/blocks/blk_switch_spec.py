@@ -3,7 +3,8 @@
 Proves:
   SwBcSpecTest             sw_bc ignores poisoned Control Block OrigData, accepts non-zero reserved
                            Control Block fields (Table 6-8), ignores invalid Allocate geometry, and
-                           counts non-OKAY status-write responses as success instead of failure.
+                           counts non-OKAY status-write responses as success instead of failure; Responses
+                           that arrive while later Requests of the block still wait are taken.
   SwitchDevTypeAndDropTest ualink_switch advertises DEV_TYPE=1 (Accelerator) instead of 0 (Switch,
                            DL Table 2-5), and fails to drop requests targeting a Link-Down egress
                            port (CS 3.1.3 Switch TL Drop Mode).
@@ -247,6 +248,31 @@ async def sw_bc_spec(dut):
     assert coll_after == coll_before and fail_after == fail_before + 1, \
         f"BC-4: non-OKAY status write counted as success! coll_cnt {coll_before}->{coll_after}, " \
         f"fail_cnt {fail_before}->{fail_after}"
+
+    # Check 5E: a member's Response may arrive while the Request to the next member still waits for its egress
+    # port (9.4: a busy egress only delays its own traffic); it must be taken, not counted as stray
+    async def answer_early(n, kind, respond):
+        """n Requests; the engine's output is blocked after each one until its Response is in."""
+        for _ in range(n):
+            hdr, _, dst = await recv_rq_out()
+            dut.rq_out_ready.value = 0
+            assert (hdr.tag >> 9) & 3 == kind, f"5E: unexpected Request tag {hdr.tag:#x}"
+            await respond(hdr.tag, dst)
+            await ClockCycles(dut.clk, 3)
+            await FallingEdge(dut.clk)
+            dut.rq_out_ready.value = 1
+
+    coll_before = int(dut.coll_cnt.value)
+    r_ag = UpliReq(port_id=0, src_phys_acc_id=0, dst_phys_acc_id=5, tag=6, addr=invoke_addr(base, 1),
+                   cmd=int(ReqCmd.BLOCK_COLL_INVOKE), len=15, num_beats=0, attr=0, meta_data=0, vc=0, asi=0)
+    await send_bc(r_ag, ControlBlock(ctype=VENDOR_ALLGATHER, len=0, i_off=1, o_off=0x20, s_off=3).pack())
+    await answer_early(2, 1, send_rd_in)                      # reads from members 0 and 1
+    await answer_early(4, 2, send_wr_in)                      # 2 output blocks to each of them
+    await answer_early(1, 3, send_wr_in)                      # status
+    await ClockCycles(dut.clk, 4)
+    await FallingEdge(dut.clk)
+    assert int(dut.stray_cnt.value) == 0, f"5E: {int(dut.stray_cnt.value)} early Responses dropped as stray"
+    assert int(dut.coll_cnt.value) == coll_before + 1, "5E: the Collective did not complete"
     rt_task.cancel()
 
 
