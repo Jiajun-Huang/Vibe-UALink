@@ -47,8 +47,8 @@ A sender and a receiver are wired back to back. Beats and buffer frees are uncon
 The proof runs with `NUM_VC` = 2 and 4. With 2, VC 3 never has a credit, so the VC 3 starvation bug above is
 invisible; with 4 (the station default) reintroducing it fails the proof.
 
-What this proof assumes: the harness issues a beat only when the sender reports a credit. That the station's
-issuing logic (`upli_out_req`, `upli_out_rsp`) does so is not proven here.
+What this proof assumes: the harness issues a beat only when the sender reports a credit. The station's issuing
+logic is proven to do so in `upli_out_req.sby` and `upli_out_rsp.sby`. `formal.md` maps spec clauses to proofs.
 
 ## Formal proof of the error detectors (`upli_credit_err.sby`)
 
@@ -65,7 +65,8 @@ for that beat (`upli_credit_chk` is stricter).
 back, with `upli_conn_chk` on the wires, free start / ready inputs. k-induction proves the checker's rules
 (sticky Req / Ack, no Req in the first cycle after reset, an Ack only answers a Req), that `credit_en` /
 `beat_en` follow the wires and agree on both sides, that the Completer only asks once the Originator half is
-up, and that with start and ready held from reset both halves are up within 5 cycles.
+up, that Ack waits for the local ready and Req for the local start, that the Originator never waits for the
+Completer, and that with start and ready held from reset both halves are up within 5 cycles.
 
 `upli_tdm.sby`: `upli_tdm` against a reference written from the TDM rules (the first lock beat fixes the
 phase, it then advances modulo the bifurcation, any mismatched PortID is a sticky error). k-induction proves

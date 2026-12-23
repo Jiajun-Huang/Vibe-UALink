@@ -1,0 +1,28 @@
+# Switch crossbar (spec 9.4 - 9.6): unbounded proof (k-induction) and reachability covers.
+# N = 6 is a four-port switch plus the two INC engine ports; N = 3 covers the wrap when N is not a power of 2.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove_n3 prove n3
+cover_n3 cover n3
+prove_n6 prove n6
+cover_n6 cover n6
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 12
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+n3: read_slang -G N=3 sw_xbar.sv fv_sw_xbar.sv --top fv_sw_xbar -DFORMAL -DSYNTHESIS
+n6: read_slang -G N=6 sw_xbar.sv fv_sw_xbar.sv --top fv_sw_xbar -DFORMAL -DSYNTHESIS
+prep -top fv_sw_xbar
+
+[files]
+rtl/switch/sw_xbar.sv
+flows/oss/formal/fv_sw_xbar.sv

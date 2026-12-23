@@ -1,0 +1,27 @@
+# Register FIFO against a queue model: unbounded proof (k-induction) and reachability covers.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove_d4 prove d4
+cover_d4 cover d4
+prove_d8 prove d8
+cover_d8 cover d8
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 14
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+d4: read_slang -G DEPTH=4 ualink_fifo.sv fv_ualink_fifo.sv --top fv_ualink_fifo -DFORMAL -DSYNTHESIS
+d8: read_slang -G DEPTH=8 ualink_fifo.sv fv_ualink_fifo.sv --top fv_ualink_fifo -DFORMAL -DSYNTHESIS
+prep -top fv_ualink_fifo
+
+[files]
+rtl/common/ualink_fifo.sv
+flows/oss/formal/fv_ualink_fifo.sv
