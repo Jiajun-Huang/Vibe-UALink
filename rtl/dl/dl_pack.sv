@@ -35,7 +35,11 @@ module dl_pack
     output logic                    carry_pend  // a TL flit is split across DL flits
 );
   // ------------------------------------------------------------------ TL flit queue + DL 2.5 pacing
+  // Credit in units of 1/FULL_RATE TL flit: peer_rate is added per TDM slot of this port, as the rate is
+  // normalised to the port's width (DL 2.4.2.2), and a flit costs FULL_RATE. The remainder above one flit is
+  // kept, so any ratio is met on average; an idle port saves up less than two flits.
   localparam logic [15:0] FULL_RATE = 16'd31250;
+  localparam logic [16:0] PACE_MAX  = 17'd62499;
   logic [16:0]  pace_q, pace_add, pace_next;
   logic         pace_en, pace_ok;
   logic         q_valid;
@@ -46,9 +50,9 @@ module dl_pack
   // TL flits are taken only while channel 0 is online and within peer_rate pacing
   assign tl_ready = q_ready && tl_open && en && pace_ok;
   always_comb begin
-    pace_add  = pace_q + {1'b0, peer_rate};
+    pace_add  = pace_q + (tick ? {1'b0, peer_rate} : 17'd0);
     pace_next = (tl_valid && tl_ready) ? (pace_add - {1'b0, FULL_RATE}) :
-                (pace_add > {1'b0, FULL_RATE} ? {1'b0, FULL_RATE} : pace_add);
+                (pace_add > PACE_MAX ? PACE_MAX : pace_add);
   end
   always_ff @(posedge clk) begin
     if (!rst_n || flush || !pace_en) pace_q <= {1'b0, FULL_RATE};
