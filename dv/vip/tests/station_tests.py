@@ -19,6 +19,7 @@ STRESS_REQ.
 from __future__ import annotations
 
 import os
+import random
 
 import cocotb
 import pyuvm
@@ -53,7 +54,8 @@ def dut_bufs():
         if table := os.environ.get(f"UPLI_{ch}_BUFS"):
             out[ch.lower()] = [(r[4], tuple(r[:4])) for r in parse_sv_bufs(table)]
         elif pool := os.environ.get(f"UPLI_{ch}_POOL"):
-            out[ch.lower()] = (int(pool), int(os.environ["UPLI_VC"]))
+            n = int(os.environ.get("UPLI_NUM_VC", "4"))
+            out[ch.lower()] = (int(pool), tuple(int(os.environ["UPLI_VC"]) if v < n else 0 for v in range(4)))
     return out
 
 
@@ -118,6 +120,7 @@ class StationTest(uvm_test):
     POISON = 0.0                    # chance of poisoning a write OrigData beat
     SC = {}                         # StationCfg fields
     MAX_CYCLES = 400000
+    NUM_VC = 4                      # VCs the requests use
     EARLY_END_CHECK = False         # check the stations' status before finish() (it disturbs them)
 
     def link_cfg(self):
@@ -156,7 +159,7 @@ class StationTest(uvm_test):
         for i, s in enumerate("ab"):
             peer = self.env.peer(s)
             seq = UpliRandRwSeq(f"rw_{s}", n=n, dst_ids=(self.sc.ids[peer],), base=regions(self.sc.ids[s])[0],
-                                lines=24, seed=SEED * 13 + i, cmds=self.CMDS, dw=self.DW, poison=self.POISON)
+                                lines=24, num_vc=self.NUM_VC, seed=SEED * 13 + i, cmds=self.CMDS, dw=self.DW, poison=self.POISON)
             seqs.append(cocotb.start_soon(seq.start(self.env.originator(f"{s}_o").seqr)))
         for t in seqs:
             await t
@@ -278,6 +281,37 @@ class StationMixedCreditTest(StationTest):
         orig_bufs={"rd": (2, 2), "wr": (1, 1)},
         comp_bufs={"req": (1, 1), "orig": (2, 2)},
     )
+
+
+def rand_bufs(rng, need, num_vc):
+    """(pool credits, credits per VC) of one channel: pool only, VC only or both; each VC reaches `need`."""
+    kind = rng.choice(("pool", "vc", "mixed"))
+    if kind == "pool":
+        return rng.randint(need, need + 3), 0
+    if kind == "vc":
+        return 0, rng.randint(need, need + 2)
+    pool = rng.randint(1, need + 1)
+    return pool, max(1, need - pool) + rng.randint(0, 1)
+
+
+@pyuvm.test()
+class StationRandCreditTest(StationTest):
+    """CS 2.6: UPLI_NUM_VC VCs in use, and random pool-only / VC-only / mixed accelerator credits per channel.
+    The station's own credits are the UPLI_*_POOL / UPLI_VC parameters."""
+    N = 150
+    CMDS = RW_MIX
+    DW = 0.2
+    NUM_VC = int(os.environ.get("UPLI_NUM_VC", "4"))
+    MAX_CYCLES = 100000
+
+    def build_phase(self):
+        rng = random.Random(SEED * 101 + self.NUM_VC)
+        bufs = {ch: rand_bufs(rng, need, self.NUM_VC) for ch, need in (("rd", 4), ("wr", 1), ("req", 1), ("orig", 4))}
+        self.SC = dict(orig_bufs={c: bufs[c] for c in ("rd", "wr")}, comp_bufs={c: bufs[c] for c in ("req", "orig")},
+                       orig_kw=dict(num_vc=self.NUM_VC), max_delay=rng.choice([0, 6, 40]),
+                       comp_kw=dict(num_vc=self.NUM_VC, rsp_latency=(0, 30), rsp_in_order=False))
+        self.logger.info(f"SEED {SEED} NUM_VC {self.NUM_VC} accelerator buffers (pool, per VC): {bufs}")
+        super().build_phase()
 
 
 @pyuvm.test()

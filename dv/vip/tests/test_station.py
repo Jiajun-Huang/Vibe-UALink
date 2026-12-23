@@ -41,6 +41,24 @@ def test_station_port_credits(np):
         **{f"UPLI_{ch}_BUFS": sv_bufs(port_capacity(b, 4, np)) for ch, b in PORT_BUFS.items()})
 
 
+UPLI_BUFS = {                     # station buffers: VCs, credits per VC, pool credits of Req / OrigData / RdRsp / WrRsp
+    "vc1_only": dict(UPLI_NUM_VC=1, UPLI_VC=4, UPLI_REQ_POOL=0, UPLI_ORIG_POOL=0, UPLI_RD_POOL=0, UPLI_WR_POOL=0),
+    "vc4_only": dict(UPLI_NUM_VC=4, UPLI_VC=4, UPLI_REQ_POOL=0, UPLI_ORIG_POOL=0, UPLI_RD_POOL=0, UPLI_WR_POOL=0),
+    "pool_min": dict(UPLI_NUM_VC=2, UPLI_VC=0, UPLI_REQ_POOL=1, UPLI_ORIG_POOL=4, UPLI_RD_POOL=4, UPLI_WR_POOL=1),
+    "mixed3": dict(UPLI_NUM_VC=3, UPLI_VC=2, UPLI_REQ_POOL=1, UPLI_ORIG_POOL=2, UPLI_RD_POOL=3, UPLI_WR_POOL=0),
+}
+
+
+@pytest.mark.parametrize("bufs,np", [("vc1_only", 2), ("vc4_only", 4), ("pool_min", 1), ("mixed3", 4)])
+def test_station_random_credits(bufs, np):
+    """1 to 4 VCs, pool-only / VC-only / mixed buffers in the station, random ones in the accelerators."""
+    for seed in (1, 2, 3):
+        p = {**STATION_PARAMS, "NUM_PORTS": np, **UPLI_BUFS[bufs]}
+        sim.run("tb_station_pair", station_src() + [TB / "tb_station_pair.sv"], "station_tests",
+                f"vip_station_cr_{bufs}", params=p, env=dict(TB="pair", SEED=seed),
+                testcase=["StationRandCreditTest"], test_dir=HERE)
+
+
 def test_station_sec():
     """UALinkSec (enc + auth, small key-derivation threshold) on every port, configured through the pins."""
     run("tb_station_pair", station_src(), "station_tests", "vip_station_sec", "pair",
