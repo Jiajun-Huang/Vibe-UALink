@@ -28,14 +28,15 @@ module ualink_ras
   logic          ctl_q, pois_q, fvld_q, ftype_q;
   logic [1:0]    fport_q;
   logic [31:0]   dcnt_q, pcnt_q;
-  logic          err_now, poison_any;
+  logic          err_now, ctl_now, held_ctl_q, poison_any;
   logic [1:0]    down_port;
   logic [5:0]    poison_inc;
 
   assign down_ev    = up_q & ~link_up;
+  assign ctl_now    = int_ctl_err || ctl.ext_ctl_err || (ctl.data_err_as_ctl && poison_any) || held_ctl_q;
   assign poison_any = |ctl.ext_poison;
   assign poison_inc = {5'b0, ctl.ext_poison[0]} + {5'b0, ctl.ext_poison[1]};
-  assign err_now    = |down_ev || int_ctl_err || ctl.ext_ctl_err || (ctl.data_err_as_ctl && poison_any);
+  assign err_now    = |down_ev || ctl_now;
 
   always_comb begin
     down_port = '0;
@@ -63,7 +64,7 @@ module ualink_ras
       pcnt_q  <= '0;
     end else begin
       ldown_q <= ldown_q | down_ev;
-      ctl_q   <= ctl_q | int_ctl_err | ctl.ext_ctl_err | (ctl.data_err_as_ctl && poison_any);
+      ctl_q   <= ctl_q | ctl_now;
       pois_q  <= pois_q | poison_any;
       if (ctl.en && err_now) drop_q <= '1;
       iso_q   <= (iso_q & ~iso_ready) | (ctl.en ? down_ev : '0);
@@ -78,9 +79,15 @@ module ualink_ras
     end
   end
 
+  // An error in the cycle of ctl.clr is a new one: it is taken in the next cycle, after the clear
   always_ff @(posedge clk) begin
-    if (!rst_n) up_q <= '0;
-    else up_q <= link_up;
+    if (!rst_n) begin
+      up_q       <= '0;
+      held_ctl_q <= 1'b0;
+    end else begin
+      if (!ctl.clr) up_q <= link_up;
+      held_ctl_q <= ctl.clr && ctl_now;
+    end
   end
 
   assign drop      = drop_q;
