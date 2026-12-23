@@ -7,7 +7,8 @@
 // (special case of 2.3.4, dl_notes D2). TL sector k = tl_flit[32k +: 32] (dl_notes D4).
 //
 // Built flits go to a 2-entry ring (segment-local sector arrays + segment headers) read by dl_tx.
-// A new flit is started only when there is something to send and a ring entry is free.
+// A new flit is started only when there is something to send and a ring entry is free. A flush drops
+// everything but the flit dl_tx is in the middle of (out_busy): it goes out whole.
 module dl_pack
   import ualink_pkg::*;
 #(
@@ -32,6 +33,7 @@ module dl_pack
     output logic [4:0][31:0][31:0]  out_sec,    // [segment][local sector]
     output logic [4:0][7:0]         out_sh,
     input  logic                    out_take,
+    input  logic                    out_busy,   // dl_tx is sending the flit at the output
     output logic                    carry_pend  // a TL flit is split across DL flits
 );
   // ------------------------------------------------------------------ TL flit queue + DL 2.5 pacing
@@ -180,9 +182,14 @@ module dl_pack
 
   always_ff @(posedge clk) begin
     if (!rst_n || flush) begin
-      vld_q <= '0;
-      wr_q  <= 1'b0;
-      rd_q  <= 1'b0;
+      if (rst_n && out_busy && !out_take) begin   // the flit on the wire stays until its last beat
+        vld_q[!rd_q] <= 1'b0;
+        wr_q         <= !rd_q;
+      end else begin
+        vld_q <= '0;
+        wr_q  <= 1'b0;
+        rd_q  <= 1'b0;
+      end
       bld_q <= 1'b0;
       h_q   <= '0;
       lp_q  <= '0;
