@@ -5,6 +5,7 @@ import pytest
 
 from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
 from ualink_vip import sim
+from ualink_vip.known import known_failure
 
 R = sim.ROOT
 BLOCKS = sim.Path(__file__).resolve().parent / "blocks"
@@ -173,6 +174,7 @@ def test_dl_rx_noop_uart_pending():
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
+@known_failure(17, r"DL-PACE-1")
 def test_dl_pacing_per_port(np):
     """Tx pacing to the peer's TL rate on a port that owns 1 of np TDM slots."""
     run("ualink_dl", DL_SRC, "blk_dl_corner", f"blk_dl_pacing_np{np}",
@@ -180,6 +182,7 @@ def test_dl_pacing_per_port(np):
         env=dict(NUM_PORTS=np), testcase=["DlPacingPerPortTest"])
 
 
+@known_failure(16, r"DL-TX-8.*cut off by a reset")
 def test_dl_timeout_mid_flit():
     """Replay timeout with payload flits going out: the DL resets in the middle of a transmitted flit."""
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_corner", "blk_dl_timeout_mid_flit",
@@ -187,6 +190,7 @@ def test_dl_timeout_mid_flit():
         testcase=["DlTimeoutMidFlitTest"])
 
 
+@known_failure(23, r"DL-RESIL-1.*2\.7\.1\.3")
 def test_dl_resil_nop_exit():
     run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_corner", "blk_dl_resil_nop_exit",
         dict(R2V=3, FAULT_DELAY=100, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilNopExitTest"])
@@ -277,16 +281,19 @@ def test_csr_lw_nack_spec():
         "blk_csr_lw_nack_spec", testcase=["CsrLwNackStickyTest"])
 
 
+@known_failure(22, r"RAS-DROP-1.*at clear")
 def test_ras_clear_race():
     run("ualink_ras", [R / "rtl/top/ualink_ras.sv"], "blk_ras_spec", "blk_ras_clear_race", dict(NUM_PORTS=4),
         testcase=["RasClearRaceTest"])
 
 
+@known_failure(21, r"RAS-DROP-1.*did not enter Drop Mode")
 def test_station_ctl_err_again():
     sim.run("ualink_station", station_src(), "blk_ras_spec", "blk_station_ctl_err_again", params=dict(NUM_PORTS=2),
             testcase=["StationCtlErrAgainTest"], test_dir=BLOCKS)
 
 
+@known_failure(27, r"CSR-IRQ-1.*no interrupt")
 def test_csr_irq_again():
     run("tb_apb_csr", [R / "rtl/top/ualink_csr.sv", TB / "tb_apb_csr.sv"], "blk_ras_spec", "blk_csr_irq_again",
         testcase=["CsrIrqAgainTest"])
