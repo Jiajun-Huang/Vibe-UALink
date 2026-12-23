@@ -2,7 +2,7 @@
 
 CS chapter 6, Tables 2-3..2-6, 2-9, 6-1. Interpretations: [inc_notes.md](../spec_notes/inc_notes.md) (I1-I8).
 Implementation option (6.7): Collective Primitives (all four commands, every ReduceOp/DataType and RoundMode)
-and Block Collectives (BROADCAST, REDUCE, ALL-REDUCE, non-strided and strided, every ReduceOp/DataType and
+and Block Collectives (BROADCAST, REDUCE, ALL-REDUCE and four vendor-defined ones, non-strided and strided, every ReduceOp/DataType and
 RoundMode). Block Collectives: CS 6.3, interpretations B1-B10, section [Block Collectives](#block-collectives-m9).
 
 ## Structure
@@ -104,11 +104,15 @@ copy). `cfg_bc_amask` is the Address Mask Register (6.3.6).
 * Status writes of refused Requests wait for the running Collective to end (`SJ` = 4 of them; then the
   ingress stalls).
 * Up to `DQ` = 2 Deallocations in progress at once (then the ingress stalls).
-* Vendor-defined CTYPEs (0x70-0x7F, 0xF0-0xFF) are refused as invalid.
+* Known bug: `sw_bc` drops a Response that arrives before the last Request of its block has left, and then
+  waits forever. A slow egress port triggers it; `test_switch_bc_sec` does.
+* Vendor-defined CTYPEs: 0x70-0x73 (strided: 0xF0-0xF3) are SCATTER, GATHER, ALLGATHER and REDUCE-SCATTER;
+  the others are refused as invalid.
 
 ### Verification
 
 | Test | What |
 |---|---|
 | `dv/model/tests/test_block_model.py` | Control Block layout, field checks, non-strided / strided / widening addresses and masking, SR value, block reduction and data-error marks, status layout, Submission Queue rules (allocate / duplicate / invalid / insufficient resources / deallocate with and without drain-only), Collective runs with read and write errors |
+| `test_sw_bc_spec` | `sw_bc` alone: poisoned / reserved Control Blocks, Allocate geometry, status write errors |
 | `SwitchBcTest`, `bc_lossy` (`test_switch*` in `dv/vip/tests/test_switch.py`) | 4 accelerators through the switch, per accelerator port a Submission Queue program (see `dv/vip/ualink_vip/coll/seq.py`) mixed with ordinary traffic (and with Collective Primitives in `bc_lossy`, over impaired links): every status buffer against the model, every output line (data and data error marks) of every successful Collective in every member memory, Block\* Requests checked at every member, engine counters. Mutations of the strided step and of the SR hash are caught |

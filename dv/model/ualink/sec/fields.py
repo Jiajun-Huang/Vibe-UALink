@@ -19,6 +19,12 @@ STREAM_REQ, STREAM_RDRSP, STREAM_WRRSP = 0, 1, 2
 WRITE_MSG = 0x2A
 KEYROLL_REQ, KEYROLL_RDRSP, KEYROLL_WRRSP = 0x01, 0x02, 0x03
 
+# Requests between an accelerator and the switch's INC engines (8.6.5): protected with the link's keys
+INC_CMDS = frozenset(int(c) for c in (
+    g.ReqCmd.READ_REDUCE, g.ReqCmd.WRITE_MULTICAST, g.ReqCmd.WRITE_FULL_MULTICAST, g.ReqCmd.ATOMIC_NR_MULTICAST,
+    g.ReqCmd.BLOCK_COLL_INVOKE, g.ReqCmd.BLOCK_COLL_ALLOCATE, g.ReqCmd.BLOCK_COLL_DEALLOCATE,
+    g.ReqCmd.BLOCK_READ, g.ReqCmd.BLOCK_WRITE_FULL))
+
 
 def has_be(cmd: int) -> bool:
     """Byte enables travel (and are encrypted) for the commands the TL carries a byte-enable HF for (S3)."""
@@ -79,6 +85,7 @@ class Rsp:
     status: int = 0
     vc: int = 0
     auth_tag: int = 0
+    rsp_type: int = 0      # RdRspTypeInfo / WrRspTypeInfo: 0 unicast, 2 collective, 3 block (not in the AAD)
     beats: list[Beat] = field(default_factory=list)   # read response data beats (offset / last per beat)
 
 
@@ -183,3 +190,20 @@ def iv_acc(src: int, dst: int, port: int, stream: int, vc: int, counter: int) ->
 def kdf_context(src: int, dst: int, port: int, vc: int, epoch: int) -> int:
     """Table 8-7: 88-bit {src[87:72], dst[71:56], port[55:40], vc[39:32], epoch[31:0]} (zero-padded)."""
     return (src << 72) | (dst << 56) | (port << 40) | (vc << 32) | epoch
+
+
+# Accelerator-switch link (CS 8.6): the source's device type is part of both; sec_notes S12 for the port
+DT_ACC, DT_SWITCH = 1, 2
+
+
+def iv_link(dt: int, src: int, dst: int, port: int, stream: int, vc: int, counter: int) -> bytes:
+    """Tables 8-9, 8-10: {0, type[57:56], src[55:46], dst[45:36], stream[35:34], vc[33:32], counter}; the source
+    port number the text of 8.5.7.3.2 asks for goes to the bits above the type, [67:58]."""
+    v = (port << 58) | (dt << 56) | (src << 46) | (dst << 36) | (stream << 34) | (vc << 32) | counter
+    return v.to_bytes(12, "big")
+
+
+def kdf_context_link(dt: int, src: int, dst: int, port: int, vc: int, epoch: int) -> int:
+    """Tables 8-27, 8-28: {type[73:72], src[71:56], dst[55:40], vc[39:32], epoch[31:0]}, the source port
+    (8.6.1) in [83:74]; 88 bits."""
+    return (port << 74) | (dt << 72) | (src << 56) | (dst << 40) | (vc << 32) | epoch

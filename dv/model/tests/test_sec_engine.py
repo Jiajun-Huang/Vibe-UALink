@@ -7,7 +7,7 @@ from dataclasses import replace
 import pytest
 
 from ualink.sec import fields as f
-from ualink.sec.engine import SEC_TAG_BASE, SecCfg, SecPort, Txn
+from ualink.sec.engine import ATTR_INC, LNK, SEC_TAG_BASE, IncLink, SecCfg, SecPort, Txn, sec_tag
 
 A, B = 5, 9
 MK = [bytes(range(32)), bytes(range(32, 64))]
@@ -170,3 +170,96 @@ def test_integrity_failure_stops_source():
     assert p.rx[peer].failed
     delivered = len(got[p.id])
     assert delivered <= 31, delivered
+
+
+# ---------------------------------------------------------------- accelerator-switch link (CS 8.6)
+SW, INC_MK = 900, [bytes(range(64, 96)), bytes(range(96, 128))]
+INC_WRITE = next(c for c in f.INC_CMDS if f.has_data(c) and c != 0x2A)
+
+
+def make_link(cfg, acc_port=3, sw_port=6):
+    a = SecPort(A, acc_port, [B], MK, cfg, link=IncLink(SW, sw_port, INC_MK))
+    s = SecPort(SW, sw_port, [], MK, cfg, link=IncLink(A, acc_port, INC_MK, switch=True))
+    a.enable({B: 0})
+    s.enable({})
+    return a, s
+
+
+def inc_req(tag, src=A, dst=1):
+    beat = f.Beat(data=0x1234 << 400 | tag, byte_en=(1 << 64) - 1, offset=0, last=1, vc=0)
+    return Txn("req", f.Req(src=src, dst=dst, tag=tag, num_beats=0, addr=0x4000, cmd=INC_WRITE, len=15, vc=0), [beat])
+
+
+def pump(a, s, first):
+    """Deliver messages between accelerator a and switch port s until none is left; -> what the switch core and
+    the accelerator got."""
+    got_s, got_a, q = [], [], [(s, w) for w in first]
+    while q:
+        dst, w = q.pop(0)
+        up, back = dst.from_wire(w)
+        (got_s if dst is s else got_a).extend(up)
+        q += [(a if dst is s else s, x) for x in back]
+    return got_s, got_a
+
+
+@pytest.mark.parametrize("acc_port,sw_port", [(0, 0), (3, 6)])
+def test_link_collectives(acc_port, sw_port):
+    """8.6: collective traffic uses the INC keys and reaches the switch in clear; key rolls carry Attr[1] = 1
+    towards the switch only (8.7); a unicast request passes the switch as it is."""
+    a, s = make_link(SecCfg(threshold=5), acc_port, sw_port)
+    for i in range(30):
+        t = inc_req(i)
+        wire = a.from_acc(t)
+        assert wire[0].beats[0].data != t.beats[0].data and wire[0].hdr.auth_tag
+        for w in wire[1:]:
+            assert w.hdr.tag == sec_tag(20, 1) and w.hdr.attr & ATTR_INC and w.hdr.dst == SW
+        got, _ = pump(a, s, wire)
+        assert got == [expect(t)]
+        r = Txn("wrrsp", f.Rsp(src=1, dst=A, tag=i, status=0, vc=0, rsp_type=1), inc=True)
+        back = s.from_acc(r)
+        assert back[0].hdr.auth_tag and not any(w.hdr.attr & ATTR_INC for w in back[1:])
+        q = [(a, w) for w in back]
+        up = []
+        while q:
+            dst, w = q.pop(0)
+            x, y = dst.from_wire(w)
+            up += x
+            q += [(s if dst is a else a, z) for z in y]
+        assert up == [Txn("wrrsp", replace(r.hdr, auth_tag=0))]
+    assert a.stats["rolls"] >= 5 and s.stats["rolls"] >= 5 and a.stats["inc_err"] == 0
+    assert a.tx[LNK].key == s.rx[LNK].key and s.tx[LNK].key == a.rx[LNK].key
+    uni = a.from_acc(rand_req(random.Random(1), A, B, 100))
+    assert s.from_wire(uni[0]) == ([uni[0]], []), "unicast must bypass the switch's engine"
+
+
+def test_link_keys_depend_on_port_and_device_type():
+    """8.6.1, 8.6.4: both directions, two ports and the end-to-end pair never share a key."""
+    a, s = make_link(SecCfg())
+    a2, _ = make_link(SecCfg(), acc_port=4)
+    keys = {a.tx[LNK].key[0], s.tx[LNK].key[0], a2.tx[LNK].key[0], a.tx[B].key[0]}
+    assert len(keys) == 4
+
+
+def test_link_integrity_failure_isolates_neighbour():
+    """8.6.7: after a tampered collective transaction nothing more is taken from or sent to the neighbour;
+    unicast goes on."""
+    a, s = make_link(SecCfg())
+    w = a.from_acc(inc_req(1))[0]
+    assert s.from_wire(replace(w, hdr=replace(w.hdr, vc=1))) == ([], [])
+    assert s.rx[LNK].failed and s.stats["auth_fail"] == 1
+    assert s.from_wire(a.from_acc(inc_req(2))[0]) == ([], [])
+    assert s.from_acc(Txn("wrrsp", f.Rsp(src=1, dst=A, tag=1, rsp_type=1), inc=True)) == []
+    uni = a.from_acc(rand_req(random.Random(2), A, B, 100))[0]
+    assert s.from_wire(uni) == ([uni], [])
+
+
+def test_inc_keyroll_at_accelerator():
+    """8.7: an accelerator without INC security that receives a KeyRoll for an INC switch drops it and raises an
+    error; with INC security on the message is not authentic (wrong device type): an integrity failure."""
+    a, _ = make_link(SecCfg(threshold=1))
+    roll = [w for w in a.from_acc(inc_req(1)) if w.hdr.tag >= SEC_TAG_BASE]
+    assert len(roll) == 1
+    plain, _ = make(SecCfg())
+    assert plain.from_wire(roll[0]) == ([], []) and plain.stats["inc_err"] == 1 and not plain.stats["auth_fail"]
+    other, _ = make_link(SecCfg())
+    assert other.from_wire(roll[0]) == ([], []) and other.stats["inc_err"] == 0 and other.rx[LNK].failed

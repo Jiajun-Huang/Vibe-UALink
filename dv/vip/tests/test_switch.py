@@ -9,9 +9,10 @@ from ualink_vip import sim
 HERE = sim.Path(__file__).resolve().parent
 
 
-def run(np, tests):
-    sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_tests", f"vip_switch_np{np}",
-            params=dict(STATION_PARAMS, NUM_PORTS=np, RT_ENTRIES=16), testcase=tests, test_dir=HERE)
+def run(np, tests, sec=False):
+    tag = f"vip_switch_sec_np{np}" if sec else f"vip_switch_np{np}"
+    sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_tests", tag,
+            params=dict(STATION_PARAMS, NUM_PORTS=np, RT_ENTRIES=16, SEC=int(sec)), testcase=tests, test_dir=HERE)
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
@@ -30,3 +31,13 @@ def test_switch_inc(np):
 def test_switch_bc(np):
     """Block Collectives (6.3) next to ordinary traffic and Collective Primitives."""
     run(np, ["SwitchBcTest", "SwitchBcLossyTest"])
+
+
+def test_switch_inc_sec():
+    """INC security (CS 8.6): Collective Primitives next to end-to-end protected unicast (bifurcated 2-port links)."""
+    run(2, ["SwitchIncSecTest"], sec=True)
+
+
+def test_switch_bc_sec():
+    """INC security (CS 8.6): Block Collectives (standard + vendor CTYPEs) and Primitives."""
+    run(1, ["SwitchBcSecTest"], sec=True)

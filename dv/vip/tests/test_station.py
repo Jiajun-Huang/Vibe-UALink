@@ -78,4 +78,4 @@ def test_accel(np):
 
 def test_accel_sec():
     """ualink_accel with UALinkSec configured through the registers."""
-    run("tb_accel", accel_src(), "accel_tests", "vip_accel_sec", "accel", ["AccelSecTest"], NUM_PORTS=2, SEC=1)
+    run("tb_accel", accel_src(), "accel_tests", "vip_accel_sec", "accel", ["AccelSecTest", "AccelIncSecTest"], NUM_PORTS=2, SEC=1)

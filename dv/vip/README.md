@@ -121,6 +121,7 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | UPLI-RSP-1 | 2.7.5.1, 2.7.6.1 | status is defined; INC-MixedResponses only for Collective / Block requests (Table 6-1); ISOLATE only where allowed |
 | UPLI-RSP-2 | 2.7.5, 2.7.6 | response VC matches the request VC |
 | UPLI-RSP-3 | 2.7.8 | a WrRsp no earlier than the cycle after the request's last OrigData beat |
+| UPLI-RSP-4 | 2.7.5, 2.7.6 | RspTypeInfo names the type of the request (unicast / collective / block) |
 | UPLI-TO-1 | 3.1.3 | every request gets its response within the timeout |
 | UPLI-ISO-1 | 3.1.3 | no new request after the Originator received ISOLATE |
 | UPLI-PAR-1 | 3.1.1, 3.1.2 | control parity: *Vld, Req / ReqAddr / OrigData fields / RdRsp / WrRsp, CreditVld and Credit fields |
@@ -164,7 +165,7 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | SYS-SEC-1 | - | UALinkSec: every port ready, no failure, no authentication failure, keys rolled |
 
 Every UPLI rule except UPLI-CONN-1..3, CR-1, CR-3 and ORD-1 has an injected violation in the self-test
-(`selftest/vip_upli_injections.py`, 28 of them); UPLI-ORD-1, TL-*, SEC-WIRE-*, DL-MSG-1, DL-SEQ-1,
+(`selftest/vip_upli_injections.py`, 29 of them); UPLI-ORD-1, TL-*, SEC-WIRE-*, DL-MSG-1, DL-SEQ-1,
 RS-TX-1..4, PCS-TX-1..4, APB-1..3, and COLL-* are unit-tested with negative injections in
 `selftest/test_rules.py`; UPLI connection and credit rules are also checked by `dv/sva/upli_if_chk.sv`
 bound on the self-test and all five system testbenches.
@@ -211,7 +212,7 @@ python -m pytest -q dv/vip/selftest -k "inject and par_ctl"   # one injection by
 | UpliIsolateTest | the Completer sends ISOLATE mid-traffic: the Originator stops issuing, CMPTOs what is outstanding, the rest drains with all credits back |
 | UpliNoCreditTest | negative: an Originator that ignores credits is caught as UPLI-CR-2 (and, with the SVA on, by `a_beat_has_credit`) |
 | UpliBadDataTest | negative: a Completer that corrupts read data is caught as SB-DATA-1 |
-| UpliInjectTest | negative, `INJECT=<name>` (28 of them): one violation, the rule it targets must be reported |
+| UpliInjectTest | negative, `INJECT=<name>` (29 of them): one violation, the rule it targets must be reported |
 | test_rules.py | unit tests of `rules.py` and the ordering checker |
 
 ## IP tests

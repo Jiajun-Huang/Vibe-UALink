@@ -22,6 +22,7 @@ INJECTIONS = {
     "bad_status": ("UPLI-RSP-1", {}, {}, {}),
     "isolate_here": ("UPLI-RSP-1", {}, dict(isolate_ok=False), {}),
     "wrong_vc": ("UPLI-RSP-2", {}, {}, {}),
+    "wrong_type": ("UPLI-RSP-4", {}, {}, {}),
     "wrong_dst": ("UPLI-TAG-2", {}, {}, {}),
     "early_wrrsp": ("UPLI-RSP-3", {}, {}, {}),
     "drop_rsp": ("UPLI-TO-1", {}, dict(rsp_timeout=400), {}),

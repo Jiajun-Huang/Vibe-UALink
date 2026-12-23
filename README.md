@@ -15,7 +15,7 @@ Synthesizable SystemVerilog RTL implementation and full-stack `pyuvm` verificati
 | **Transaction Layer (TL)** | Line-rate Tx packer & Rx decoder, compressed/uncompressed Req/Rsp, `DSTACCID`/`SRCACCID` address caches, Dedicated & Shared Data Buffer modes, flow control, CS 5.10 backoff |
 | **Data Link Layer (DL)** | 640 B flits, IEEE CRC-32, Link-Level Replay, DL pacing, basic/control messages, Link Resiliency (dual PL), Link Width Negotiation & Link Folding, error containment |
 | **RS & PCS / RS-FEC** | 64B/66B framing, AM/RAM markers, rate matching, fault signaling, scrambler, 256b/257b transcoding, full RS(544,514) encoder & Berlekamp-Massey/Chien/Forney decoder, 544-bit PMA interface |
-| **Security (UALinkSec)** | Per-port AES-256-GCM encryption/authentication, PCRC, KMAC256 KeyDerive flows, dual master-key SW swap, TL AuthTags half-flits |
+| **Security (UALinkSec)** | Per-port AES-256-GCM encryption/authentication, PCRC, KMAC256 KeyDerive flows, dual master-key SW swap with hardware timers, TL AuthTags half-flits; INC security (CS 8.6): collectives decrypted and re-encrypted at the switch, unicast end to end |
 | **Switch & INC Collectives** | Route tables, non-blocking crossbars, Group tables; INC Primitives (`ReadReduce`, `WriteMulticast`, `WriteFullMulticast`, `AtomicNRMulticast`, full FP/INT ALU & rounding modes) and Block Collectives (`BROADCAST` / `REDUCE` / `ALL-REDUCE`, SQ/CBQ, strided/widening, status buffers) |
 | **CSR & RAS (`ualink_accel`)** | YAML-generated APB3 register space (`docs/csr.md`), UPLI parity/poison handling, TL Drop Mode, `ISOLATE` responses, error logging, counters, interrupts |
 
@@ -28,8 +28,9 @@ Synthesizable SystemVerilog RTL implementation and full-stack `pyuvm` verificati
 
 ## Scope & Limitations
 
-- **Vendor-defined Block Collective types** (`CTYPE` `0x70-0x7F`, `0xF0-0xFF`) are refused as invalid.
-- **INC security** (CS 8.6), UALinkSec hardware swap timers, and multi-flight pipelining inside the GCM engine are not implemented.
+- **Vendor-defined Block Collective types**: `CTYPE` `0x70-0x73` / `0xF0-0xF3` are SCATTER, GATHER, ALLGATHER and REDUCE-SCATTER; the other vendor codes are refused as invalid.
+- **UALinkSec**: two peer accelerators per port, at most two transactions inside a GCM engine. The switch's INC security configuration (CS 8.6) is a port of `ualink_switch`; the switch has no register space. The IV / KDF port field of accelerator-switch links is an interpretation (`docs/spec_notes/sec_notes.md` S12).
+- **Switch**: one receive queue per link (no virtual output queues), strict ordering only.
 - **SerDes & multi-lane PCS**: Single PCS lane per PL with a 544-bit PMA channel model (no analog SerDes or multi-lane distribution).
 - **Physical implementation**: Lint-clean (`slang`, Verible, Verilator) and latch-free under generic Yosys synthesis (`make synth`), with no foundry tech-mapping or timing closure.
 

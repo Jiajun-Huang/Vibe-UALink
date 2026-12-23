@@ -21,9 +21,11 @@ STATUS_INC_MIXED = int(RdrspStatus.INC_MIXED)
 from ..covbase import LayerCoverage
 
 GROUP_SPEC = {
-    "inc": "6.2, 6.4-6.6, Tables 6-1 to 6-3",
-    "bc": "6.3, Tables 6-6 to 6-8",
+    "inc": "6.2, 6.4-6.6, 8.6, Tables 6-1 to 6-3",
+    "bc": "6.3, 8.6, Tables 6-6 to 6-8",
 }
+
+SEC_MODE_BINS = ("plain", "sec_active")
 
 INC_CMD_BINS = ("READ_REDUCE", "WRITE_MULTICAST", "WRITE_FULL_MULTICAST", "ATOMIC_NR_MULTICAST")
 INC_OUTCOME_BINS = ("ok", "refused_ta")
@@ -60,23 +62,27 @@ class CollCoverage(LayerCoverage):
     LAYER = "coll"
     GROUP_SPEC = GROUP_SPEC
 
-    def __init__(self, prefix: str = "sw"):
+    def __init__(self, prefix: str = "sw", sec: bool = False):
         super().__init__(prefix)
+        self.sec = bool(sec)
         self.point("inc", "cmd", INC_CMD_BINS)
         self.point("inc", "outcome", INC_OUTCOME_BINS)
         self.point("inc", "rop_group", INC_ROP_BINS)
         self.point("inc", "rmode", INC_RMODE_BINS)
         self.point("inc", "rsp_status", INC_ST_BINS)
         self.point("inc", "data_err", INC_DE_BINS)
+        self.point("inc", "sec_mode", SEC_MODE_BINS)
 
         self.point("bc", "cmd", BC_CMD_BINS)
         self.point("bc", "access_cmd", BC_ACCESS_BINS)
         self.point("bc", "ctype", BC_CTYPE_BINS)
         self.point("bc", "status_kind", BC_STATUS_BINS)
+        self.point("bc", "sec_mode", SEC_MODE_BINS)
 
     def sample_inc_rsp(self, cmd: int, kind: str, src_field: int, status: int, has_de: bool):
         cname = ReqCmd(int(cmd)).name
         self.hit("inc", "cmd", cname)
+        self.hit("inc", "sec_mode", "sec_active" if self.sec else "plain")
         self.hit("inc", "outcome", "refused_ta" if kind in ("ta_rd", "ta_wr") else "ok")
         if status == STATUS_OKAY:
             self.hit("inc", "rsp_status", "OKAY")
@@ -104,6 +110,7 @@ class CollCoverage(LayerCoverage):
     def sample_bc_req(self, cmd: int, cb_data: bytes | None = None):
         cname = ReqCmd(int(cmd)).name
         self.hit("bc", "cmd", cname)
+        self.hit("bc", "sec_mode", "sec_active" if self.sec else "plain")
         if int(cmd) == int(ReqCmd.BLOCK_COLL_INVOKE) and cb_data is not None and len(cb_data) >= 64:
             cb = ControlBlock.unpack(cb_data)
             if cb.ctype in CTYPES:

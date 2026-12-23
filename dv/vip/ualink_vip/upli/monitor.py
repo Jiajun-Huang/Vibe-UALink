@@ -263,6 +263,8 @@ class UpliMonitor(uvm_monitor):
         ch = rules.rsp_channel(it.cmd)
         self.expect(ch == "either" or (ch == "read") == (kind == "RdRsp"), "UPLI-TAG-2", f"{kind} for {it}")
         self.expect(r.vc == it.vc, "UPLI-RSP-2", f"{kind} VC {r.vc} for {it}")
+        if kind == "RdRsp" or r.status != rules.ISOLATE:
+            self.expect(r.rsp_type == rules.rsp_type(it.cmd), "UPLI-RSP-4", f"{kind} type {r.rsp_type} for {it}")
         return it, k, False
 
     def on_rd(self, b):

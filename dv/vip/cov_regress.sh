@@ -57,7 +57,8 @@ python3 -m pytest -q -p no:cacheprovider \
 echo "== Switch INC + Block Collectives"
 python3 -m pytest -q -p no:cacheprovider \
   "dv/vip/tests/test_switch.py::test_switch_inc[1]" \
-  "dv/vip/tests/test_switch.py::test_switch_bc[1]"
+  "dv/vip/tests/test_switch.py::test_switch_bc[1]" \
+  dv/vip/tests/test_switch.py::test_switch_inc_sec
 
 if [[ "$FULL" == "1" ]]; then
   echo "== Full multi-port station & switch sweeps"

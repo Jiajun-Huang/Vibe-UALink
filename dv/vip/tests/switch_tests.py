@@ -33,6 +33,7 @@ from ualink_vip.upli import UpliCompleterDriver
 NP = int(os.environ.get("NUM_PORTS", "1"))
 SEED = int(os.environ.get("SEED", "1"))
 R2V = int(os.environ.get("DL_R2V", "3"))
+SEC = os.environ.get("SEC", "0") == "1"
 BASIC = ((ReqCmd.READ, 2), (ReqCmd.WRITE, 1), (ReqCmd.WRITE_FULL, 1))
 LOSSY = dict(p_bad=0.03, p_fec=0.02, p_drop=0.02, latency=4, group=2)
 
@@ -52,11 +53,12 @@ class SwitchTest(uvm_test):
     def build_phase(self):
         cocotb.top.rst_n.value = 0
         coll = bool(self.N_INC or self.BC)
-        self.sc = SwitchCfg(np=NP, r2v=R2V, pl=PlCfg(**self.PL), coll=coll, bc=self.BC, seed=SEED, **self.SC)
+        self.sc = SwitchCfg(np=NP, r2v=R2V, pl=PlCfg(**self.PL), coll=coll, bc=self.BC, sec=SEC,
+                            seed=SEED, **self.SC)
         if coll:
             uvm_factory().set_type_override_by_type(UpliCompleterDriver, CollCompleterDriver)
         ConfigDB().set(None, "*", "switch_cfg", self.sc)
-        cov_tag = f"sw_np{NP}_{type(self).__name__}" if os.environ.get("COV_DIR") else None
+        cov_tag = f"sw_np{NP}_sec{int(SEC)}_{type(self).__name__}" if os.environ.get("COV_DIR") else None
         ConfigDB().set(None, "*", "cov_tag", cov_tag)
         self.env = SwitchEnv("env", self)
         self.n_dead = 0
@@ -90,10 +92,49 @@ class SwitchTest(uvm_test):
                 if self.N_INC:
                     seqs.append(IncSeq(f"inc{k}{p}", env.world, me, p, self.N_INC, s + 1))
                 if self.BC:
-                    seqs.append(BcSeq(f"bc{k}{p}", env.world, me, p, s + 2))
+                    seqs.append(BcSeq(f"bc{k}{p}", env.world, me, p, s + 2, max_ns=2 * self.MAX_CYCLES))
                 tasks += [cocotb.start_soon(q.start(seqr)) for q in seqs]
-        for t in tasks:
-            await t
+        try:
+            for t in tasks:
+                await t
+        except Exception:
+            from ualink_vip.sys.station import sec_stat
+            ubc = dut.u_sw.u_bc
+            self.logger.error(
+                f"DIAG cyc={env.ctl.cyc} bc=({int(dut.bc_coll_cnt.value)},{int(dut.bc_fail_cnt.value)},"
+                f"{int(dut.bc_stray_cnt.value)}) inc=({int(dut.inc_coll_cnt.value)},{int(dut.inc_abort_cnt.value)},"
+                f"{int(dut.inc_stray_cnt.value)}) sw_tl_err={int(dut.sw_tl_err.value):#x} "
+                f"ubc: i_q={int(ubc.i_q.value)} x_q={int(ubc.x_q.value)} pend={int(ubc.pend_q.value):#x} "
+                f"wn={int(ubc.wn_q.value)}/{int(ubc.wexp.value)} sjn={int(ubc.sjn_q.value)} "
+                f"ccnt={int(ubc.ccnt_q.value):#x} sp={int(ubc.sp_q.value)} cp={int(ubc.cp_q.value)}"
+            )
+            for side in env.ctl.sides:
+                self.logger.error(f"DIAG {side} sec_stat={sec_stat(dut, side)}")
+            for idx, side in enumerate(["s0", "s1", "s2", "s3"]):
+                us = dut.u_sw.g_st[idx].g_sec[0].g_on.u_sec
+                self.logger.error(
+                    f"DIAG {side}.usec ti={int(us.ti_s_q.value)} ri={int(us.ri_s_q.value)} "
+                    f"to_req={int(us.to_req_cnt_q.value)} ro_req={int(us.ro_req_cnt_q.value)} "
+                    f"to_rsp={int(us.to_rsp_v_q.value)} ro_rsp={int(us.ro_rsp_v_q.value)} "
+                    f"jf={int(us.jf.value):#x} tx_st={int(us.tx_stage.value)} rx_st={int(us.rx_stage.value)} "
+                    f"t_req_r={int(us.t_req_r.value)} d_req_r={int(us.d_req_r.value)} "
+                    f"r_req_v={int(us.r_req_v.value)} r_wr_v={int(us.r_wr_v.value)} "
+                    f"a_req_v={int(us.a_req_v.value)} a_wr_v={int(us.a_wr_v.value)} "
+                    f"rx_kd_wait={int(us.rx_kd_wait.value)} used={int(us.tx_used.value)}"
+                )
+            for side in ["a0", "a1", "a2", "a3"]:
+                us = getattr(dut, f"u_{side}").g_sec[0].g_on.u_sec
+                self.logger.error(
+                    f"DIAG {side}.usec ti={int(us.ti_s_q.value)} ri={int(us.ri_s_q.value)} "
+                    f"to_req={int(us.to_req_cnt_q.value)} ro_req={int(us.ro_req_cnt_q.value)} "
+                    f"to_rsp={int(us.to_rsp_v_q.value)} ro_rsp={int(us.ro_rsp_v_q.value)} "
+                    f"jf={int(us.jf.value):#x} tx_st={int(us.tx_stage.value)} rx_st={int(us.rx_stage.value)} "
+                    f"t_req_r={int(us.t_req_r.value)} d_req_r={int(us.d_req_r.value)} "
+                    f"r_req_v={int(us.r_req_v.value)} r_wr_v={int(us.r_wr_v.value)} "
+                    f"a_req_v={int(us.a_req_v.value)} a_wr_v={int(us.a_wr_v.value)} "
+                    f"rx_kd_wait={int(us.rx_kd_wait.value)} used={int(us.tx_used.value)}"
+                )
+            raise
         if self.BC:
             for _ in range(self.MAX_CYCLES // 100):
                 if env.coll.status_seen():
@@ -177,3 +218,19 @@ class SwitchBcTest(SwitchTest):
 class SwitchBcLossyTest(SwitchTest):
     """The same over impaired links, with Collective Primitives mixed in."""
     N, N_INC, BC, PL, MAX_CYCLES = 10, 10, True, LOSSY, 1500000
+
+
+@pyuvm.test()
+class SwitchIncSecTest(SwitchTest):
+    """INC security (CS 8.6): Collective Primitives under the INC keys on every accelerator-switch link, next to
+    unicast traffic protected end to end through the switch (8.5) and unicast in clear; key rolls and a master
+    key swap on all of them."""
+    N, N_INC, MAX_CYCLES = 12, 24, 80000
+    SC = dict(sec_swap=True)
+
+
+@pyuvm.test()
+class SwitchBcSecTest(SwitchTest):
+    """The same with Block Collectives (standard and vendor CTYPEs) as well."""
+    N, N_INC, BC, MAX_CYCLES = 10, 10, True, 600000
+    SC = dict(sec_swap=True)

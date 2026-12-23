@@ -260,9 +260,9 @@ registers:
       - {name: sec_enc, lsb: 1, width: 1, access: rw, reset: 1, desc: "encryption"}
       - {name: sec_auth, lsb: 2, width: 1, access: rw, reset: 1, desc: "authentication"}
       - {name: sec_pcrc, lsb: 3, width: 1, access: rw, desc: "PCRC (8.5.13), with authentication"}
-      - {name: sec_link_mode, lsb: 4, width: 1, access: rw, desc: "hop-by-hop link security mode for switch/INC links (CS 8.6)"}
-      - {name: sec_start, lsb: 8, width: 1, access: wp, desc: "derive the initial keys from master key 0 (8.5.8)"}
-      - {name: sec_swap, lsb: 9, width: 1, access: wp, desc: "SW key swap (8.5.7.4.2): every pair moves to the other master key"}
+      - {name: sec_inc_en, lsb: 4, width: 1, access: rw, desc: "protect collective traffic on the link to the switch with the INC keys (CS 8.6); 0: collectives go in clear"}
+      - {name: sec_start, lsb: 8, width: 1, access: wp, desc: "derive the initial keys from master keys 0 (8.5.8, 8.6.6)"}
+      - {name: sec_swap, lsb: 9, width: 1, access: wp, desc: "SW key swap (8.5.7.4.2): every pair, the switch link included, moves to the other master key"}
   - name: SEC_THRESHOLD
     addr: 0x404
     desc: Transactions per derived key before a KeyDerive flow (8.5.7.4)
@@ -319,3 +319,22 @@ registers:
     desc: "Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24)"
     fields:
       - {name: "sec_mk{i}", lsb: 0, width: 32, access: wo}
+  - name: SEC_INC_PEER
+    addr: 0x480
+    desc: The switch at the other end of the links (CS 8.6.1.3)
+    fields:
+      - {name: sec_inc_id, lsb: 0, width: 10, access: rw, desc: "its Switch ID"}
+      - {name: sec_inc_port, lsb: 16, width: 10, access: rw, desc: "its port number linked to our port 0 (port p: + p)"}
+  - name: SEC_INC_STATUS
+    addr: 0x484
+    desc: INC security status (CS 8.6.7, 8.7)
+    fields:
+      - {name: sec_inc_failed, lsb: 0, width: 4, access: ro, src: "sec_stat.inc_failed", desc: "per port: integrity failure on collective traffic, the switch is isolated"}
+      - {name: sec_inc_err, lsb: 4, width: 4, access: ro, src: "sec_stat.inc_err", desc: "per port: sticky, a KeyRoll for an INC switch reached this port and was dropped"}
+  - name: SEC_INC_MK{i}
+    repeat: 16
+    addr: 0x4C0
+    stride: 4
+    desc: "INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK"
+    fields:
+      - {name: "sec_inc_mk{i}", lsb: 0, width: 32, access: wo}
