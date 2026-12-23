@@ -129,31 +129,31 @@ module tb_layer_b2b
       .beat_port(P``_o_req.port_id), .beat_vc(P``_o_req.vc), .beat_pool(P``_o_req.pool), .beat_data(P``_o_req), \
       .out_valid(TX_REQ_V), .out_ready(TX_REQ_R), .out_data(TX_REQ_D), \
       .cr_vld(P``_o_req_cr.vld), .cr_pool(P``_o_req_cr.pool), .cr_vc(P``_o_req_cr.vc), .cr_num(P``_o_req_cr.num), \
-      .cr_init_done(P``_o_req_cr.init_done), .err(P``_in_err[0])); \
+      .cr_init_done(P``_o_req_cr.init_done), .err(P``_in_err[0]), .err_ev()); \
   upli_in_chan #(.W($bits(upli_origdata_t)), .NUM_PORTS(1), .POOL_BUFS(UPLI_ORIG_POOL), .VC_BUFS(UPLI_VC), .NUM_VC(4)) \
     u_``P``_in_orig (.clk, .rst_n, .credit_en(P``_o_cr_en), .beat_vld(P``_o_orig_vld && P``_o_bt_en), \
       .beat_port(P``_o_orig.port_id), .beat_vc(P``_o_orig.vc), .beat_pool(P``_o_orig.pool), .beat_data(P``_o_orig), \
       .out_valid(TX_ORIG_V), .out_ready(TX_ORIG_R), .out_data(TX_ORIG_D), \
       .cr_vld(P``_o_orig_cr.vld), .cr_pool(P``_o_orig_cr.pool), .cr_vc(P``_o_orig_cr.vc), .cr_num(P``_o_orig_cr.num), \
-      .cr_init_done(P``_o_orig_cr.init_done), .err(P``_in_err[1])); \
+      .cr_init_done(P``_o_orig_cr.init_done), .err(P``_in_err[1]), .err_ev()); \
   upli_in_chan #(.W($bits(upli_rdrsp_t)), .NUM_PORTS(1), .POOL_BUFS(UPLI_RD_POOL), .VC_BUFS(UPLI_VC), .NUM_VC(4)) \
     u_``P``_in_rd (.clk, .rst_n, .credit_en(P``_c_cr_en), .beat_vld(P``_c_rd_vld && P``_c_bt_en), \
       .beat_port(P``_c_rd.port_id), .beat_vc(P``_c_rd.vc), .beat_pool(P``_c_rd.pool), .beat_data(P``_c_rd), \
       .out_valid(TX_RD_V), .out_ready(TX_RD_R), .out_data(TX_RD_D), \
       .cr_vld(P``_c_rd_cr.vld), .cr_pool(P``_c_rd_cr.pool), .cr_vc(P``_c_rd_cr.vc), .cr_num(P``_c_rd_cr.num), \
-      .cr_init_done(P``_c_rd_cr.init_done), .err(P``_in_err[2])); \
+      .cr_init_done(P``_c_rd_cr.init_done), .err(P``_in_err[2]), .err_ev()); \
   upli_in_chan #(.W($bits(upli_wrrsp_t)), .NUM_PORTS(1), .POOL_BUFS(UPLI_WR_POOL), .VC_BUFS(UPLI_VC), .NUM_VC(4)) \
     u_``P``_in_wr (.clk, .rst_n, .credit_en(P``_c_cr_en), .beat_vld(P``_c_wr_vld && P``_c_bt_en), \
       .beat_port(P``_c_wr.port_id), .beat_vc(P``_c_wr.vc), .beat_pool(P``_c_wr.pool), .beat_data(P``_c_wr), \
       .out_valid(TX_WR_V), .out_ready(TX_WR_R), .out_data(TX_WR_D), \
       .cr_vld(P``_c_wr_cr.vld), .cr_pool(P``_c_wr_cr.pool), .cr_vc(P``_c_wr_cr.vc), .cr_num(P``_c_wr_cr.num), \
-      .cr_init_done(P``_c_wr_cr.init_done), .err(P``_in_err[3])); \
+      .cr_init_done(P``_c_wr_cr.init_done), .err(P``_in_err[3]), .err_ev()); \
   upli_tdm u_``P``_tdm_o (.clk, .rst_n, .port_mask(2'd0), .lock_vld(P``_o_req_vld), .lock_port(P``_o_req.port_id), \
-      .chk_vld(P``_o_orig_vld), .chk_port(P``_o_orig.port_id), .locked(), .phase(), .err(P``_tdm_err[0])); \
+      .chk_vld(P``_o_orig_vld), .chk_port(P``_o_orig.port_id), .locked(), .phase(), .err(P``_tdm_err[0]), .err_ev()); \
   upli_tdm u_``P``_tdm_rd (.clk, .rst_n, .port_mask(2'd0), .lock_vld(P``_c_rd_vld), .lock_port(P``_c_rd.port_id), \
-      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(P``_tdm_err[1])); \
+      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(P``_tdm_err[1]), .err_ev()); \
   upli_tdm u_``P``_tdm_wr (.clk, .rst_n, .port_mask(2'd0), .lock_vld(P``_c_wr_vld), .lock_port(P``_c_wr.port_id), \
-      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(P``_tdm_err[2])); \
+      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(P``_tdm_err[2]), .err_ev()); \
   upli_out_req #(.NUM_PORTS(1)) u_``P``_out_req ( \
       .clk, .rst_n, .beat_en(P``_c_bt_en), .phase(2'd0), \
       .in_req_valid(RX_REQ_V), .in_req_ready(RX_REQ_R), .in_req(RX_REQ_D), \

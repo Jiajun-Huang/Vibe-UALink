@@ -162,7 +162,7 @@ module ualink_station
   upli_origdata_t [NP-1:0] tl_orig_d;
   upli_rdrsp_t    [NP-1:0] tl_rd_d;
   upli_wrrsp_t    [NP-1:0] tl_wr_d;
-  logic [3:0] in_err;
+  logic [3:0] in_err, in_err_ev;
 
   upli_in_chan #(.W($bits(upli_req_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_REQ_POOL), .VC_BUFS(UPLI_REQ_VC),
                  .NUM_VC(UPLI_NUM_VC)) u_in_req (
@@ -170,7 +170,7 @@ module ualink_station
       .beat_vld(o_req_vld && o_beat_en), .beat_port(o_req.port_id), .beat_vc(o_req.vc), .beat_pool(o_req.pool),
       .beat_data(o_req), .out_valid(up_req_v), .out_ready(up_req_r), .out_data(tl_req_d),
       .cr_vld(o_req_cr.vld), .cr_pool(o_req_cr.pool), .cr_vc(o_req_cr.vc), .cr_num(o_req_cr.num),
-      .cr_init_done(o_req_cr.init_done), .err(in_err[0])
+      .cr_init_done(o_req_cr.init_done), .err(in_err[0]), .err_ev(in_err_ev[0])
   );
   upli_in_chan #(.W($bits(upli_origdata_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_ORIG_POOL), .VC_BUFS(UPLI_ORIG_VC),
                  .NUM_VC(UPLI_NUM_VC)) u_in_orig (
@@ -178,7 +178,7 @@ module ualink_station
       .beat_vld(o_orig_vld && o_beat_en), .beat_port(o_orig.port_id), .beat_vc(o_orig.vc), .beat_pool(o_orig.pool),
       .beat_data(o_orig), .out_valid(up_orig_v), .out_ready(up_orig_r), .out_data(tl_orig_d),
       .cr_vld(o_orig_cr.vld), .cr_pool(o_orig_cr.pool), .cr_vc(o_orig_cr.vc), .cr_num(o_orig_cr.num),
-      .cr_init_done(o_orig_cr.init_done), .err(in_err[1])
+      .cr_init_done(o_orig_cr.init_done), .err(in_err[1]), .err_ev(in_err_ev[1])
   );
   upli_in_chan #(.W($bits(upli_rdrsp_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_RD_POOL), .VC_BUFS(UPLI_RD_VC),
                  .NUM_VC(UPLI_NUM_VC)) u_in_rd (
@@ -186,7 +186,7 @@ module ualink_station
       .beat_vld(c_rd_vld && c_beat_en), .beat_port(c_rd.port_id), .beat_vc(c_rd.vc), .beat_pool(c_rd.pool),
       .beat_data(c_rd), .out_valid(up_rd_v), .out_ready(up_rd_r), .out_data(tl_rd_d),
       .cr_vld(c_rd_cr.vld), .cr_pool(c_rd_cr.pool), .cr_vc(c_rd_cr.vc), .cr_num(c_rd_cr.num),
-      .cr_init_done(c_rd_cr.init_done), .err(in_err[2])
+      .cr_init_done(c_rd_cr.init_done), .err(in_err[2]), .err_ev(in_err_ev[2])
   );
   upli_in_chan #(.W($bits(upli_wrrsp_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_WR_POOL), .VC_BUFS(UPLI_WR_VC),
                  .NUM_VC(UPLI_NUM_VC)) u_in_wr (
@@ -194,7 +194,7 @@ module ualink_station
       .beat_vld(c_wr_vld && c_beat_en), .beat_port(c_wr.port_id), .beat_vc(c_wr.vc), .beat_pool(c_wr.pool),
       .beat_data(c_wr), .out_valid(up_wr_v), .out_ready(up_wr_r), .out_data(tl_wr_d),
       .cr_vld(c_wr_cr.vld), .cr_pool(c_wr_cr.pool), .cr_vc(c_wr_cr.vc), .cr_num(c_wr_cr.num),
-      .cr_init_done(c_wr_cr.init_done), .err(in_err[3])
+      .cr_init_done(c_wr_cr.init_done), .err(in_err[3]), .err_ev(in_err_ev[3])
   );
 
   // Keep already-admitted write/read-response data beats flowing while the link is up so tl_tx
@@ -235,19 +235,19 @@ module ualink_station
   assign up_wr_r   = tl_wr_r | drop;
 
   // TDM checks on the inbound channels (Req locks, OrigData is checked against it; responses each)
-  logic [2:0] tdm_err;
+  logic [2:0] tdm_err, tdm_err_ev;
   /* verilator lint_off PINCONNECTEMPTY */
   upli_tdm u_tdm_o (
       .clk, .rst_n, .port_mask(PMASK), .lock_vld(o_req_vld), .lock_port(o_req.port_id),
-      .chk_vld(o_orig_vld), .chk_port(o_orig.port_id), .locked(), .phase(), .err(tdm_err[0])
+      .chk_vld(o_orig_vld), .chk_port(o_orig.port_id), .locked(), .phase(), .err(tdm_err[0]), .err_ev(tdm_err_ev[0])
   );
   upli_tdm u_tdm_rd (
       .clk, .rst_n, .port_mask(PMASK), .lock_vld(c_rd_vld), .lock_port(c_rd.port_id),
-      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(tdm_err[1])
+      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(tdm_err[1]), .err_ev(tdm_err_ev[1])
   );
   upli_tdm u_tdm_wr (
       .clk, .rst_n, .port_mask(PMASK), .lock_vld(c_wr_vld), .lock_port(c_wr.port_id),
-      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(tdm_err[2])
+      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(tdm_err[2]), .err_ev(tdm_err_ev[2])
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
@@ -430,6 +430,12 @@ module ualink_station
     else upli_err <= upli_err_n;
   end
 
+  // UPLI Control Errors for RAS: the sticky bits show only the first error of a kind, so the checks that see
+  // every bad beat are used as events; the credit checks (a first violation leaves their counts wrong until
+  // reset) stay on the sticky bits.
+  logic upli_err_ev;
+  assign upli_err_ev = (|in_err_ev) || (|tdm_err_ev) || upli_err_n != upli_err;
+
   logic [5:0] drop_beats;
   always_comb begin
     drop_beats = '0;
@@ -442,7 +448,7 @@ module ualink_station
   end
 
   ualink_ras #(.NUM_PORTS(NP)) u_ras (
-      .clk, .rst_n, .ctl(ras_ctl), .link_up, .int_ctl_err(upli_err_n != upli_err), .drop_beats,
+      .clk, .rst_n, .ctl(ras_ctl), .link_up, .int_ctl_err(upli_err_ev), .drop_beats,
       .drop, .iso_valid(iso_v), .iso_ready(iso_r), .iso_wr, .stat(ras_stat)
   );
 

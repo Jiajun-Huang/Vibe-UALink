@@ -88,11 +88,13 @@ module tb_upli_credit #(
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
+  /* verilator lint_off PINCONNECTEMPTY */
   upli_tdm u_tdm (
       .clk, .rst_n, .port_mask(tdm_mask),
       .lock_vld(tdm_lock_vld), .lock_port(tdm_lock_port), .chk_vld(tdm_chk_vld), .chk_port(tdm_chk_port),
-      .locked(tdm_locked), .phase(tdm_phase), .err(tdm_err)
+      .locked(tdm_locked), .phase(tdm_phase), .err(tdm_err), .err_ev()
   );
+  /* verilator lint_on PINCONNECTEMPTY */
 
   if (CHK) begin : g_chk
     upli_conn_chk u_conn_chk (

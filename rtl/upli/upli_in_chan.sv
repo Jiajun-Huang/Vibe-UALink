@@ -33,7 +33,8 @@ module upli_in_chan #(
     output logic [3:0][1:0]              cr_vc,
     output logic [3:0][1:0]              cr_num,
     output logic [3:0]                   cr_init_done,
-    output logic                         err             // sticky: bad PortID, buffer overflow, credit error
+    output logic                         err,            // sticky: bad PortID, buffer overflow, credit error
+    output logic                         err_ev          // bad PortID or buffer overflow, in the cycle of every one
 );
   localparam int BUFS  = POOL_BUFS + NUM_VC * VC_BUFS;
   localparam int DEPTH = (BUFS <= 2) ? 2 : (1 << $clog2(BUFS));
@@ -81,6 +82,7 @@ module upli_in_chan #(
     assign cr_init_done[p] = r_init_done[p] && p < NUM_PORTS;
   end
 
+  assign err_ev   = bad_port || ovf;
   assign bad_port = beat_vld && int'(beat_port) >= NUM_PORTS;
   always_comb begin
     ovf = 1'b0;
