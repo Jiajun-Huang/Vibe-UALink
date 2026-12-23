@@ -45,7 +45,8 @@ inputs:
 
 # SV lines placed in the module as they are (interrupt sources)
 locals: |
-  // the sources of [8:6] are sticky per port and kind (auth_fail: counts): every new one interrupts
+  // [8:7]: the sources are sticky per port and kind, the first error of each interrupts;
+  // [6]: auth_fail counts failures per port and wraps; it is also cleared when UALinkSec is disabled
   logic       first_q;
   logic [3:0][15:0] sec_af_q;
   logic [3:0][9:0]  tl_e_q;
@@ -54,7 +55,12 @@ locals: |
   logic [3:0] up_q;
   logic [8:0] irq_set;
   logic       sec_af_new, tl_e_new, rs_e_new;
-  assign sec_af_new = sec_stat.auth_fail != sec_af_q && sec_stat.auth_fail != '0;
+  always_comb begin
+    sec_af_new = 1'b0;
+    for (int p = 0; p < 4; p++) begin
+      if (sec_stat.auth_fail[p] != sec_af_q[p] && (sec_stat.auth_fail[p] != '0 || sec_af_q[p] == '1)) sec_af_new = 1'b1;
+    end
+  end
   assign tl_e_new   = |(tl_err & ~tl_e_q);
   assign rs_e_new   = (|(rs_err & ~rs_e_q)) || (|(dl_res_err & ~res_e_q));
   always_ff @(posedge clk) begin
@@ -126,7 +132,7 @@ registers:
     desc: Interrupt status
     fields:
       - {name: irq_status, lsb: 0, width: 9, access: w1c, set: "irq_set",
-         desc: "[0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error; [8:6]: set by every new error, per port and kind"}
+         desc: "[0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error; [6] is set by every auth fail; [8:7] by each error bit that rises in TL_ERR, PL_Q (rs_err) or LINK (res_err): those bits are sticky until reset, so a repeat of an error already shown there does not interrupt again"}
 
   - name: UPLI_ERR
     addr: 0x018

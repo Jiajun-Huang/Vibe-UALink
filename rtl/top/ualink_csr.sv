@@ -178,7 +178,8 @@ module ualink_csr (
   localparam logic [11:0] A_SEC_MK14 = 12'h478;
   localparam logic [11:0] A_SEC_MK15 = 12'h47c;
 
-  // the sources of [8:6] are sticky per port and kind (auth_fail: counts): every new one interrupts
+  // [8:7]: the sources are sticky per port and kind, the first error of each interrupts;
+  // [6]: auth_fail counts failures per port and wraps; it is also cleared when UALinkSec is disabled
   logic       first_q;
   logic [3:0][15:0] sec_af_q;
   logic [3:0][9:0]  tl_e_q;
@@ -187,7 +188,12 @@ module ualink_csr (
   logic [3:0] up_q;
   logic [8:0] irq_set;
   logic       sec_af_new, tl_e_new, rs_e_new;
-  assign sec_af_new = sec_stat.auth_fail != sec_af_q && sec_stat.auth_fail != '0;
+  always_comb begin
+    sec_af_new = 1'b0;
+    for (int p = 0; p < 4; p++) begin
+      if (sec_stat.auth_fail[p] != sec_af_q[p] && (sec_stat.auth_fail[p] != '0 || sec_af_q[p] == '1)) sec_af_new = 1'b1;
+    end
+  end
   assign tl_e_new   = |(tl_err & ~tl_e_q);
   assign rs_e_new   = (|(rs_err & ~rs_e_q)) || (|(dl_res_err & ~res_e_q));
   always_ff @(posedge clk) begin
