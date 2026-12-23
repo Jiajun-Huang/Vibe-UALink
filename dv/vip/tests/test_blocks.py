@@ -92,6 +92,12 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+def test_tl_shared_data_rx():
+    """CS 5.8: the receive buffers behind the credits of Shared Data Buffer mode."""
+    run("ualink_tl", TL_SRC, "blk_tl_shared_rx", "blk_tl_shared_rx",
+        dict(REQ_Q=8, RSP_Q=8, REQ_DATA=16, RSP_DATA=16, SHARED_DATA_BUF=1), testcase=["SharedBufferRxTest"])
+
+
 def test_dl_pair():
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))

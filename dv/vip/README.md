@@ -132,6 +132,7 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | TL-FLIT-1 | 5.1-5.9, 8.5 | every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules |
 | TL-INIT-1 | 5.8, Table 5-4 | every TL message has a defined type and INIT_CREDIT_DONE precedes transactions |
 | TL-FC-1 | 5.8 | every TL flow-control field grants a positive count to a legal credit class and VC |
+| TL-SHARED-1 | 5.8 | a TL that advertises Shared Data Buffer mode holds its pool data credits as either kind |
 | TL-DRAIN-1 | 5.1-5.3 | at end of test no partial multi-half-flit TL request or response remains open |
 | SEC-WIRE-1 | 8.5.7.4.1, 8.7 | KeyDerive requests use CMD_WRITE_MSG, reserved tag, legal MetaData/Attr, 1 beat |
 | SEC-WIRE-2 | 8.5.1, 8.5.7 | KeyDerive responses use matching channel and protected items carry valid AuthTags |
