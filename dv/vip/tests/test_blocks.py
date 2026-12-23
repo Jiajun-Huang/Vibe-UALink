@@ -219,7 +219,7 @@ def test_ras_clear_race():
 
 def test_station_ctl_err_again():
     sim.run("ualink_station", station_src(), "blk_ras_spec", "blk_station_ctl_err_again", params=dict(NUM_PORTS=2),
-            testcase=["StationCtlErrAgainTest"], test_dir=BLOCKS)
+            testcase=["StationCtlErrAgainTest", "StationCreditErrAgainTest"], test_dir=BLOCKS)
 
 
 def test_csr_irq_again():

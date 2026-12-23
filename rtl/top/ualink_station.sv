@@ -266,21 +266,21 @@ module ualink_station
   upli_origdata_t [NP-1:0]       rx_orig;
   upli_rdrsp_t    [NP-1:0]       rx_rd;
   upli_wrrsp_t    [NP-1:0]       rx_wr;
-  logic [1:0] out_err;
+  logic [1:0] out_err, out_err_ev;
 
   upli_out_req #(.NUM_PORTS(NP)) u_out_req (
       .clk, .rst_n, .beat_en(c_beat_en), .phase(phase_q),
       .in_req_valid(dn_req_v), .in_req_ready(dn_req_r), .in_req(rx_req),
       .in_orig_valid(dn_orig_v), .in_orig_ready(dn_orig_r), .in_orig(rx_orig),
       .req_vld(c_req_vld), .req(c_req), .orig_vld(c_orig_vld), .orig(c_orig),
-      .cr_req(c_req_cr), .cr_orig(c_orig_cr), .err(out_err[0])
+      .cr_req(c_req_cr), .cr_orig(c_orig_cr), .err(out_err[0]), .err_ev(out_err_ev[0])
   );
   upli_out_rsp #(.NUM_PORTS(NP)) u_out_rsp (
       .clk, .rst_n, .beat_en(o_beat_en), .phase(phase_q),
       .in_rd_valid(dn_rd_v), .in_rd_ready(dn_rd_r), .in_rd(rx_rd),
       .in_wr_valid(dn_wr_v), .in_wr_ready(dn_wr_r), .in_wr(dn_wr),
       .rd_vld(o_rd_vld), .rd(o_rd), .wr_vld(o_wr_vld), .wr(o_wr),
-      .cr_rd(o_rd_cr), .cr_wr(o_wr_cr), .err(out_err[1])
+      .cr_rd(o_rd_cr), .cr_wr(o_wr_cr), .err(out_err[1]), .err_ev(out_err_ev[1])
   );
 
   // dropped TL output is consumed here; in Drop Mode the write-response path carries only ISOLATE
@@ -430,11 +430,10 @@ module ualink_station
     else upli_err <= upli_err_n;
   end
 
-  // UPLI Control Errors for RAS: the sticky bits show only the first error of a kind, so the checks that see
-  // every bad beat are used as events; the credit checks (a first violation leaves their counts wrong until
-  // reset) stay on the sticky bits.
+  // UPLI Control Errors for RAS: every violation in its cycle (the sticky upli_err bits show only the first
+  // of a kind), so Drop Mode starts before the bad beat reaches the TL
   logic upli_err_ev;
-  assign upli_err_ev = (|in_err_ev) || (|tdm_err_ev) || upli_err_n != upli_err;
+  assign upli_err_ev = (|in_err_ev) || (|tdm_err_ev) || (|out_err_ev);
 
   logic [5:0] drop_beats;
   always_comb begin

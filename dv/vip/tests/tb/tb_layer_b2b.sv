@@ -159,13 +159,13 @@ module tb_layer_b2b
       .in_req_valid(RX_REQ_V), .in_req_ready(RX_REQ_R), .in_req(RX_REQ_D), \
       .in_orig_valid(RX_ORIG_V), .in_orig_ready(RX_ORIG_R), .in_orig(RX_ORIG_D), \
       .req_vld(P``_c_req_vld), .req(P``_c_req), .orig_vld(P``_c_orig_vld), .orig(P``_c_orig), \
-      .cr_req(P``_c_req_cr), .cr_orig(P``_c_orig_cr), .err(P``_out_err[0])); \
+      .cr_req(P``_c_req_cr), .cr_orig(P``_c_orig_cr), .err(P``_out_err[0]), .err_ev()); \
   upli_out_rsp #(.NUM_PORTS(1)) u_``P``_out_rsp ( \
       .clk, .rst_n, .beat_en(P``_o_bt_en), .phase(2'd0), \
       .in_rd_valid(RX_RD_V), .in_rd_ready(RX_RD_R), .in_rd(RX_RD_D), \
       .in_wr_valid(RX_WR_V), .in_wr_ready(RX_WR_R), .in_wr(RX_WR_D), \
       .rd_vld(P``_o_rd_vld), .rd(P``_o_rd), .wr_vld(P``_o_wr_vld), .wr(P``_o_wr), \
-      .cr_rd(P``_o_rd_cr), .cr_wr(P``_o_wr_cr), .err(P``_out_err[1])); \
+      .cr_rd(P``_o_rd_cr), .cr_wr(P``_o_wr_cr), .err(P``_out_err[1]), .err_ev()); \
   always_ff @(posedge clk) begin \
     if (!rst_n) P``_upli_err <= '0; \
     else P``_upli_err <= P``_upli_err | {1'b0, P``_out_err, P``_tdm_err, P``_in_err[3] | P``_in_err[2], P``_in_err[1] | P``_in_err[0]}; \
