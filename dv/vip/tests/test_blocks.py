@@ -95,7 +95,7 @@ def test_tl_auth_multi_slot_pack():
 def test_tl_rx_stop_after_error():
     """CS 5.3: tl_rx forwards nothing that it receives after an error."""
     run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", "blk_tl_rx_stop_after_error",
-        testcase=["RxStopAfterErrorTest"])
+        testcase=["RxStopAfterErrorTest", "RspOverflowTest"])
 
 
 def test_dl_pair():

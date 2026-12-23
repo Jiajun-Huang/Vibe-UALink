@@ -4,9 +4,9 @@ import pyuvm
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
-from ualink._gen import Ftype, ReqCmd, TlCmpReq, UpliOrigdata, UpliReq
+from ualink._gen import Ftype, ReqCmd, TlCmpReq, UpliOrigdata, UpliRdrsp, UpliReq
 from ualink.tl import Flit, PackerConfig, TlTxPacker, TxSequencer
-from ualink.tl.upli import req_to_tl
+from ualink.tl.upli import rdrsp_to_tl, req_to_tl
 from ualink_vip.block import BlockTest
 from ualink_vip.tlflit.stim import ALL_BE, bits
 
@@ -20,6 +20,11 @@ def write64(tag):
 
 def data_of(tag):
     return int.from_bytes(tag.to_bytes(4, "big") * 16, "big")
+
+
+def read_rsp(tag):
+    return [UpliRdrsp(port_id=0, auth_tag=0, src_phys_acc_id=5, dst_phys_acc_id=1, tag=tag, status=0, rsp_type=0, vc=0,
+                      pool=0, num_beats=0, data=data_of(tag), offset=0, last=1, data_error=0)]
 
 
 def flits_of(packer):
@@ -106,6 +111,54 @@ async def rx_stop_after_error(dut, chk):
             chk.fail("TL-RXERR-1", f"{name}: forwarded with an invented address: {wrong}")
 
 
+async def rsp_overflow(dut, chk):
+    """The same rule for the response queue: 10 one-beat read responses against 8 Response CMD credits (16 data
+    credits) while the UPLI side is stopped, then four correct ones."""
+    await start(dut, ("flit_valid", "req_ready", "orig_ready", "rdrsp_ready", "wrrsp_ready"))
+    await reset(dut)
+    got = []
+
+    async def send(tags):
+        p = TlTxPacker(PackerConfig())
+        for t in tags:
+            p.push_rsp(rdrsp_to_tl(read_rsp(t)))
+        for f in flits_of(p):
+            dut.flit_valid.value = 1
+            dut.flit.value = f.raw
+            dut.flit_m0.value, dut.flit_m1.value = int(f.m0), int(f.m1)
+            await FallingEdge(dut.clk)
+        dut.flit_valid.value = 0
+
+    async def drain(cycles):
+        for _ in range(cycles):
+            dut.rdrsp_ready.value = 1
+            if bits(dut.rdrsp_valid):
+                got.append(UpliRdrsp.unpack(bits(dut.rdrsp)))
+            await FallingEdge(dut.clk)
+        dut.rdrsp_ready.value = 0
+
+    await send(range(10))
+    await ClockCycles(dut.clk, 6)
+    await FallingEdge(dut.clk)
+    assert bits(dut.err) == 1 << 8, f"err {bits(dut.err):#x}, only the overflow bit expected"
+    await drain(30)
+    await send(range(0x40, 0x44))
+    await drain(40)
+    dut._log.info(f"response overflow: (tag, tag in its data) forwarded: {[(hex(b.tag), hex(b.data >> 480)) for b in got]}")
+    late = [hex(b.tag) for b in got[8:]]
+    if late:
+        chk.fail("TL-RXERR-1", f"response overflow: responses {late} forwarded after the error was detected")
+    bad = [f"{b.tag:#x} with data of {b.data >> 480:#x}, DataError {b.data_error}" for b in got
+           if b.tag != b.data >> 480 and not b.data_error]
+    if bad:
+        chk.fail("TL-RXERR-1", f"response overflow: read data given to the wrong tag: {bad}")
+
+
 @pyuvm.test()
 class RxStopAfterErrorTest(BlockTest):
     BODY = staticmethod(rx_stop_after_error)
+
+
+@pyuvm.test()
+class RspOverflowTest(BlockTest):
+    BODY = staticmethod(rsp_overflow)
