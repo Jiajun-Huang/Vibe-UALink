@@ -1,9 +1,12 @@
 # UPLI credit flow control: unbounded proof (k-induction) and reachability covers.
+# Two configurations: 2 VCs (VCs without buffers) and 4 VCs (the default of the station).
 # Run from the repo root ([files] paths are repo-relative): make formal
 
 [tasks]
-prove
-cover
+prove_vc2 prove vc2
+prove_vc4 prove vc4
+cover_vc2 cover vc2
+cover_vc4 cover vc4
 
 [options]
 prove: mode prove
@@ -17,7 +20,8 @@ cover: smtbmc bitwuzla
 
 [script]
 plugin -i slang
-read_slang upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
+vc2: read_slang -G NUM_VC=2 upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
+vc4: read_slang -G NUM_VC=4 upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
 prep -top fv_upli_credit
 
 [files]

@@ -1,0 +1,26 @@
+# UPLI credit error detectors under illegal traffic: unbounded proof (k-induction) and reachability covers.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 12
+cover: mode cover
+cover: depth 20
+
+[engines]
+prove: smtbmc bitwuzla
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+prep -top fv_upli_credit_err
+
+[files]
+rtl/upli/upli_credit_sender.sv
+rtl/upli/upli_credit_receiver.sv
+flows/oss/formal/fv_upli_credit_err.sv

@@ -9,7 +9,12 @@
 //   occupancy <= buffers                                         (no buffer overflow)
 //   sender credits + credits on the return bus + receiver pending + occupancy == buffers
 //   receiver granted credits == sender credits + credits on the return bus
-//   neither side ever flags a protocol error
+//   neither side ever flags a protocol error (fv_upli_credit_err proves the detectors with illegal traffic)
+//   a pending credit is on the return bus within 5 cycles (bounded liveness: conservation alone also holds
+//   for a receiver that never returns anything)
+//
+// NUM_VC is set per task in upli_credit.sby. NUM_VC = 4 matters: with fewer VCs the highest VC never has a
+// credit, so an arbiter that skips it goes unnoticed.
 module fv_upli_credit #(
     parameter int POOL_BUFS = 3,
     parameter int VC_BUFS   = 2,
@@ -149,6 +154,19 @@ module fv_upli_credit #(
     always @(*) if (!init_q && rst_n) p_chk_init : assert (!init_complete[p] || shadow_hold[p] >= 8'(INIT_HOLD));
   end
 
+  // cycles a class has had pending credits without one of them on the return bus (saturating). The arbiter
+  // serves at most 4 other classes first, and the bus is registered: 5 cycles.
+  logic [3:0][4:0][2:0] wait_q;
+  for (genvar p = 0; p < 4; p++) begin : g_wp
+    for (genvar c = 0; c < 5; c++) begin : g_wc
+      always @(posedge clk) begin
+        if (!rst_n || !en_q || pend[p][c] == '0 || in_flight[p][c] != '0) wait_q[p][c] <= '0;
+        else if (wait_q[p][c] != 3'd7) wait_q[p][c] <= wait_q[p][c] + 3'd1;
+      end
+      always @(*) if (!init_q && rst_n) p_return_live : assert (wait_q[p][c] <= 3'd5);
+    end
+  end
+
   always @(*) begin
     if (!init_q && rst_n) begin
       p_snd_ok : assert (snd_err == 4'b0);
@@ -163,6 +181,8 @@ module fv_upli_credit #(
       c_full : cover (occ_q[3][4] == CNT_W'(POOL_BUFS) && occ_q[0][1] == CNT_W'(VC_BUFS));
       // after init, credits only come back for freed buffers: a full beat -> free -> return loop
       c_return : cover (init_complete[2] && cr_vld[2] && !cr_pool[2] && cr_vc[2] == 2'd1);
+      // the highest supported VC gets its credits back too (the proof is not vacuous for it)
+      c_return_top_vc : cover (init_complete[3] && cr_vld[3] && !cr_pool[3] && cr_vc[3] == 2'(NUM_VC - 1));
       // initial release coalesces up to 4 credits per return (POOL_BUFS = 3 -> Num = 2)
       c_coalesce : cover (cr_vld[1] && cr_pool[1] && cr_num[1] == 2'd2);
     end

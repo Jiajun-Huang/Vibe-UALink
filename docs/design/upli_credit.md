@@ -41,6 +41,24 @@ A sender and a receiver are wired back to back. Beats and buffer frees are uncon
 4. `a_pending_picked`: whenever a credit is pending, the return arbiter selects a class (added in M6 after
    the station test found VC 3 starved by a 3-bit round-robin index; see `docs/design/dl_station.md` section 7).
 
+5. `p_return_live`: once the interface is connected, a pending credit is on the return bus within 5 cycles.
+   Conservation alone also holds for a receiver that never returns anything.
+
+The proof runs with `NUM_VC` = 2 and 4. With 2, VC 3 never has a credit, so the VC 3 starvation bug above is
+invisible; with 4 (the station default) reintroducing it fails the proof.
+
+What this proof assumes: the harness issues a beat only when the sender reports a credit. That the station's
+issuing logic (`upli_out_req`, `upli_out_rsp`) does so is not proven here.
+
+## Formal proof of the error detectors (`upli_credit_err.sby`)
+
+`upli_credit.sby` drives only legal traffic, so it cannot tell a working `err` from one tied to 0. Here the
+sender and the receiver are separate, with free inputs: beats without a credit, early beats, a glitching
+`CreditInitDone`, too many returned credits. Against references built from the interface wires, k-induction
+proves per port that the sender's `init_complete` needs `INIT_HOLD` consecutive `CreditInitDone` cycles, and
+that each `err` is set exactly when a violation was seen. A credit returned in the same cycle as a beat counts
+for that beat (`upli_credit_chk` is stricter).
+
 ## Formal proofs of the connection and TDM (`upli_conn.sby`, `upli_tdm.sby`)
 
 `upli_conn.sby`: an Originator side (`WAIT_FOR_PEER = 0`) and a Completer side (`WAIT_FOR_PEER = 1`) back to
