@@ -10,7 +10,7 @@
 //               (dl_notes D26))--> DL PwrDn
 //   DL PwrDn --(unfold | recover | RS fault before a PwrDn flit was received, unless entered on one
 //               (dl_notes D22))--> DL Fault
-//   DL NOP   --(contain)--> DL Idle
+//   DL NOP   --(contain | peer_drop: with Link Resiliency the other sub machine left DL Up)--> DL Idle
 //   any other --(RS fault)--> DL Fault
 // RS fault = local fault, or a Remote Fault control flit in the last two flit times (dl_notes D9).
 // In DL PwrDn: tx_dp_command = PwrDn (pwrdn); after 10 flit times there and a received PwrDn control flit
@@ -35,6 +35,7 @@ module dl_link #(
     input  logic       nop_sent,      // a NOP flit was started in DL NOP
     input  logic       timed_out,
     input  logic       contain,       // pulse: error containment (2.7.4.2) -> DL Idle
+    input  logic       peer_drop,     // pulse: Link Resiliency, the other sub machine left DL Up (2.7.1.3)
     input  logic       uerr,          // level: hold DL Idle
     input  logic       pwr_go,        // pulse: DL Up -> DL PwrDn
     input  logic       pwr_rx_ok,     // level: a received PwrDn flit takes DL Up to DL PwrDn
@@ -122,7 +123,7 @@ module dl_link #(
         end
         S_NOP: begin
           if (rs_fault) st_q <= S_FAULT;
-          else if (contain) st_q <= S_IDLE;
+          else if (contain || peer_drop) st_q <= S_IDLE;
           else if (up_start) begin
             st_q    <= S_UP;
             idles_q <= '0;

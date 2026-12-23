@@ -93,12 +93,15 @@ module dl_resil
   logic [1:0]      le_flit, le_good, le_idle, le_rf, le_lf, le_ctrl, le_pwrdn, nop_sent, up_ready, up_start;
   logic [1:0]      active, sflush, rs_fault, pwrdn, recover, auto_nop, pex_q, up_ok, pwr_rx_ok;
   logic [1:0][2:0] st;
-  logic            any_up, any_nop, any_idle, skew_v, plid_err, contain_all;
+  logic            any_up, any_up_q, up_drop, any_nop, any_idle, skew_v, plid_err, contain_all;
 
   assign any_up      = st[0] == S_UP || st[1] == S_UP;
   assign any_nop     = st[0] == S_NOP || st[1] == S_NOP;
   assign any_idle    = st[0] == S_IDLE || st[1] == S_IDLE;
   assign contain_all = contain || plid_err;
+  // The last sub machine in DL Up has left it: one in DL NOP goes back to DL Idle (2.7.1.3), so the core is
+  // reset (2.7.1.1, 2.7.1.2). DL Idle waits one cycle, so c_flush is seen before a new DL NOP.
+  assign up_drop     = any_up_q && !any_up;
 
   for (genvar x = 0; x < 2; x++) begin : g_sub
     localparam int Y = 1 - x;
@@ -111,7 +114,8 @@ module dl_resil
     dl_link #(.FAULT_DELAY(FAULT_DELAY), .FLIT_TIME(FLIT_TIME), .LF_HOLD(LF_HOLD)) u_link (
         .clk, .rst_n, .fw_enable(fw_enable[x]), .auto_nop(auto_nop[x]), .up_ok(up_ok[x]),
         .le_flit(le_flit[x]), .le_good(le_good[x]), .le_idle(le_idle[x]), .le_rf(le_rf[x]), .le_lf(le_lf[x]),
-        .le_ctrl(le_ctrl[x]), .le_pwrdn(le_pwrdn[x]), .nop_sent(nop_sent[x]), .timed_out, .contain(contain_all), .uerr,
+        .le_ctrl(le_ctrl[x]), .le_pwrdn(le_pwrdn[x]), .nop_sent(nop_sent[x]), .timed_out, .contain(contain_all),
+        .peer_drop(up_drop), .uerr(uerr || up_drop),
         .pwr_go(pwr_go[x]), .pwr_rx_ok(pwr_rx_ok[x]), .unfold, .recover(recover[x]),
         .state(st[x]), .active(active[x]), .flush(sflush[x]), .up_ready(up_ready[x]), .up_start(up_start[x]),
         .rs_fault(rs_fault[x]), .pwrdn(pwrdn[x]), .pl_off(pl_off[x])
@@ -127,7 +131,6 @@ module dl_resil
   assign tx_dp_active = active;
   assign tx_dp_pwrdn  = pwrdn;
 
-  logic any_up_q;
   always_ff @(posedge clk) begin
     if (!rst_n) any_up_q <= 1'b0;
     else any_up_q <= any_up;

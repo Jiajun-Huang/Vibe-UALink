@@ -293,7 +293,7 @@ module ualink_dl
     dl_link #(.FAULT_DELAY(FAULT_DELAY), .FLIT_TIME(FLIT_TIME), .LF_HOLD(LF_HOLD)) u_link (
         .clk, .rst_n, .fw_enable, .auto_nop(1'b0), .up_ok(1'b1),
         .le_flit, .le_good, .le_idle, .le_rf, .le_lf, .le_ctrl, .le_pwrdn(1'b0),
-        .nop_sent(dec && state == 2'd2), .timed_out, .contain, .uerr(uerr_q),
+        .nop_sent(dec && state == 2'd2), .timed_out, .contain, .peer_drop(1'b0), .uerr(uerr_q),
         .pwr_go(1'b0), .pwr_rx_ok(1'b0), .unfold(1'b0), .recover(1'b0),
         .state(st), .active(tx_dp_active), .flush, .up_ready(), .up_start, .rs_fault(),
         .pwrdn(), .pl_off()
