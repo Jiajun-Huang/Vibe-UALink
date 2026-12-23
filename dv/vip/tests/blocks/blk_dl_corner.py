@@ -20,6 +20,7 @@ from ualink_vip.block import BlockTest
 
 SEED = int(os.environ.get("SEED", "1"))
 NP = int(os.environ.get("NUM_PORTS", "1"))
+LF_HOLD = int(os.environ.get("LF_HOLD", "30"))
 FULL_RATE = 31250                                   # 1562.5 MHz in 50 kHz units (DL Table 2-4)
 S_FAULT, S_IDLE, S_NOP, S_UP = 0, 1, 2, 3
 EV_AM0, EV_AM1, EV_LF = 0x4, 0x5, 0xF              # rx_pd_link_event (App. B)
@@ -249,6 +250,7 @@ class Resil:
         self.dut, self.t = dut, 0
         self.nop = beats(DlFlit(FlitHdr(DlOp.ORG, False, seq=511)).to_bytes())
         self.lf, self.on = [False, False], [False, False]
+        self.quiet = [False, False]                  # the partner sends no DL flits on this PL
         self.ev = [None, None]                       # one-shot link event per PL
         self.flushed = 0
 
@@ -266,7 +268,7 @@ class Resil:
                 d.tx_slot.value = d.rx_slot.value = 1 << x
                 d.tx_pd_ready.value = int(self.on[x])
                 d.tx_pd_flit_start.value = int(self.on[x] and k == 0)
-                d.rx_pd_valid.value = int(not self.lf[x])
+                d.rx_pd_valid.value = int(not self.lf[x] and not self.quiet[x])
                 d.rx_pd_flit_start.value = int(k == 0)
                 d.rx_pd_data.value = self.nop[k]
                 d.rx_pd_link_event.value = EV_LF if self.lf[x] else (self.ev[x] or 0)
@@ -280,41 +282,48 @@ class Resil:
         await self.run(1)
 
 
+RESIL_PINS = (
+    "tx_slot", "tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start", "rx_slot", "rx_pd_valid",
+    "rx_pd_flit_start", "rx_pd_data", "rx_pd_data_err", "rx_pd_link_event", "c_beat", "c_seq", "c_poison",
+    "fill_bad", "c_ev_rdy", "timed_out", "contain", "uerr", "fw_enable", "pwr_go", "unfold", "cfg_recover_en")
+
+
+async def pulse(dut, name, v):
+    getattr(dut, name).value = v
+    await FallingEdge(dut.clk)
+    getattr(dut, name).value = 0
+
+
+async def both_up(dut, r):
+    await r.run(60)
+    await pulse(dut, "fw_enable", 0b11)
+    await r.run(125)
+    await r.am()
+    await r.run(20)
+    assert (r.st(0), r.st(1)) == (S_UP, S_UP), f"sub states {r.st(0)} {r.st(1)}"
+
+
 async def resil_nop_exit(dut, chk):
     """DL 2.7.1.3: with Link Resiliency a sub state machine in DL NOP goes to DL Idle when another one leaves DL
     Up. 2.7.1.1 / 2.7.1.2: the replay logic is reset when a sub state machine leaves DL Up and no other one is
-    in DL Up. For each reason to leave DL Up: PL 1 waits in DL NOP while PL 0, the only PL up, goes down."""
-    await reset(dut, (
-        "tx_slot", "tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start", "rx_slot", "rx_pd_valid",
-        "rx_pd_flit_start", "rx_pd_data", "rx_pd_data_err", "rx_pd_link_event", "c_beat", "c_seq", "c_poison",
-        "fill_bad", "c_ev_rdy", "timed_out", "contain", "uerr", "fw_enable", "pwr_go", "unfold",
-        "cfg_recover_en"))
+    in DL Up. For each reason to leave DL Up: PL 1 waits in DL NOP (its partner sends no DL flits yet) while PL 0,
+    the only PL up, goes down. Then dl_notes D20: firmware enables at once, but DL Idle is held for LF_HOLD and
+    ten flit times, so that the partner sees four Idle control flits after its own LF_HOLD."""
+    await reset(dut, RESIL_PINS)
     dut.c_ev_rdy.value = 1
     dut.cfg_recover_en.value = 1
     r = Resil(dut)
 
-    async def enable():
-        dut.fw_enable.value = 0b11
-        await FallingEdge(dut.clk)
-        dut.fw_enable.value = 0
-
-    async def both_up():
-        await r.run(60)
-        await enable()
-        await r.run(125)
-        await r.am()
-        await r.run(20)
-        assert (r.st(0), r.st(1)) == (S_UP, S_UP), f"sub states {r.st(0)} {r.st(1)}"
-
     for why in ("replay timeout", "local fault"):
-        await both_up()
+        await both_up(dut, r)
         r.lf[1] = True                               # PL 1 faults past the fault delay, comes back
         await r.run(80)
         assert (r.st(0), r.st(1)) == (S_UP, S_FAULT), f"{why}: sub states {r.st(0)} {r.st(1)}"
         r.lf[1] = False
         await r.run(60)
-        await enable()
-        await r.run(125)                             # no AM pair yet: no skew, PL 1 waits in DL NOP
+        r.quiet[1] = True
+        await pulse(dut, "fw_enable", 0b11)
+        await r.run(125)
         assert (r.st(0), r.st(1)) == (S_UP, S_NOP), f"{why}: sub states {r.st(0)} {r.st(1)}"
         r.flushed = 0
         if why == "local fault":
@@ -337,9 +346,48 @@ async def resil_nop_exit(dut, chk):
                      f"DL Idle expected")
         if not r.flushed:
             chk.fail("DL-RESIL-1", f"DL 2.7.1.1 / 2.7.1.2: no PL in DL Up ({why}) but the replay logic was not reset")
+        await pulse(dut, "fw_enable", 0b11)
+        held = 0                                     # slots PL 1 stays in DL Idle, firmware enable pending
+        while r.st(1) == S_IDLE and held < 400:
+            await r.run(1)
+            held += 1
+        need = (LF_HOLD + 4 * 20) // 2
+        dut._log.info(f"{why}: PL 1 held in DL Idle for {held} slots, then state {r.st(1)}")
+        if got == S_IDLE and (held < need or r.st(1) != S_NOP):
+            chk.fail("DL-RESIL-1", f"{why}: DL Idle for {held} slots, then state {r.st(1)}: the partner needs {need} "
+                     f"to see that the replay logic was reset")
         r.lf = [True, True]                          # start over from DL Fault
         await r.run(90)
-        r.lf = [False, False]
+        r.lf, r.quiet = [False, False], [False, False]
+
+
+async def resil_takeover(dut, chk):
+    """DL 2.9.4.1, Figures 2-46 to 2-48: folded to PL 0, PL 0 gets a Local Fault: PL 1 powers up and goes to DL Up
+    while PL 0 still has the fault. PL 0 receives no AM then, so there is no receive skew to wait for. When the
+    fault delay takes PL 0 out of DL Up, the DL stays up on PL 1 and keeps its replay state."""
+    await reset(dut, RESIL_PINS)
+    dut.c_ev_rdy.value = 1
+    dut.cfg_recover_en.value = 1
+    r = Resil(dut)
+    await both_up(dut, r)
+    await pulse(dut, "pwr_go", 0b10)
+    await r.run(20)
+    assert (r.st(0), r.st(1)) == (S_UP, 4), f"fold: sub states {r.st(0)} {r.st(1)}"
+    r.lf[0], r.flushed = True, 0
+    t_up = t_down = None
+    for t in range(1, 1000):
+        await r.run(1)
+        if t_up is None and r.st(1) == S_UP:
+            t_up = t
+        if r.st(0) != S_UP:
+            t_down = t
+            break
+    dut._log.info(f"PL 1 in DL Up after {t_up} slots, PL 0 left DL Up after {t_down}, core reset cycles {r.flushed}")
+    if t_up is None:
+        chk.fail("DL-RESIL-1", f"DL 2.9.4.1: PL 1 waits in state {r.st(1)} until PL 0 leaves DL Up: the link is lost")
+    await r.run(20)
+    if r.flushed or int(dut.c_state.value) != 3:
+        chk.fail("DL-RESIL-1", f"DL 2.9.4: DL state {int(dut.c_state.value)}, {r.flushed} core reset cycles")
 
 
 @pyuvm.test()
@@ -355,3 +403,8 @@ class DlTimeoutMidFlitTest(BlockTest):
 @pyuvm.test()
 class ResilNopExitTest(BlockTest):
     BODY = staticmethod(resil_nop_exit)
+
+
+@pyuvm.test()
+class ResilTakeoverTest(BlockTest):
+    BODY = staticmethod(resil_takeover)

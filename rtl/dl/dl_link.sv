@@ -10,7 +10,7 @@
 //               (dl_notes D26))--> DL PwrDn
 //   DL PwrDn --(unfold | recover | RS fault before a PwrDn flit was received, unless entered on one
 //               (dl_notes D22))--> DL Fault
-//   DL NOP   --(contain | peer_drop: with Link Resiliency the other sub machine left DL Up)--> DL Idle
+//   DL NOP   --(contain; with Link Resiliency also when the other sub machine left DL Up, dl_resil)--> DL Idle
 //   any other --(RS fault)--> DL Fault
 // RS fault = local fault, or a Remote Fault control flit in the last two flit times (dl_notes D9).
 // In DL PwrDn: tx_dp_command = PwrDn (pwrdn); after 10 flit times there and a received PwrDn control flit
@@ -24,7 +24,7 @@ module dl_link #(
     input  logic       rst_n,
     input  logic       fw_enable,     // pulse: firmware enables DL Idle -> DL NOP
     input  logic       auto_nop,      // level: DL Idle -> DL NOP after a PwrDn exit allowed (D21)
-    input  logic       up_ok,         // level: DL NOP -> DL Up allowed (initial link up of both PLs)
+    input  logic       up_ok,         // level: DL NOP -> DL Up allowed (dl_resil: both PLs ready, receive skew known)
     input  logic       le_flit,
     input  logic       le_good,
     input  logic       le_idle,
@@ -34,8 +34,7 @@ module dl_link #(
     input  logic       le_pwrdn,      // PwrDn control flit received
     input  logic       nop_sent,      // a NOP flit was started in DL NOP
     input  logic       timed_out,
-    input  logic       contain,       // pulse: error containment (2.7.4.2) -> DL Idle
-    input  logic       peer_drop,     // pulse: Link Resiliency, the other sub machine left DL Up (2.7.1.3)
+    input  logic       contain,       // pulse: DL NOP / Up -> DL Idle (error containment 2.7.4.2; dl_resil: 2.7.1.3)
     input  logic       uerr,          // level: hold DL Idle
     input  logic       pwr_go,        // pulse: DL Up -> DL PwrDn
     input  logic       pwr_rx_ok,     // level: a received PwrDn flit takes DL Up to DL PwrDn
@@ -123,7 +122,7 @@ module dl_link #(
         end
         S_NOP: begin
           if (rs_fault) st_q <= S_FAULT;
-          else if (contain || peer_drop) st_q <= S_IDLE;
+          else if (contain) st_q <= S_IDLE;
           else if (up_start) begin
             st_q    <= S_UP;
             idles_q <= '0;

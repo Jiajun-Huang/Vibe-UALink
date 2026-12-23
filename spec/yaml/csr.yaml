@@ -87,7 +87,7 @@ registers:
     fields:
       - {name: cfg_dev_id, lsb: 0, width: 10, access: rw, desc: "Physical Accelerator ID of this station"}
       - {name: cfg_rs_ram_en, lsb: 16, width: 1, access: rw, reset: 1, desc: "RS: RAMs after PwrDn (DL/PL 3.3.7)"}
-      - {name: cfg_recover_en, lsb: 17, width: 1, access: rw, reset: 1, desc: "DL: Link Resiliency recovery (unfold) allowed"}
+      - {name: cfg_recover_en, lsb: 17, width: 1, access: rw, reset: 1, desc: "DL: after a Folding Recovery, DL Idle -> DL NOP without firmware (2.7.1.2)"}
       - {name: ras_en, lsb: 18, width: 1, access: rw, reset: 1, desc: "RAS: errors enter TL Drop Mode"}
       - {name: ras_data_as_ctl, lsb: 19, width: 1, access: rw, reset: 0, desc: "RAS: treat UPLI Data Errors as Control Errors (CS 3.1.4.1)"}
 
