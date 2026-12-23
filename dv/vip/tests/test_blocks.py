@@ -92,6 +92,11 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+def test_tl_fc_starvation():
+    """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_starve", "blk_tl_fc_starve", testcase=["FcStarveTest"])
+
+
 def test_dl_pair():
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))

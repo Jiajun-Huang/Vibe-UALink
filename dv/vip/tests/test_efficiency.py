@@ -41,3 +41,10 @@ def test_efficiency(layer, mode):
         testcase=["EffWrite256Test", "EffWrite64Test", "EffRead256Test", "EffBidir256Test"],
         test_dir=HERE,
     )
+
+
+def test_response_progress():
+    """CS 2.7.8: Write Responses keep returning during a long one-way stream of 64-byte writes (two RTL TLs)."""
+    sim.run("tb_layer_b2b", phy_src() + [TB / "tb_layer_b2b.sv"], "starve_tests", "vip_response_progress",
+            params=dict(EFF_PARAMS, LAYER=LAYER_ID["tl"], A_IS_IP=1, B_IS_IP=1),
+            env=dict(EFF_LAYER="tl", EFF_MODE="ip2ip"), testcase=["ResponseProgressTest"], test_dir=HERE)

@@ -69,6 +69,7 @@ RULES = {
     "TL-FLIT-1": ("5.1-5.9, 8.5", "every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules"),
     "TL-INIT-1": ("5.8, Table 5-4", "every TL message has a defined type and INIT_CREDIT_DONE precedes transactions"),
     "TL-FC-1": ("5.8", "every TL flow-control field grants a positive count to a legal credit class and VC"),
+    "TL-FC-2": ("2.7.8, 9.5", "credit returns, and the responses that need them, progress during a stream of requests"),
     "TL-DRAIN-1": ("5.1-5.3", "at end of test no partial multi-half-flit TL request or response remains open"),
     # UALinkSec wire protocol (CS 8.5)
     "SEC-WIRE-1": ("8.5.7.4.1, 8.7", "KeyDerive requests use CMD_WRITE_MSG, reserved tag, legal MetaData/Attr, 1 beat"),
