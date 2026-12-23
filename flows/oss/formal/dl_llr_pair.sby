@@ -1,0 +1,25 @@
+# DL link level replay, two nodes over a lossy link: bounded check of exactly-once, in-order delivery.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+bmc
+cover
+
+[options]
+bmc: mode bmc
+bmc: depth 22
+cover: mode cover
+cover: depth 26
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang ualink_pkg.sv dl_llr.sv fv_dl_llr_pair.sv --top fv_dl_llr_pair -DFORMAL -DSYNTHESIS
+prep -top fv_dl_llr_pair
+
+[files]
+rtl/common/ualink_pkg.sv
+rtl/dl/dl_llr.sv
+flows/oss/formal/fv_dl_llr_pair.sv

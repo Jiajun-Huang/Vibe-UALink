@@ -1,0 +1,36 @@
+# UPLI Req + OrigData send side (spec 2.5, 2.6, 2.7.8): unbounded proof (k-induction) and reachability covers.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove_p1 prove p1
+cover_p1 cover p1
+prove_p2 prove p2
+cover_p2 cover p2
+prove_p4 prove p4
+
+[options]
+prove: mode prove
+prove: depth 4
+cover: mode cover
+cover: depth 22
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+p1: read_slang -G NUM_PORTS=1 ualink_pkg.sv ualink_fifo.sv upli_credit_sender.sv upli_tdm.sv upli_credit_chk.sv upli_out_req.sv fv_upli_out_req.sv --top fv_upli_out_req -DFORMAL -DSYNTHESIS
+p2: read_slang -G NUM_PORTS=2 ualink_pkg.sv ualink_fifo.sv upli_credit_sender.sv upli_tdm.sv upli_credit_chk.sv upli_out_req.sv fv_upli_out_req.sv --top fv_upli_out_req -DFORMAL -DSYNTHESIS
+p4: read_slang -G NUM_PORTS=4 ualink_pkg.sv ualink_fifo.sv upli_credit_sender.sv upli_tdm.sv upli_credit_chk.sv upli_out_req.sv fv_upli_out_req.sv --top fv_upli_out_req -DFORMAL -DSYNTHESIS
+prep -top fv_upli_out_req
+# large case statements become ROMs, whose contents are unconstrained in the induction step: map them to logic
+memory_map -rom-only
+
+[files]
+rtl/common/ualink_pkg.sv
+rtl/common/ualink_fifo.sv
+rtl/upli/upli_credit_sender.sv
+rtl/upli/upli_tdm.sv
+dv/sva/upli_credit_chk.sv
+rtl/upli/upli_out_req.sv
+flows/oss/formal/fv_upli_out_req.sv

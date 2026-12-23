@@ -1,0 +1,27 @@
+# Switch route table (spec 9.7): unbounded proof (k-induction) and reachability covers.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove_full prove full
+cover_full cover full
+prove_max prove max
+cover_max cover max
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 5
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+full: read_slang -G ENTRIES=64 -G NS=3 -G NP=4 sw_route_table.sv fv_sw_route_table.sv --top fv_sw_route_table -DFORMAL -DSYNTHESIS
+max: read_slang -G ENTRIES=1024 -G NS=4 -G NP=1 sw_route_table.sv fv_sw_route_table.sv --top fv_sw_route_table -DFORMAL -DSYNTHESIS
+prep -top fv_sw_route_table
+
+[files]
+rtl/switch/sw_route_table.sv
+flows/oss/formal/fv_sw_route_table.sv
