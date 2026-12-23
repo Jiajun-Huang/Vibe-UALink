@@ -56,12 +56,12 @@ module ualink_ras
       iso_q   <= '0;
       isent_q <= '0;
       ctl_q   <= 1'b0;
-      pois_q  <= 1'b0;
+      pois_q  <= rst_n && poison_any;           // a Data Error in the cycle of ctl.clr belongs to the new log
       fvld_q  <= 1'b0;
       ftype_q <= RAS_LINK_DOWN;
       fport_q <= '0;
       dcnt_q  <= '0;
-      pcnt_q  <= '0;
+      pcnt_q  <= rst_n ? 32'(poison_inc) : '0;
     end else begin
       ldown_q <= ldown_q | down_ev;
       ctl_q   <= ctl_q | ctl_now;

@@ -214,7 +214,7 @@ def test_csr_lw_nack_spec():
 
 def test_ras_clear_race():
     run("ualink_ras", [R / "rtl/top/ualink_ras.sv"], "blk_ras_spec", "blk_ras_clear_race", dict(NUM_PORTS=4),
-        testcase=["RasClearRaceTest"])
+        testcase=["RasClearRaceTest", "RasClearPoisonTest"])
 
 
 def test_station_ctl_err_again():
