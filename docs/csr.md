@@ -9,7 +9,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x000 | ID | 31:0 | id | const | 0x55ac0200 | Identification |
 | 0x004 | CFG | 9:0 | cfg_dev_id | rw | 0 | Configuration. Physical Accelerator ID of this station |
 |  |  | 16 | cfg_rs_ram_en | rw | 1 | RS: RAMs after PwrDn (DL/PL 3.3.7) |
-|  |  | 17 | cfg_recover_en | rw | 1 | DL: Link Resiliency recovery (unfold) allowed |
+|  |  | 17 | cfg_recover_en | rw | 1 | DL: after a Folding Recovery, DL Idle -> DL NOP without firmware (2.7.1.2) |
 |  |  | 18 | ras_en | rw | 1 | RAS: errors enter TL Drop Mode |
 |  |  | 19 | ras_data_as_ctl | rw | 0 | RAS: treat UPLI Data Errors as Control Errors (CS 3.1.4.1) |
 | 0x008 | CTRL | 3:0 | dl_fw_enable | wp | 0 | Control pulses. per port: DL Idle -> DL NOP (firmware enable) |

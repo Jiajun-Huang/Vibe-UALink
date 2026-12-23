@@ -1,0 +1,30 @@
+# DL link states with Link Resiliency: the rules that involve the other PL (DL spec 2.7.1).
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+cover: mode cover
+cover: depth 45
+
+[engines]
+prove: abc pdr
+cover: smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang ualink_pkg.sv ualink_mfifo.sv dl_rx.sv dl_link.sv dl_resil.sv fv_dl_resil_sm.sv --top fv_dl_resil_sm -DFORMAL -DSYNTHESIS --blackboxed-module dl_rx
+hierarchy -top fv_dl_resil_sm
+cutpoint -blackbox
+prep -top fv_dl_resil_sm
+
+[files]
+rtl/common/ualink_pkg.sv
+rtl/common/ualink_mfifo.sv
+rtl/dl/dl_rx.sv
+rtl/dl/dl_link.sv
+rtl/dl/dl_resil.sv
+flows/oss/formal/fv_dl_resil_sm.sv
