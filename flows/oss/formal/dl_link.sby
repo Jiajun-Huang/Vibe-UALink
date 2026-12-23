@@ -1,0 +1,24 @@
+# DL link state machine (DL spec 2.7.1): unbounded proof (k-induction) and reachability covers.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove_p prove p
+cover_p cover p
+
+[options]
+prove: mode prove
+prove: depth 2
+cover: mode cover
+cover: depth 48
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+p: read_slang -G FLIT_TIME=2 dl_link.sv fv_dl_link.sv --top fv_dl_link -DFORMAL -DSYNTHESIS
+prep -top fv_dl_link
+
+[files]
+rtl/dl/dl_link.sv
+flows/oss/formal/fv_dl_link.sv

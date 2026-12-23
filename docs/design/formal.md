@@ -2,7 +2,7 @@
 
 `make formal` runs every `flows/oss/formal/*.sby` (SymbiYosys, yosys-slang, Bitwuzla). `prove_*` tasks are
 unbounded proofs by k-induction for the listed parameters; `cover_*` tasks show that the interesting cases are
-reachable, so the proofs are not vacuous. Spec = UALink Common Specification 2.0.
+reachable, so the proofs are not vacuous. Spec = UALink Common Specification 2.0; "DL" = DL/PL Specification 2.0.
 
 Rules for a new proof:
 
@@ -36,13 +36,18 @@ Rules for a new proof:
 | 9.5 | Starvation-free arbitration | `sw_xbar`: `p_fair`, at most N - 1 packets ahead | proven for the crossbar only |
 | 9.7 | All entries deny after reset; IDs beyond the table deny | `sw_route_table`: `p_allow` | proven |
 | 9.7 | An entry routes to its Station and Port | `p_egress` | proven |
+| DL 2.6.4 | A flit is accepted only if good, in sequence, and explicit while ambiguous or in replay | `dl_llr`: `p_enq`, `p_rx_state` | proven |
+| DL 2.6.5 - 2.6.7 | Sequence numbers, replay order, Ack / Replay Request, explicit header every 7th flit | `p_src`, `p_seq`, `p_entry`, `p_explicit`, `p_request`, `p_ack` | proven |
+| DL 2.6.6.8 | The Ack timeout fires when due | `p_timeout` | proven |
+| DL 2.6 | Payload arrives once and in order over a lossy link | `dl_llr_pair`: `p_in_order`, `p_no_ghost` | bounded, 22 cycles from reset |
+| DL 2.7.1 | Every transition of one link state machine | `dl_link`: `p_next` | proven, with the interpretations in `dl_notes.md` |
 
 "A well-formed TL stream" means offsets, Last and NumBeats are consistent at the input of the block. That is an
 obligation of `tl_rx`, checked in simulation, not proven.
 
 ## Not proven
 
-- DL replay (`dl_llr`), link state machine (`dl_link`), RS and PCS state machines.
+- DL Link Resiliency (`dl_resil`): the rules between the two sub state machines. RS and PCS state machines.
 - TL packing and unpacking, UALinkSec control, the INC engines: simulation against the reference model.
 - AES-GCM, FEC and floating-point arithmetic: reference model and known answers; poor targets for SMT solvers.
 - 2.7.9 ordering end to end, and request-to-response deadlock freedom (2.7.8): need more than one block.
