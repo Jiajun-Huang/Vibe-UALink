@@ -6,6 +6,7 @@ import pytest
 
 from ualink.upli.credit import port_capacity, sv_bufs
 
+from port_bufs import tables
 from srcs import STATION_PARAMS, TB, accel_src, phy_src, station_rs_src, station_src
 from ualink_vip import sim
 
@@ -13,9 +14,9 @@ HERE = sim.Path(__file__).resolve().parent
 TRAFFIC = ["StationCleanTest", "StationMixTest", "StationAtomicTest", "StationLossyTest", "StationLocalFaultTest"]
 
 
-def run(top, srcs, module, name, tb, tests, **params):
+def run(top, srcs, module, name, tb, tests, env=None, **params):
     p = dict(STATION_PARAMS, **params)
-    sim.run(top, srcs + [TB / f"{top}.sv"], module, name, params=p, env=dict(TB=tb), testcase=tests, test_dir=HERE)
+    sim.run(top, srcs + [TB / f"{top}.sv"], module, name, params=p, env=dict(TB=tb, **(env or {})), testcase=tests, test_dir=HERE)
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
@@ -39,6 +40,14 @@ def test_station_port_credits(np):
     run("tb_station_pair", station_src(), "station_tests", f"vip_station_pcr_np{np}", "pair",
         ["StationPortCreditTest", "StationStressOooTest", "StationLossyTest"], NUM_PORTS=np,
         **{f"UPLI_{ch}_BUFS": sv_bufs(port_capacity(b, 4, np)) for ch, b in PORT_BUFS.items()})
+
+
+@pytest.mark.parametrize("shape,np,seed", [("equal", 4, 1), ("uneven", 4, 2), ("uneven", 2, 3), ("split", 2, 4),
+                                           ("split", 4, 5), ("limit", 1, 6), ("limit", 2, 7), ("limit", 4, 8)])
+def test_station_random_port_credits(shape, np, seed):
+    """Seeded random [port][class] tables on both stations and both accelerators."""
+    run("tb_station_pair", station_src(), "station_tests", f"vip_station_rpc_{shape}{np}", "pair",
+        ["StationRandPortCreditTest"], env=dict(SHAPE=shape, SEED=seed), NUM_PORTS=np, **tables(shape, seed))
 
 
 def test_station_sec():

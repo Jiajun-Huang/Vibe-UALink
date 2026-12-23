@@ -19,6 +19,7 @@ STRESS_REQ.
 from __future__ import annotations
 
 import os
+import random
 
 import cocotb
 import pyuvm
@@ -26,6 +27,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 from pyuvm import ConfigDB, uvm_test
 
+from port_bufs import NEED, rand_port_bufs
 from ualink._gen import ReqCmd
 from ualink.upli.credit import parse_sv_bufs
 from ualink_vip.checks import Checker
@@ -297,6 +299,26 @@ class StationPortCreditTest(StationTest):
                    "orig": [(0, (4, 4, 8, 5)), (4, 0), (2, (2, 3, 4, 6)), (9, (0, 1, 0, 2))]},
         comp_kw=dict(rsp_latency=(0, 30), rsp_in_order=False, rd_single_beat=0.25),
     )
+
+
+@pyuvm.test()
+class StationRandPortCreditTest(StationTest):
+    """CS 2.6: random credits per port and per VC on the accelerators; the stations' own tables are random build
+    parameters (test_station_random_port_credits). Traffic on every VC, both ways, on every port."""
+    N = 200
+    CMDS = FULL_MIX
+    DW = 0.2
+    MAX_CYCLES = 100000
+
+    def build_phase(self):
+        rng = random.Random(SEED * 977 + NP)
+        shape = os.environ["SHAPE"]
+        bufs = {ch: rand_port_bufs(rng, shape, n) for ch, n in NEED.items()}
+        self.SC = dict(rsp_errors_ok=True, max_delay=rng.choice([0, 6, 40]),
+                       orig_bufs={c: bufs[c] for c in ("rd", "wr")}, comp_bufs={c: bufs[c] for c in ("req", "orig")},
+                       comp_kw=dict(rsp_latency=(0, 30), rsp_in_order=False, rd_single_beat=0.25))
+        self.logger.info(f"SEED {SEED} {shape} NUM_PORTS {NP}: stations {dut_bufs()}, accelerators {bufs}")
+        super().build_phase()
 
 
 @pyuvm.test()
