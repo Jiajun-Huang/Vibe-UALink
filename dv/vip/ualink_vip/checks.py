@@ -62,6 +62,8 @@ RULES = {
     "DL-TX-8": ("DL", "the TL flits carried are the TL flits handed to the DL, in order"),
     "DL-MSG-1": ("DL 2.4", "every transmitted DL message DWord is a defined uncompressed message with legal command"),
     "DL-SEQ-1": ("DL 2.6.6.1", "flit sequence numbers and Ack/ReplayReq sequence numbers are in 1..511 (never 0)"),
+    "DL-PACE-1": ("DL 2.4.2.2, 2.5", "a port admits TL flits at the peer's TL rate, normalised to the port's width, not faster"),
+    "DL-RESIL-1": ("DL 2.7.1", "Link Resiliency sub state machine transitions and the replay logic reset they cause"),
     "DLPL-1": ("DL App. B", "DL-PL interface: a flit starts only between flits and is 10 beats long"),
     # TL: every TL flit unpacked from a transmitted DL flit (ualink.tl model)
     "TL-FLIT-1": ("5.1-5.9, 8.5", "every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules"),
@@ -93,6 +95,8 @@ RULES = {
     "COLL-BLK-2": ("6.3", "Block Collective status buffers and output lines match the reference model"),
     # system: status of the blocks under test
     "SYS-ERR-1": ("-", "no block reports an error on its status outputs (UPLI, TL, DL, RS, resiliency)"),
+    "RAS-DROP-1": ("3.1.3, 3.1.4", "every Link Down and every UPLI Control Error puts the TL into Drop Mode and is logged"),
+    "CSR-IRQ-1": ("docs/csr.md", "every new error event sets its IRQ_STATUS bit, also after firmware cleared it"),
     "SYS-LINK-1": ("-", "no link goes down unless the test expects it"),
     "SYS-SEC-1": ("-", "UALinkSec: every port ready, no failure, no authentication failure, keys rolled"),
 }

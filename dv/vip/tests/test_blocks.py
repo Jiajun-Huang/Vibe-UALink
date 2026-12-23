@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import pytest
 
-from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, switch_src
+from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
 from ualink_vip import sim
 
 R = sim.ROOT
@@ -131,6 +131,26 @@ def test_dl_rx_noop_uart_pending():
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
+def test_dl_pacing_per_port(np):
+    """Tx pacing to the peer's TL rate on a port that owns 1 of np TDM slots."""
+    run("ualink_dl", DL_SRC, "blk_dl_corner", f"blk_dl_pacing_np{np}",
+        dict(REPLAY=64, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=64 * np, FLIT_TIME=10 * np, LF_HOLD=30),
+        env=dict(NUM_PORTS=np), testcase=["DlPacingPerPortTest"])
+
+
+def test_dl_timeout_mid_flit():
+    """Replay timeout with payload flits going out: the DL resets in the middle of a transmitted flit."""
+    run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_corner", "blk_dl_timeout_mid_flit",
+        dict(REPLAY=64, R2V=3, ACK_TIMEOUT=24, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=30),
+        testcase=["DlTimeoutMidFlitTest"])
+
+
+def test_dl_resil_nop_exit():
+    run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_corner", "blk_dl_resil_nop_exit",
+        dict(R2V=3, FAULT_DELAY=100, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilNopExitTest"])
+
+
+@pytest.mark.parametrize("np", [1, 2, 4])
 def test_rs(np):
     run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs", f"blk_rs_np{np}", dict(NP=np, R2V=3))
 
@@ -190,6 +210,21 @@ def test_sec_swap_timers():
 def test_csr_lw_nack_spec():
     run("tb_apb_csr", [R / "rtl/top/ualink_csr.sv", TB / "tb_apb_csr.sv"], "blk_upli_sec_ras_spec",
         "blk_csr_lw_nack_spec", testcase=["CsrLwNackStickyTest"])
+
+
+def test_ras_clear_race():
+    run("ualink_ras", [R / "rtl/top/ualink_ras.sv"], "blk_ras_spec", "blk_ras_clear_race", dict(NUM_PORTS=4),
+        testcase=["RasClearRaceTest"])
+
+
+def test_station_ctl_err_again():
+    sim.run("ualink_station", station_src(), "blk_ras_spec", "blk_station_ctl_err_again", params=dict(NUM_PORTS=2),
+            testcase=["StationCtlErrAgainTest"], test_dir=BLOCKS)
+
+
+def test_csr_irq_again():
+    run("tb_apb_csr", [R / "rtl/top/ualink_csr.sv", TB / "tb_apb_csr.sv"], "blk_ras_spec", "blk_csr_irq_again",
+        testcase=["CsrIrqAgainTest"])
 
 
 def test_sw_bc_spec():

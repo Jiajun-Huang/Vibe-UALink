@@ -138,6 +138,8 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | DL-TX-1..8 | DL 2.4-2.6 | CRC, op, explicit spacing, NOP, seq continuity, replay identity, packing, TL stream order |
 | DL-MSG-1 | DL 2.4 | every transmitted DL message DWord is a defined uncompressed message with legal command |
 | DL-SEQ-1 | DL 2.6.6.1 | flit sequence numbers and Ack/ReplayReq sequence numbers are in 1..511 (never 0) |
+| DL-PACE-1 | DL 2.4.2.2, 2.5 | a port admits TL flits at the peer's TL rate, normalised to the port's width, not faster |
+| DL-RESIL-1 | DL 2.7.1 | Link Resiliency sub state machine transitions and the replay logic reset they cause |
 | DLPL-1 | DL App. B | DL-PL interface: a flit starts only between flits and is 10 beats long |
 | RS-TX-1 | DL/PL 3.2 | every transmitted 64B/66B block has a valid sync header (01 data or 10 control) |
 | RS-TX-2 | DL/PL 3.2.4 | every transmitted control block uses a defined UALink block type and ordered set |
@@ -156,6 +158,8 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | COLL-BLK-1 | 6.3 | BlockRead / BlockWriteFull address, alignment, length, attributes and context match the Block Collective |
 | COLL-BLK-2 | 6.3 | Block Collective status buffers and output lines match the reference model |
 | SYS-ERR-1 | - | no block reports an error on its status outputs (UPLI, TL, DL, RS, resiliency) |
+| RAS-DROP-1 | 3.1.3, 3.1.4 | every Link Down and every UPLI Control Error puts the TL into Drop Mode and is logged |
+| CSR-IRQ-1 | docs/csr.md | every new error event sets its IRQ_STATUS bit, also after firmware cleared it |
 | SYS-LINK-1 | - | no link goes down unless the test expects it |
 | SYS-SEC-1 | - | UALinkSec: every port ready, no failure, no authentication failure, keys rolled |
 
