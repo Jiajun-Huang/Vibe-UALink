@@ -19,7 +19,8 @@ SOURCES = [
     HERE / "tb_upli_vip_b2b.sv",
 ]
 
-POSITIVE = ["UpliSmokeTest", "UpliRandTest", "UpliMixedCreditTest", "UpliAtomicTest", "UpliIsolateTest",
+POSITIVE = ["UpliSmokeTest", "UpliRandTest", "UpliMixedCreditTest", "UpliPortCreditTest", "UpliAtomicTest",
+            "UpliIsolateTest",
             "UpliAuthTrafficTest", "UpliMsgAndVdcTest", "UpliStressTest"]
 
 

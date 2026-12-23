@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import pytest
 
+from ualink.upli.credit import port_capacity, sv_bufs
+
 from srcs import STATION_PARAMS, TB, accel_src, phy_src, station_rs_src, station_src
 from ualink_vip import sim
 
@@ -21,6 +23,22 @@ def test_station(np):
     """DL-PL link model: traffic kinds, OOO/single-beat/poison/error stress, tight & mixed credits, replay, Local Fault."""
     run("tb_station_pair", station_src(), "station_tests", f"vip_station_np{np}", "pair",
         TRAFFIC + ["StationStressOooTest", "StationTightCreditTest", "StationMixedCreditTest"], NUM_PORTS=np)
+
+
+PORT_BUFS = {       # per port: (pool, credits per VC); VC1 of Req has 1 / 2 / 4 / 0 credits on ports 0-3
+    "REQ": [(1, (1, 1, 1, 1)), (0, (1, 2, 3, 1)), (2, (0, 4, 0, 1)), (3, (2, 0, 1, 0))],
+    "ORIG": [(4, 0), (0, (4, 5, 6, 4)), (2, (2, 4, 3, 2)), (9, (0, 1, 0, 3))],
+    "RD": [(0, (4, 4, 7, 5)), (4, 0), (3, (1, 2, 4, 1)), (12, (0, 0, 2, 0))],
+    "WR": [(1, 0), (0, (1, 2, 4, 1)), (1, (0, 0, 3, 0)), (2, (4, 0, 0, 1))],
+}
+
+
+@pytest.mark.parametrize("np", [2, 4])
+def test_station_port_credits(np):
+    """Receive buffers that differ per port and per VC on all four inbound channels of both stations."""
+    run("tb_station_pair", station_src(), "station_tests", f"vip_station_pcr_np{np}", "pair",
+        ["StationPortCreditTest", "StationStressOooTest", "StationLossyTest"], NUM_PORTS=np,
+        **{f"UPLI_{ch}_BUFS": sv_bufs(port_capacity(b, 4, np)) for ch, b in PORT_BUFS.items()})
 
 
 def test_station_sec():

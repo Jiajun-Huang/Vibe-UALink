@@ -19,12 +19,16 @@
 //   NUM_PORTS                         1, 2 or 4 (station bifurcation x4 / x2 / x1)
 //   UPLI_<CH>_POOL / UPLI_<CH>_VC     inbound buffers per port: pool credits / credits per VC released to
 //                                     the accelerator, for CH = REQ, ORIG, RD, WR; UPLI_NUM_VC VCs
+//   UPLI_<CH>_BUFS                    the same per port and class (upli_cfg_pkg), when ports or VCs differ;
+//                                     replaces _POOL / _VC. ORIG and RD: pool + VC >= 4 for every VC, the
+//                                     beats of a 256-byte transfer (2.7.8)
 //   TL_REQ_Q, TL_RSP_Q, TL_REQ_DATA, TL_RSP_DATA
 //                                     TL receive buffers per port = TL credits advertised to the link partner
 //   DL_*                              see ualink_dl / ualink_stack (DL_RESIL: Link Resiliency, two PLs per
 //                                     port, NUM_PORTS <= 2)
 module ualink_station
   import ualink_pkg::*;
+  import upli_cfg_pkg::*;
 #(
     parameter int NUM_PORTS       = 4,
     parameter int UPLI_NUM_VC     = 4,
@@ -36,6 +40,10 @@ module ualink_station
     parameter int UPLI_RD_VC      = 1,
     parameter int UPLI_WR_POOL    = 4,
     parameter int UPLI_WR_VC      = 1,
+    parameter upli_bufs_t UPLI_REQ_BUFS = upli_bufs_same(UPLI_REQ_POOL, UPLI_REQ_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_ORIG_BUFS = upli_bufs_same(UPLI_ORIG_POOL, UPLI_ORIG_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_RD_BUFS = upli_bufs_same(UPLI_RD_POOL, UPLI_RD_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_WR_BUFS = upli_bufs_same(UPLI_WR_POOL, UPLI_WR_VC, UPLI_NUM_VC),
     parameter int TL_REQ_Q        = 8,
     parameter int TL_RSP_Q        = 8,
     parameter int TL_REQ_DATA     = 16,
@@ -164,32 +172,32 @@ module ualink_station
   upli_wrrsp_t    [NP-1:0] tl_wr_d;
   logic [3:0] in_err;
 
-  upli_in_chan #(.W($bits(upli_req_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_REQ_POOL), .VC_BUFS(UPLI_REQ_VC),
-                 .NUM_VC(UPLI_NUM_VC)) u_in_req (
+  upli_in_chan #(.W($bits(upli_req_t)), .NUM_PORTS(NP), .NUM_VC(UPLI_NUM_VC),
+                 .BUFS(UPLI_REQ_BUFS)) u_in_req (
       .clk, .rst_n, .credit_en(o_credit_en),
       .beat_vld(o_req_vld && o_beat_en), .beat_port(o_req.port_id), .beat_vc(o_req.vc), .beat_pool(o_req.pool),
       .beat_data(o_req), .out_valid(up_req_v), .out_ready(up_req_r), .out_data(tl_req_d),
       .cr_vld(o_req_cr.vld), .cr_pool(o_req_cr.pool), .cr_vc(o_req_cr.vc), .cr_num(o_req_cr.num),
       .cr_init_done(o_req_cr.init_done), .err(in_err[0])
   );
-  upli_in_chan #(.W($bits(upli_origdata_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_ORIG_POOL), .VC_BUFS(UPLI_ORIG_VC),
-                 .NUM_VC(UPLI_NUM_VC)) u_in_orig (
+  upli_in_chan #(.W($bits(upli_origdata_t)), .NUM_PORTS(NP), .NUM_VC(UPLI_NUM_VC), .MIN_BEATS(4),
+                 .BUFS(UPLI_ORIG_BUFS)) u_in_orig (
       .clk, .rst_n, .credit_en(o_credit_en),
       .beat_vld(o_orig_vld && o_beat_en), .beat_port(o_orig.port_id), .beat_vc(o_orig.vc), .beat_pool(o_orig.pool),
       .beat_data(o_orig), .out_valid(up_orig_v), .out_ready(up_orig_r), .out_data(tl_orig_d),
       .cr_vld(o_orig_cr.vld), .cr_pool(o_orig_cr.pool), .cr_vc(o_orig_cr.vc), .cr_num(o_orig_cr.num),
       .cr_init_done(o_orig_cr.init_done), .err(in_err[1])
   );
-  upli_in_chan #(.W($bits(upli_rdrsp_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_RD_POOL), .VC_BUFS(UPLI_RD_VC),
-                 .NUM_VC(UPLI_NUM_VC)) u_in_rd (
+  upli_in_chan #(.W($bits(upli_rdrsp_t)), .NUM_PORTS(NP), .NUM_VC(UPLI_NUM_VC), .MIN_BEATS(4),
+                 .BUFS(UPLI_RD_BUFS)) u_in_rd (
       .clk, .rst_n, .credit_en(c_credit_en),
       .beat_vld(c_rd_vld && c_beat_en), .beat_port(c_rd.port_id), .beat_vc(c_rd.vc), .beat_pool(c_rd.pool),
       .beat_data(c_rd), .out_valid(up_rd_v), .out_ready(up_rd_r), .out_data(tl_rd_d),
       .cr_vld(c_rd_cr.vld), .cr_pool(c_rd_cr.pool), .cr_vc(c_rd_cr.vc), .cr_num(c_rd_cr.num),
       .cr_init_done(c_rd_cr.init_done), .err(in_err[2])
   );
-  upli_in_chan #(.W($bits(upli_wrrsp_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_WR_POOL), .VC_BUFS(UPLI_WR_VC),
-                 .NUM_VC(UPLI_NUM_VC)) u_in_wr (
+  upli_in_chan #(.W($bits(upli_wrrsp_t)), .NUM_PORTS(NP), .NUM_VC(UPLI_NUM_VC),
+                 .BUFS(UPLI_WR_BUFS)) u_in_wr (
       .clk, .rst_n, .credit_en(c_credit_en),
       .beat_vld(c_wr_vld && c_beat_en), .beat_port(c_wr.port_id), .beat_vc(c_wr.vc), .beat_pool(c_wr.pool),
       .beat_data(c_wr), .out_valid(up_wr_v), .out_ready(up_wr_r), .out_data(tl_wr_d),

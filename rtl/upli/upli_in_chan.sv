@@ -1,18 +1,26 @@
 // Station receive side of one inbound UPLI channel (CS 2.5, 2.6): beats from the accelerator into
 // per-port buffers, credits released for exactly those buffers.
 //
-// Each port has POOL_BUFS pool entries plus VC_BUFS entries per VC (0..NUM_VC-1); the buffer is one
-// FIFO of that total size, since the credits already bound what can be in it. A beat is pushed into
+// Port p has BUFS[p][4] pool entries plus BUFS[p][v] entries for VC v (upli_cfg_pkg); the counts may differ
+// per port and per VC. The default is the same on every port: POOL_BUFS pool entries plus VC_BUFS entries per
+// VC (0..NUM_VC-1). A port's buffer is one FIFO of its own total size, since the credits already bound what
+// can be in it. A beat is pushed into
 // the FIFO of its PortID with the credit class it used; when the owner pops it (out_ready), that
 // class is freed and returned through upli_credit_receiver. Ports >= NUM_PORTS release no credits;
 // a beat for one of them is an error.
+//
+// Every port must be able to carry every VC 0..NUM_VC-1, and a multi-beat transfer needs credits for all its
+// beats before it starts (2.7.8): pool + VC credits of each VC must reach MIN_BEATS, or that VC would hang.
 module upli_in_chan #(
     parameter int W         = 64,     // beat payload width
     parameter int NUM_PORTS = 4,
     parameter int POOL_BUFS = 4,
     parameter int VC_BUFS   = 1,
     parameter int NUM_VC    = 4,
-    parameter int CNT_W     = 8
+    parameter int CNT_W     = 8,
+    parameter int MIN_BEATS = 1,      // longest contiguous transfer of the channel
+    parameter logic [3:0][4:0][15:0] BUFS = {4{{16'(POOL_BUFS),
+                                                {4{16'(VC_BUFS)}} & 64'((65'd1 << (16 * NUM_VC)) - 65'd1)}}}
 ) (
     input  logic                         clk,
     input  logic                         rst_n,
@@ -35,9 +43,6 @@ module upli_in_chan #(
     output logic [3:0]                   cr_init_done,
     output logic                         err             // sticky: bad PortID, buffer overflow, credit error
 );
-  localparam int BUFS  = POOL_BUFS + NUM_VC * VC_BUFS;
-  localparam int DEPTH = (BUFS <= 2) ? 2 : (1 << $clog2(BUFS));
-
   logic [3:0]      free_vld, free_pool;
   logic [3:0][1:0] free_vc;
   logic [3:0]      rcv_err, r_vld, r_init_done;
@@ -45,6 +50,14 @@ module upli_in_chan #(
   logic [NUM_PORTS-1:0] in_rdy;
 
   for (genvar p = 0; p < NUM_PORTS; p++) begin : g_port
+    localparam int TOTAL = int'(BUFS[p][0]) + int'(BUFS[p][1]) + int'(BUFS[p][2]) + int'(BUFS[p][3])
+                         + int'(BUFS[p][4]);
+    localparam int DEPTH = (TOTAL <= 2) ? 2 : (1 << $clog2(TOTAL));
+    for (genvar v = 0; v < ((NUM_VC > 0) ? NUM_VC : 1); v++) begin : g_chk_vc
+      if (int'(BUFS[p][4]) + ((NUM_VC > 0) ? int'(BUFS[p][v]) : 0) < MIN_BEATS) begin : g_bad_bufs
+        $error("upli_in_chan: port %0d has fewer than MIN_BEATS credits for VC %0d", p, v);
+      end
+    end
     logic [W+2:0] head;
     logic         push;
     assign push = beat_vld && beat_port == 2'(p);
@@ -68,7 +81,7 @@ module upli_in_chan #(
   end
 
   /* verilator lint_off PINCONNECTEMPTY */
-  upli_credit_receiver #(.POOL_BUFS(POOL_BUFS), .VC_BUFS(VC_BUFS), .NUM_VC(NUM_VC), .CNT_W(CNT_W)) u_rcv (
+  upli_credit_receiver #(.NUM_VC(NUM_VC), .CNT_W(CNT_W), .BUFS(BUFS)) u_rcv (
       .clk, .rst_n, .credit_en,
       .beat_vld, .beat_port, .beat_vc, .beat_pool,
       .free_vld, .free_pool, .free_vc,

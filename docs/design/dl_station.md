@@ -87,7 +87,8 @@ x4 port. With fewer lanes per port the PL slot rate drops to 1/NUM_PORTS and the
 | Parameter | Meaning |
 |---|---|
 | `NUM_PORTS` | 1, 2 or 4: station bifurcation x4 / x2 / x1 (CS 2.5). Sets the UPLI and DL-PL TDM length |
-| `UPLI_<CH>_POOL`, `UPLI_<CH>_VC`, `UPLI_NUM_VC` | Station receive buffers per port for each inbound UPLI channel (Req, OrigData, RdRsp, WrRsp): pool credits and per-VC credits it releases |
+| `UPLI_<CH>_POOL`, `UPLI_<CH>_VC`, `UPLI_NUM_VC` | Station receive buffers per port for each inbound UPLI channel (Req, OrigData, RdRsp, WrRsp): pool credits and per-VC credits it releases, the same on every port |
+| `UPLI_<CH>_BUFS` | The same buffers as a [port][class] table, when ports or VCs differ; replaces `_POOL` / `_VC` (`docs/design/upli_credit.md`) |
 | `TL_REQ_Q`, `TL_RSP_Q`, `TL_REQ_DATA`, `TL_RSP_DATA` | TL Rx buffers per port = TL credits advertised to the peer (CS 5.8) |
 | `DL_REPLAY` | Tx replay buffer depth in DL flits (< 255, DL 2.6.6.5); should cover the RTT |
 | `DL_R2V` | DL-PL ready-to-valid delay in cycles (App. B.3) |

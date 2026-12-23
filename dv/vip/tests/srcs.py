@@ -11,7 +11,7 @@ def rtl(d, *mods):
     return [RTL / d / f"{m}.sv" for m in mods]
 
 
-COMMON = rtl("common", "ualink_pkg", "ras_pkg", "ualink_fifo", "ualink_mfifo") + rtl("sec", "sec_cfg_pkg")
+COMMON = rtl("common", "ualink_pkg", "upli_cfg_pkg", "ras_pkg", "ualink_fifo", "ualink_mfifo") + rtl("sec", "sec_cfg_pkg")
 TL_SRC = rtl("tl", "tl_tx", "tl_rx", "ualink_tl")
 DL_SRC = rtl("dl", "dl_pack", "dl_llr", "dl_tx", "dl_rx", "dl_unpack", "dl_msg", "dl_link", "dl_resil", "ualink_dl")
 UPLI_SRC = rtl("upli", "upli_conn", "upli_credit_receiver", "upli_credit_sender", "upli_tdm", "upli_in_chan",

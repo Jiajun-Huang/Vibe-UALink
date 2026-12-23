@@ -27,6 +27,7 @@ from cocotb.triggers import ClockCycles, FallingEdge
 from pyuvm import ConfigDB, uvm_test
 
 from ualink._gen import ReqCmd
+from ualink.upli.credit import parse_sv_bufs
 from ualink_vip.checks import Checker
 from ualink_vip.pl import PlCfg, PmaPl, RsPl, RsPlCfg, StationPl
 from ualink_vip.seq_lib import FULL_MIX, RW_MIX, UpliRandRwSeq
@@ -43,6 +44,17 @@ PHY = TB in ("phy", "accel")
 STRESS_REQ = int(os.environ.get("STRESS_REQ", "400"))
 ALL = (1 << NP) - 1
 BASIC = ((ReqCmd.READ, 2), (ReqCmd.WRITE, 1), (ReqCmd.WRITE_FULL, 1))
+
+
+def dut_bufs():
+    """The stations' receive buffers per channel, from the build parameters (srcs.STATION_PARAMS)."""
+    out = {}
+    for ch in ("REQ", "ORIG", "RD", "WR"):
+        if table := os.environ.get(f"UPLI_{ch}_BUFS"):
+            out[ch.lower()] = [(r[4], tuple(r[:4])) for r in parse_sv_bufs(table)]
+        elif pool := os.environ.get(f"UPLI_{ch}_POOL"):
+            out[ch.lower()] = (int(pool), int(os.environ["UPLI_VC"]))
+    return out
 
 
 def link_factory(cfg):
@@ -116,7 +128,8 @@ class StationTest(uvm_test):
 
     def build_phase(self):
         cocotb.top.rst_n.value = 0              # before any component looks at the DUT (tests share a sim)
-        kw = dict(np=NP, sec=SEC, seed=SEED, resil=RESIL, start_at=1000 if SEC else 0)
+        kw = dict(np=NP, sec=SEC, seed=SEED, resil=RESIL, start_at=1000 if SEC else 0,
+                  dut_bufs=dut_bufs())
         kw.update(self.SC)
         self.sc = StationCfg(link=self.make_link(), **kw)
         ConfigDB().set(None, "*", "station_cfg", self.sc)
@@ -264,6 +277,25 @@ class StationMixedCreditTest(StationTest):
     SC = dict(
         orig_bufs={"rd": (2, 2), "wr": (1, 1)},
         comp_bufs={"req": (1, 1), "orig": (2, 2)},
+    )
+
+
+@pyuvm.test()
+class StationPortCreditTest(StationTest):
+    """CS 2.6: credits are per port, and counts need not be equal across ports or VCs. The accelerators release
+    a different set on every port (pool only, VC only, mixed, one-VC-heavy) and the stations do too
+    (test_station_port_credits); full mix both ways on every port at once."""
+    N = 150
+    CMDS = FULL_MIX
+    DW = 0.3
+    MAX_CYCLES = 60000
+    SC = dict(
+        rsp_errors_ok=True,             # unsupported atomic kinds: TARGET_ABORT
+        orig_bufs={"rd": [(4, 0), (0, (4, 5, 6, 7)), (3, (1, 2, 4, 1)), (8, (0, 3, 0, 1))],
+                   "wr": [(1, 0), (0, (1, 2, 4, 1)), (2, (0, 4, 0, 1)), (1, (3, 0, 0, 0))]},
+        comp_bufs={"req": [(0, (1, 2, 1, 4)), (1, 0), (2, (0, 4, 0, 1)), (5, (1, 0, 2, 0))],
+                   "orig": [(0, (4, 4, 8, 5)), (4, 0), (2, (2, 3, 4, 6)), (9, (0, 1, 0, 2))]},
+        comp_kw=dict(rsp_latency=(0, 30), rsp_in_order=False, rd_single_beat=0.25),
     )
 
 

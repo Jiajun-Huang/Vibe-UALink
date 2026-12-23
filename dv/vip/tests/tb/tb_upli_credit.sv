@@ -11,6 +11,7 @@ module tb_upli_credit #(
     parameter int NUM_VC    = 3,
     parameter int CNT_W     = 8,
     parameter int INIT_HOLD = 3,
+    parameter upli_cfg_pkg::upli_bufs_t BUFS = upli_cfg_pkg::upli_bufs_same(POOL_BUFS, VC_BUFS, NUM_VC),
     parameter bit COMP_WAIT = 1'b1,
     parameter bit CHK       = 1'b1
 ) (
@@ -79,7 +80,7 @@ module tb_upli_credit #(
   );
 
   /* verilator lint_off PINCONNECTEMPTY */
-  upli_credit_receiver #(.POOL_BUFS(POOL_BUFS), .VC_BUFS(VC_BUFS), .NUM_VC(NUM_VC), .CNT_W(CNT_W)) u_rcv (
+  upli_credit_receiver #(.NUM_VC(NUM_VC), .CNT_W(CNT_W), .BUFS(BUFS)) u_rcv (
       .clk, .rst_n, .credit_en(comp_credit_en),
       .beat_vld, .beat_port, .beat_vc, .beat_pool,
       .free_vld, .free_pool, .free_vc,

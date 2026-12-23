@@ -103,6 +103,7 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | UPLI-CR-2 | 2.6, 2.7.8 | a beat only with a credit of its class (VC or pool) on its port |
 | UPLI-CR-3 | 2.6 | a credit return carries 1..4 credits |
 | UPLI-CR-4 | 2.6 | when the interface is idle every credit has been returned (end of test) |
+| UPLI-CR-5 | 2.6 | the initial release per port, VC and pool is exactly the receive buffers there |
 | UPLI-TDM-1 | 2.5 | PortID follows the TDM phase locked by the first beat |
 | UPLI-REQ-1 | 2.7.4.4 | ReqAddr[1:0] = 0 |
 | UPLI-REQ-2 | 2.7.4.7, 2.8 | a request does not cross a 256 B boundary |
@@ -164,7 +165,7 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | SYS-SEC-1 | - | UALinkSec: every port ready, no failure, no authentication failure, keys rolled |
 
 Every UPLI rule except UPLI-CONN-1..3, CR-1, CR-3 and ORD-1 has an injected violation in the self-test
-(`selftest/vip_upli_injections.py`, 28 of them); UPLI-ORD-1, TL-*, SEC-WIRE-*, DL-MSG-1, DL-SEQ-1,
+(`selftest/vip_upli_injections.py`, 29 of them); UPLI-ORD-1, TL-*, SEC-WIRE-*, DL-MSG-1, DL-SEQ-1,
 RS-TX-1..4, PCS-TX-1..4, APB-1..3, and COLL-* are unit-tested with negative injections in
 `selftest/test_rules.py`; UPLI connection and credit rules are also checked by `dv/sva/upli_if_chk.sv`
 bound on the self-test and all five system testbenches.
@@ -205,6 +206,7 @@ python -m pytest -q dv/vip/selftest -k "inject and par_ctl"   # one injection by
 | Test | What it shows |
 |---|---|
 | UpliSmokeTest | write + read-back on every port |
+| UpliPortCreditTest | a different credit set on every port and VC (pool only, VC only, mixed), both sides |
 | UpliRandTest | 400 random reads / writes (whole beats and doubleword ranges) under tight credits on every channel: no protocol error (Python monitor and SVA, including the parity cross-check against `ualink_pkg`), every read correct |
 | UpliAtomicTest | directed ADD / SWAP / CAS with known results, then random atomics including unsupported kinds (TARGET_ABORT) |
 | UpliStressTest | 9000 requests of every supported kind (atomics, poisoned writes) against a slow (0..400 cycles), out-of-order Completer with 5% error responses (which then have no effect), DataError and single-beat read responses: deep outstanding queues, Tag wrap |

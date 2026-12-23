@@ -154,6 +154,11 @@ class UpliCoverage(uvm_component):
             for what, bins in (("cls", ["vc", "pool"]), ("ret", ["1", "2", "3", "4"]),
                                ("exhaust", ["vc", "pool"]))
         ])(_sink)
+        self._init = coverage_section(
+            pt("credit.init_port", "port", ["pool_only", "vc_only", "both"]),
+            pt("credit.init_vcs", "vcs", ["equal", "uneven"]),
+            pt("credit.init_ports", "ports", ["equal", "uneven"]),
+        )(_sink)
         self._flow = coverage_section(
             pt("flow.depth", "depth", DEPTH_BINS),
             pt("flow.tag", "tag", TAG_BINS),
@@ -211,6 +216,16 @@ class UpliCoverage(uvm_component):
             self._credit({f"{ch}_ret": str(n)})
         if exhausted is not None:
             self._credit({f"{ch}_exhaust": exhausted})
+
+    def sample_init_credit(self, ch, ports):
+        """The initial release of a channel, [port][class]: which credit types, and whether counts are equal."""
+        for r in ports:
+            if any(r):
+                self._init({"port": "both" if r[4] and any(r[:4]) else "pool_only" if r[4] else "vc_only"})
+                if any(r[:4]):
+                    self._init({"vcs": "equal" if len(set(r[:4])) == 1 else "uneven"})
+        if len(ports) > 1:
+            self._init({"ports": "equal" if all(r == ports[0] for r in ports) else "uneven"})
 
     def sample_iso(self):
         self._flow({"iso": "isolated"})
