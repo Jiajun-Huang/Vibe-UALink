@@ -607,6 +607,12 @@ def test_link_down_resil():
     recovery_rs("RecoverResilTest", resil=1)
 
 
+@known_failure(48, r"SYS-LINK-2")
+def test_link_down_resil_nop():
+    """Link Resiliency: one PL goes down while the other is still in DL NOP (DL 2.7.1.3)."""
+    recovery_rs("RecoverNopTest", resil=1)
+
+
 def test_one_pl_down_resil():
     """Link Resiliency: one PL fails, the DL stays up (DL 2.7.1). The TL must keep its state: nothing is lost."""
     recovery_rs("OnePlDownTest", resil=1)

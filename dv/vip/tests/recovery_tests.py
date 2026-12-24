@@ -15,12 +15,15 @@ RecoverAgainTest    four outages with traffic in flight, a recovery after each; 
 OnePlDownTest       Link Resiliency, one PL fails with Drop Mode enabled: no link reset, no Drop Mode, nothing lost
 LateLinkTest        requests issued before the first link-up wait for the link; nothing is lost
 """
+import os
+
 import cocotb
 import pyuvm
 from cocotb.triggers import ClockCycles, FallingEdge
 
 from station_tests import (BASIC, NP, RAS_CLR, RAS_EN, SEED, TB, RasHook, ResilPlFaultTest, StationPortCreditTest, StationTest,
-                           all_up, ras_stat, sig)
+                           all_up, ras_stat, sig,
+                           sub_states)
 from ualink_vip.pl import RsPlCfg
 from ualink_vip.seq_lib import UpliRandRwSeq
 from ualink_vip.sys.station import regions
@@ -119,6 +122,32 @@ class RecoverResilTest(RecoverTest):
     N = 400
     PLS = (0, 1)
     FAULT = (3600, 8000)
+
+
+@pyuvm.test()
+class RecoverNopTest(RecoverTest):
+    """PL 1 fails and comes back; PL 0 leaves DL Up while PL 1 is still in DL NOP. That ends the link: PL 1 goes back to
+    DL Idle (DL 2.7.1.3, #23), and the next link is a new one."""
+    N = 600
+    PL0_AT = 4630 + int(os.environ.get("PL0_LATER", "40"))    # slot of PL 0's fault; its fault delay ends in the DL NOP
+
+    def link_cfg(self):
+        return RsPlCfg(lf=[("b", 1, 3000, 2600), ("b", 0, self.PL0_AT, 6000)])
+
+    def scenario(self):
+        super().scenario()
+        self.seen = set()
+
+        def look(cyc):
+            for s in "ab":
+                pl0, pl1 = sub_states(cocotb.top, s, 0)
+                if pl0 < 2 and pl1 == 2:                      # DL Fault or DL Idle, DL NOP
+                    self.seen.add(s)
+        self.ctl.hooks.append(look)
+
+    async def finish(self):
+        assert self.seen, "PL 1 was never in DL NOP when PL 0 went down"
+        await super().finish()
 
 
 @pyuvm.test()

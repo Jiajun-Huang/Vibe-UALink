@@ -223,6 +223,7 @@ class RsPl:
     Resiliency the DL flits of both PLs of a DL go to its rule checker in the order they start (the order
     the receiver restores). A PL's link is down while the PMD at either end is in low power (pl_off)."""
     in_pins = ("pcs_rx_valid", "pcs_rx_port_id", "pcs_rx_n", "pcs_rx_blk")
+    R2V = 3                                                # DL_R2V of the benches with an RS
     cfg_pins = ("dl_err_inject", "lw_req", "lw_tgt", "lw_prio", "lw_lock_clr", "ras_ctl", "cfg_recover_en")
 
     def __init__(self, dut, np: int, cfg: RsPlCfg, rng, chk, resil=False, auth=False):
@@ -240,7 +241,7 @@ class RsPl:
         self.done = {k: {} for k in dls}
         self.pl_flits = {k: 0 for k in keys}               # DL flits started per PL
         self.prev_state = {k: 0 for k in dls}
-        self.pend_reset = {k: False for k in dls}         # a DL went down: the next flit it starts is new
+        self.pend_reset = {k: None for k in dls}          # cycle a DL went down: the next flit it starts is new
         self.cap_reset = {k: False for k in keys}
         self.resets = {k: 0 for k in dls}
         self.unchecked = set()                             # DLs whose flits are not rule-checked (uerr)
@@ -281,7 +282,7 @@ class RsPl:
                 st = link_state[(s, p)]
                 if st in (0, 1) and self.prev_state[(s, p)] >= 2:
                     self.resets[(s, p)] += 1
-                    self.pend_reset[(s, p)] = True
+                    self.pend_reset[(s, p)] = self.c
                 self.prev_state[(s, p)] = st
             st_ = self.station(s)                    # DL flits for the rule checker, per DL in start order
             if int(st_.tx_dp_valid.value):
@@ -291,7 +292,11 @@ class RsPl:
                     if self.cap[ck] is not None:
                         self.ck.fail("DLPL-1", f"{ck}: flit start inside a flit")
                     self.cap[ck] = []
-                    self.cap_reset[ck], self.pend_reset[dk] = self.pend_reset[dk], False
+                    # tx_dp_* is R2V cycles behind the DL: a flit from before the reset may still come out
+                    t0 = self.pend_reset[dk]
+                    self.cap_reset[ck] = t0 is not None and self.c >= t0 + self.R2V
+                    if self.cap_reset[ck]:
+                        self.pend_reset[dk] = None
                     self.order[dk].append(ck)
                     self.pl_flits[ck] += 1
                 if self.cap[ck] is None:
