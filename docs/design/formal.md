@@ -46,6 +46,7 @@ Rules for a new proof:
 | DL 2.6.4 | A flit is accepted only if good, in sequence, and explicit while ambiguous or in replay | `dl_llr`: `p_enq`, `p_rx_state` | proven |
 | DL 2.6.5 - 2.6.7 | Sequence numbers, replay order, Ack / Replay Request, explicit header every 7th flit | `p_src`, `p_seq`, `p_entry`, `p_explicit`, `p_request`, `p_ack` | proven |
 | DL 2.6.6.8 | The Ack timeout fires when due | `p_timeout` | proven |
+| DL 2.6.6.11 | A flit created at a folded width is followed by a NOP when it is replayed at full width | `dl_llr`: `p_pace`, `p_src`, `p_seq` | proven |
 | DL 2.6 | Payload arrives once and in order over a lossy link | `dl_llr_pair`: `p_in_order`, `p_no_ghost` | bounded, 22 cycles from reset |
 | DL 2.7.1 | Every transition of one link state machine | `dl_link`: `p_next` | proven, with the interpretations in `dl_notes.md` |
 | DL 3.2.4, 3.2.10 | What each codeword carries (PwrDn, Idle, Fault, data) and its control blocks | `rs_tx`: `p_kind`, `p_block`, `p_data` | proven, one and two ports |

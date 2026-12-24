@@ -1,7 +1,11 @@
 """pytest entries for the block-level tests (blocks/): one RTL block against its Python model."""
 from __future__ import annotations
 
+import subprocess
+
 import pytest
+
+from ualink.upli.credit import port_capacity, sv_bufs
 
 from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC,
                   phy_src, rtl, station_rs_src, station_src, switch_src)
@@ -254,7 +258,6 @@ def test_dl_resil_takeover():
         dict(R2V=3, FAULT_DELAY=800, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilTakeoverTest"])
 
 
-@known_failure(32, r"DL-RESIL-2.*without a NOP")
 def test_dl_resil_replay_rate():
     """DL 2.6.6.11: flits created at a folded width are replayed at half rate at full width (two stations, RS)."""
     sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "station_tests", "blk_dl_resil_replay_rate",
@@ -296,18 +299,58 @@ def test_inc_alu():
     run("tb_inc_alu", INC_SRC + [TB / "tb_inc_alu.sv"], "blk_inc_alu", "blk_inc_alu")
 
 
+# per port: (pool, credits per VC); VC1 has 1 / 2 / 4 / 0 credits, port 0 is pool-heavy, port 1 VC-only
+PORT_CAP = port_capacity([(5, (0, 1, 0, 2)), (0, (1, 2, 3, 4)), (1, (6, 4, 0, 1)), (9, (3, 0, 5, 0))])
 CREDIT = dict(POOL_BUFS=6, VC_BUFS=2, NUM_VC=3, CNT_W=8, INIT_HOLD=3, COMP_WAIT=1)
 
 
 @pytest.mark.parametrize("name,params,tests", [
     ("chk", dict(CREDIT, CHK=1), None),                              # all tests, protocol checkers on
     ("nowait", dict(CREDIT, CHK=1, COMP_WAIT=0, POOL_BUFS=9, VC_BUFS=1, NUM_VC=4, INIT_HOLD=2), None),
+    ("port", dict(CREDIT, CHK=1, NUM_VC=4, BUFS=sv_bufs(PORT_CAP)), None),   # counts differ per port and VC
     ("nochk", dict(CREDIT, CHK=0), ["BeatWithoutCreditTest"]),        # negative test only
 ])
 def test_upli_credit(name, params, tests):
     """UPLI credit sender / receiver, connection handshake and TDM (formal: flows/oss/formal fv_upli_credit)."""
     run("tb_upli_credit", UPLI_CREDIT_SRC + [TB / "tb_upli_credit.sv"], "blk_upli_credit", f"blk_upli_credit_{name}",
         params, testcase=tests)
+
+
+@pytest.mark.parametrize("np", [2, 4])
+def test_upli_in_chan_port_bufs(np):
+    """Per-port, per-VC receive buffers: exact release, no overflow when full, order, full return."""
+    run("upli_in_chan", rtl("upli", "upli_credit_receiver", "upli_in_chan"),
+        "blk_upli_port_bufs", f"blk_upli_in_chan_bufs{np}", dict(NUM_PORTS=np, BUFS=sv_bufs(PORT_CAP)))
+
+
+@pytest.mark.parametrize("bufs,params,error", [
+    ([(1, 0)] * 4, {}, None),
+    ([(4, 0), (0, (4, 4, 4, 4)), (2, 2), (3, (1, 2, 1, 1))], dict(MIN_BEATS=4), None),
+    ([(1, 0), (0, (1, 0, 1, 1)), (1, 0), (1, 0)], {}, None),                           # port 1 does not support VC1
+    ([(1, 0), (0, 0), (1, 0), (1, 0)], {}, "port 1 has no credits"),
+    ([(4, 0), (0, (4, 0, 0, 4)), (4, 0), (4, 0)], dict(MIN_BEATS=4), None),
+    ([(4, 0), (0, (4, 2, 4, 4)), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=1),
+     "port 1 has fewer than MIN_BEATS credits for VC 1"),                              # whatever NUM_VC says
+    ([(0, (4, 0, 0, 2)), (4, 0), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=1),
+     "port 0 has fewer than MIN_BEATS credits for VC 3"),
+    ([(0, (4, 4, 1, 0)), (4, 0), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=2),
+     "port 0 has fewer than MIN_BEATS credits for VC 2"),
+    ([(2, (2, 2, 2, 0))] * 4, dict(MIN_BEATS=4, NUM_VC=3), None),                      # VC3 is not in use
+    ([(2, (2, 2, 2, 0))] * 4, dict(MIN_BEATS=4), "port 0 has fewer than MIN_BEATS credits for VC 3"),
+    ([(4, 0), (4, 0), (4, 0), (2, (2, 2, 1, 2))], dict(MIN_BEATS=4), "port 3 has fewer than MIN_BEATS credits for VC 2"),
+    ([(1, 0), (1, 0), (0, 0), (0, 0)], dict(NUM_PORTS=2), None),                       # unused ports need none
+    ([(1, 0), (1, 0), (256, 0), (1, 0)], {}, "CNT_W too small for BUFS of port 2 class 4"),
+])
+def test_upli_in_chan_param_checks(bufs, params, error):
+    """Elaboration rejects a table that would hang a VC or overflow a counter, and accepts the legal ones."""
+    p = {"NUM_PORTS": 4, "BUFS": sv_bufs(port_capacity(bufs)), **params}
+    srcs = rtl("common", "ualink_fifo") + rtl("upli", "upli_credit_receiver", "upli_in_chan")
+    r = subprocess.run(["verilator", "--lint-only", "--top-module", "upli_in_chan"]
+                       + [f"-G{k}={v}" for k, v in p.items()] + [str(s) for s in srcs], capture_output=True, text=True)
+    if error is None:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode != 0 and error in r.stderr, r.stderr
 
 
 @pytest.mark.parametrize("seed,kind", list(enumerate(("pool", "vc", "mixed", ""), 1)))

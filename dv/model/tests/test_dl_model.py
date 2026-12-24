@@ -235,3 +235,22 @@ def test_msg_noop_ch4_and_conf_mismatch():
     s.out.clear()
     s.rx(msg("CHANNEL", command=DlMcmd.ACK, target=0b1000, response=0b0000))
     assert not s.online[0] and s.errors
+
+
+def test_replay_pace_after_unfold():
+    """2.6.6.11, dl_notes D28: a NOP after each replayed flit that was created at a folded width, in sequence."""
+    a, b = Llr(), Llr()
+    a.folded = True
+    for i in range(4):
+        a.tx_flit(True, i)                                  # lost
+    a.folded, a.paced = False, True
+    a.tx_flit(True, 4)                                      # created at full width, lost
+    a.rx_flit(FlitHdr(DlOp.REQ, False, 511, 1), True)
+    got, sent = [], []
+    for i in range(10):
+        h, p, _ = a.tx_flit(True, None)
+        sent.append(p)
+        if b.rx_flit(h, True):
+            got.append(p)
+    assert sent == [0, None, 1, None, 2, None, 3, None, 4, None]
+    assert got == [0, 1, 2, 3, 4] and not b.rx_replay

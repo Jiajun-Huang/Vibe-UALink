@@ -15,6 +15,7 @@ RULES = {
     "UPLI-CR-2": ("2.6, 2.7.8", "a beat only with a credit of its class (VC or pool) on its port"),
     "UPLI-CR-3": ("2.6", "a credit return carries 1..4 credits"),
     "UPLI-CR-4": ("2.6", "when the interface is idle every credit has been returned (end of test)"),
+    "UPLI-CR-5": ("2.6", "the initial release per port, VC and pool is exactly the receive buffers there"),
     "UPLI-TDM-1": ("2.5", "PortID follows the TDM phase locked by the first beat"),
     # request fields
     "UPLI-REQ-1": ("2.7.4.4", "ReqAddr[1:0] = 0"),
