@@ -95,7 +95,7 @@ class RsTx:
         self.pwr = False
         self.idle_seen = False
         self.cnt = 0
-        self.last_grp = None
+        self.grp_data = False             # the current codeword group already has a DL flit
 
     def decide(self, active, pwrdn=False, uerr=False, link_fault=OK, idle_rx=False, resil=False, pl_id=0):
         cw, am, ram = self.cw, self.am, self.ram
@@ -142,11 +142,10 @@ class RsTx:
         else:
             kind = K_IDLE
         plid = pl_id if start and (resil or kind == K_PWRDN) else None
-        grp_start = False
-        if kind == K_DATA:
-            g = cw // self.group
-            grp_start = g != self.last_grp
-            self.last_grp = g
+        if cw % self.group == 0:
+            self.grp_data = False
+        grp_start = kind == K_DATA and not self.grp_data
+        self.grp_data |= kind == K_DATA
         self.cw = (cw + 1) % am
         return dict(kind=kind, start=start, mark=mark or 0, plid=plid, grp_start=grp_start, cw=cw)
 
