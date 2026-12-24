@@ -31,6 +31,7 @@ These notes are in English from here on.
 | 11 | 5.1.2 | Messages delay sequencing, with two listed exceptions. Nothing covers a message landing where the swapped final data HF or the AuthTags HF must go. Both of those positions are fixed by other rules. | The message may not take that slot. The Tx sequencer defers it by one HF. |
 | 12 | 5.1.1 auth | The AuthTags HF holds up to four 8-byte tags. Neither the byte position of each tag nor the value of unused slots is given. | Tag *i* (the *i*-th request/response, counted from the low sector) is in bytes [8i+7:8i]. Unused slots must be 0. |
 | 15 | 5.6 | CLOAD/CWAY tell the Rx which way was loaded. How the Tx chooses that way is implementation-defined. | Round-robin per row. The Rx just follows CLOAD/CWAY. |
+| 18 | 5.8 | Shared Data Buffer mode lets the peer spend the pool data credits of either class on either kind of data. The receiver cannot see which class a beat was paid from, and the spec does not say to which class its credit goes back. | The credit goes back to the class of the data that was held. The sum over both classes stays what was advertised, and in this mode only the sum limits the peer. `tl_rx` sizes both data buffers for the sum (`REQ_DATA + RSP_DATA`), which is simple but takes twice the storage of one shared memory; the parameter is off by default and no top level sets it. More beats than the sum are an overflow error. |
 
 ### Implied: derived from the example tables rather than stated
 
