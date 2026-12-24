@@ -118,7 +118,6 @@ def test_tl_shared_data_rx(test):
 
 
 @pytest.mark.parametrize("test", ["RxStopAfterError", "RspOverflow"])
-@known_failure(15, r"TL-RXERR-1.*forwarded after the error")
 def test_tl_rx_stop_after_error(test):
     """CS 5.3: tl_rx forwards nothing that it receives after an error."""
     run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", f"blk_tl_rx_err_{test}", testcase=[f"{test}Test"])
