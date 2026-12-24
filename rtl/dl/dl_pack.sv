@@ -7,7 +7,8 @@
 // (special case of 2.3.4, dl_notes D2). TL sector k = tl_flit[32k +: 32] (dl_notes D4).
 //
 // Built flits go to a 2-entry ring (segment-local sector arrays + segment headers) read by dl_tx.
-// A new flit is started only when there is something to send and a ring entry is free.
+// A new flit is started only when there is something to send and a ring entry is free. A flush drops
+// everything but the flit dl_tx is in the middle of (out_busy): it goes out whole.
 module dl_pack
   import ualink_pkg::*;
 #(
@@ -32,12 +33,17 @@ module dl_pack
     output logic [4:0][31:0][31:0]  out_sec,    // [segment][local sector]
     output logic [4:0][7:0]         out_sh,
     input  logic                    out_take,
+    input  logic                    out_busy,   // dl_tx is sending the flit at the output
     output logic                    carry_pend  // a TL flit is split across DL flits
 );
   // ------------------------------------------------------------------ TL flit queue + DL 2.5 pacing
+  // Credit in units of 1/FULL_RATE TL flit: peer_rate is added per TDM slot of this port, as the rate is
+  // normalised to the port's width (DL 2.4.2.2), and a flit costs FULL_RATE. The remainder is kept, so any
+  // ratio is met on average. No credit is added while a flit is already saved up and not sent, so after an idle
+  // time the port sends at most one flit ahead of the rate: n slots admit at most 1 + (n + 1) peer_rate / FULL_RATE.
   localparam logic [15:0] FULL_RATE = 16'd31250;
-  logic [16:0]  pace_q, pace_add, pace_next;
-  logic         pace_en, pace_ok;
+  logic [16:0]  pace_q, pace_add, pace_next;    // < FULL_RATE + peer_rate
+  logic         pace_en, pace_ok, pace_tx;
   logic         q_valid;
   logic [513:0] q_data;
   logic         q_pop, q_ready;
@@ -45,10 +51,10 @@ module dl_pack
   assign pace_ok  = !pace_en || pace_q >= {1'b0, FULL_RATE};
   // TL flits are taken only while channel 0 is online and within peer_rate pacing
   assign tl_ready = q_ready && tl_open && en && pace_ok;
+  assign pace_tx  = tl_valid && tl_ready;
   always_comb begin
-    pace_add  = pace_q + {1'b0, peer_rate};
-    pace_next = (tl_valid && tl_ready) ? (pace_add - {1'b0, FULL_RATE}) :
-                (pace_add > {1'b0, FULL_RATE} ? {1'b0, FULL_RATE} : pace_add);
+    pace_add  = pace_q + ((tick && (pace_tx || pace_q < {1'b0, FULL_RATE})) ? {1'b0, peer_rate} : 17'd0);
+    pace_next = pace_tx ? pace_add - {1'b0, FULL_RATE} : pace_add;
   end
   always_ff @(posedge clk) begin
     if (!rst_n || flush || !pace_en) pace_q <= {1'b0, FULL_RATE};
@@ -180,9 +186,14 @@ module dl_pack
 
   always_ff @(posedge clk) begin
     if (!rst_n || flush) begin
-      vld_q <= '0;
-      wr_q  <= 1'b0;
-      rd_q  <= 1'b0;
+      if (rst_n && out_busy && !out_take) begin   // the flit on the wire stays until its last beat
+        vld_q[!rd_q] <= 1'b0;
+        wr_q         <= !rd_q;
+      end else begin
+        vld_q <= '0;
+        wr_q  <= 1'b0;
+        rd_q  <= 1'b0;
+      end
       bld_q <= 1'b0;
       h_q   <= '0;
       lp_q  <= '0;

@@ -5,6 +5,7 @@ import pytest
 
 from srcs import TB, phy_src
 from ualink_vip import sim
+from ualink_vip.known import known_failure
 from ualink_vip.b2b import LAYERS, MODES
 
 HERE = sim.Path(__file__).resolve().parent
@@ -41,3 +42,11 @@ def test_efficiency(layer, mode):
         testcase=["EffWrite256Test", "EffWrite64Test", "EffRead256Test", "EffBidir256Test"],
         test_dir=HERE,
     )
+
+
+@known_failure(18, r"TL-FC-2")
+def test_response_progress():
+    """CS 2.7.8: Write Responses keep returning during a long one-way stream of 64-byte writes (two RTL TLs)."""
+    sim.run("tb_layer_b2b", phy_src() + [TB / "tb_layer_b2b.sv"], "starve_tests", "vip_response_progress",
+            params=dict(EFF_PARAMS, LAYER=LAYER_ID["tl"], A_IS_IP=1, B_IS_IP=1),
+            env=dict(EFF_LAYER="tl", EFF_MODE="ip2ip"), testcase=["ResponseProgressTest"], test_dir=HERE)
