@@ -135,7 +135,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x300 | RAS_STATUS | 3:0 | ras_drop | ro |  | RAS state and log (CS 3.1), cleared by CTRL.ras_clr. TL Drop Mode per port |
 |  |  | 7:4 | ras_link_down | ro |  | Link Down error per port |
 |  |  | 11:8 | ras_iso_sent | ro |  | ISOLATE delivered per port |
-|  |  | 12 | ras_ctl_err | ro |  | UPLI Control Error |
+|  |  | 12 | ras_ctl_err | ro |  | UPLI Control Error or TL Rx error |
 |  |  | 13 | ras_poison | ro |  | UPLI Data Error (poisoned) |
 |  |  | 16 | ras_first_vld | ro |  | `ras_stat.first_vld` |
 |  |  | 17 | ras_first_type | ro |  | 0 Link Down, 1 Control Error |

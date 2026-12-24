@@ -16,6 +16,9 @@
 // Queue sizes are the credits this TL advertises at reset (docs/design/tl_m5.md); a
 // credit is returned on cr_ret, with the item's Pool/VC, as UPLI takes the item / beat.
 // Credits granted by the peer (FC fields) leave on fc_add for the local tl_tx.
+//
+// Any error is fatal (5.3): from the cycle after its detection (err != 0) until reset nothing leaves any
+// more, no item, beat, message or credit, and received flits are ignored (tl_notes 17).
 module tl_rx
   import ualink_pkg::*;
 #(
@@ -57,7 +60,7 @@ module tl_rx
     output tl_cr_ret_t           cr_ret,
     output logic                 peer_init_done,   // Initial Credit Release Complete received
     output logic                 peer_shared_data, // CS 5.8: Shared Data Buffer bit from INIT_CREDIT_DONE
-    // sticky protocol errors, see ERR_* below
+    // sticky protocol errors, see ERR_* below; any of them stops the receiver until reset
     output logic [9:0]           err
 );
   localparam int ERR_NOP         = 0;  // non-zero upper HF where a MANDATORY NOP is required
@@ -135,6 +138,8 @@ module tl_rx
   end
 
   // ------------------------------------------------------------------ stage 1 state
+  logic                       stop;       // an error was detected: nothing is forwarded until reset (5.3)
+  logic                       fv;         // the registered flit is handled in this cycle
   logic [7:0]                 pend_q;     // data HFs still expected
   logic [3:0]                 req_out_q;  // 5.7 rate limits, outstanding items
   logic [3:0]                 rsp_out_q;
@@ -142,6 +147,8 @@ module tl_rx
   logic [ROWS-1:0][3:0]       val_q;
   logic [9:0]                 err_q;
   logic                       init_q;
+  assign stop = err_q != '0;
+  assign fv   = fv_q && !stop;
 
   // ------------------------------------------------------------------ control HF decode
   // Field boundaries: scan from sector 7 down; the FTYPE of a field's top sector gives its size.
@@ -418,7 +425,7 @@ module tl_rx
   assign s_auth   = AUTH && s_fields && pend_q != 8'd1 && (d_nreq != '0 || d_nrsp != '0);
   assign lo_msg   = m0_q && lo_q[7:0] != MSG_DATA_POISONED;
   assign up_msg   = m1_q && up_q[7:0] != MSG_DATA_POISONED;
-  assign s_ctrl   = fv_q && pend_q <= 8'd1;
+  assign s_ctrl   = fv && pend_q <= 8'd1;
   assign s_fields = s_ctrl && !m0_q;
   assign cur_req  = (req_out_q == '0) ? '0 : req_out_q - 4'd1;
   assign cur_rsp  = (rsp_out_q == '0) ? '0 : rsp_out_q - 4'd1;
@@ -435,7 +442,7 @@ module tl_rx
     msg_hf[1] = up_q;
     pend_n    = pend_q;
     newh      = s_fields ? d_hfs : 8'd0;
-    if (fv_q) begin
+    if (fv) begin
       if (s_ctrl) begin
         if (m0_q && lo_msg) msg_valid[0] = 1'b1;
         if (pend_q == 8'd1) begin               // swap: the upper HF is the last data HF
@@ -538,7 +545,7 @@ module tl_rx
   logic [255:0]        w_be;
 
   assign w_last  = (wb_q + 3'd1 == seg.nbeats);
-  assign w_go    = (seg_cnt != '0) && dq_cnt >= ((w_last && seg.be) ? 4'd3 : 4'd2);
+  assign w_go    = !stop && (seg_cnt != '0) && dq_cnt >= ((w_last && seg.be) ? 4'd3 : 4'd2);
   assign w_bad   = dq[0].m;
   assign w_beat  = w_bad ? '0 : {dq[1].hf, dq[0].hf};
   assign w_be    = dq[2].hf;
@@ -590,13 +597,13 @@ module tl_rx
   assign o_single = (hr.offset != '0) || !hr.last;
   assign o_nbeats = o_single ? 3'd1 : {1'b0, hr.len} + 3'd1;
 
-  assign req_valid  = (reqq_cnt != '0);
+  assign req_valid  = (reqq_cnt != '0) && !stop;
   assign req        = reqq_out.r;
-  assign orig_valid = (origq_cnt != '0);
+  assign orig_valid = (origq_cnt != '0) && !stop;
   assign orig       = origq_out.b;
 
-  assign wrrsp_valid = (rspq_cnt != '0) && !hr.rd_wr;
-  assign rdrsp_valid = (rspq_cnt != '0) && hr.rd_wr && rsd_v;
+  assign wrrsp_valid = (rspq_cnt != '0) && !hr.rd_wr && !stop;
+  assign rdrsp_valid = (rspq_cnt != '0) && hr.rd_wr && rsd_v && !stop;
   assign rsd_pop     = rdrsp_valid && rdrsp_ready;
   assign rspq_pop    = (wrrsp_valid && wrrsp_ready) || (rsd_pop && ob_q + 3'd1 == o_nbeats);
 
@@ -678,7 +685,7 @@ module tl_rx
       stage_bad_q <= '0;
     end else begin
       fc_q <= s_fields ? d_fc : '0;
-      if (fv_q) begin
+      if (fv) begin
         pend_q    <= pend_n;
         req_out_q <= cur_req;   // one item of each kind retires per flit
         rsp_out_q <= cur_rsp;
@@ -730,7 +737,7 @@ module tl_rx
     end
   end
 
-  assign fc_add         = fc_q;
+  assign fc_add         = stop ? '0 : fc_q;
   assign err            = err_q;
   assign peer_init_done = init_q;
 
