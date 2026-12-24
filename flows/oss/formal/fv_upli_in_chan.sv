@@ -16,8 +16,9 @@
 //   credit playback, per port and class: credits with the sender + on the bus + pending return + buffered
 //   beats of that class == that class's buffers, so each beat's credit returns with the VC / Pool it used
 //   ports outside the bifurcation never get a credit or CreditInitDone
-//   err rises within 2 cycles of an illegal beat, and never without one
-//   all of the above keep holding on every port that has not seen an illegal beat, whatever the other ports get
+//   err_ev marks exactly the illegal beats, in their cycle; err rises within 2 cycles, and never without one
+//   an illegal beat is dropped: it never leaves the channel, and all of the above keep holding after it, on its own
+//   port too
 module fv_upli_in_chan #(
     parameter int NUM_PORTS = 2,
     parameter int POOL_BUFS = 2,
@@ -52,14 +53,14 @@ module fv_upli_in_chan #(
   logic [3:0][1:0]            cr_vc, cr_num;
   logic [3:0][4:0][CNT_W-1:0] cnt_q;     // credits the sender holds, from the wires
   logic [3:0][4:0][2:0]       bus;       // credits on the return bus
-  logic                       beat_vld, err;
+  logic                       beat_vld, err, err_ev;
   logic [2:0]                 beat_cls;
   seq_t                       beat_data;
   logic [NUM_PORTS-1:0]       out_valid;
   seq_t [NUM_PORTS-1:0]       out_data;
   seq_t [3:0]                 i_seq_q;
   logic                       has_cr, legal_ok, illegal;
-  logic [3:0]                 bad_q;     // the port has seen an illegal beat
+  logic [3:0]                 bad_q;     // the port has seen an illegal beat (for err and the covers)
   assign beat_cls  = beat_pool ? 3'd4 : {1'b0, beat_vc};
   assign has_cr    = cnt_q[beat_port][beat_cls] != '0;
   assign beat_vld  = beat_req && (ILLEGAL || (has_cr && legal_ok));
@@ -70,7 +71,7 @@ module fv_upli_in_chan #(
   upli_in_chan #(.W(SW), .NUM_PORTS(NUM_PORTS), .POOL_BUFS(POOL_BUFS), .VC_BUFS(VC_BUFS), .NUM_VC(NUM_VC),
                  .CNT_W(CNT_W)) u_dut (
       .clk, .rst_n, .credit_en(en_q), .beat_vld, .beat_port, .beat_vc, .beat_pool, .beat_data,
-      .out_valid, .out_ready, .out_data, .cr_vld, .cr_pool, .cr_vc, .cr_num, .cr_init_done, .err);
+      .out_valid, .out_ready, .out_data, .cr_vld, .cr_pool, .cr_vc, .cr_num, .cr_init_done, .err, .err_ev);
 
   logic chk_zero;                        // the checker is in its reset state
   if (!ILLEGAL) begin : g_chk
@@ -130,7 +131,7 @@ module fv_upli_in_chan #(
     end
     always @(posedge clk) begin
       if (!rst_n) i_seq_q[p] <= '0;
-      else if (beat_vld && beat_port == 2'(p)) i_seq_q[p] <= i_seq_q[p] + seq_t'(1);
+      else if (beat_vld && !illegal && beat_port == 2'(p)) i_seq_q[p] <= i_seq_q[p] + seq_t'(1);
       if (!rst_n) bad_q[p] <= 1'b0;
       else if (illegal && beat_port == 2'(p)) bad_q[p] <= 1'b1;
     end
@@ -171,7 +172,7 @@ module fv_upli_in_chan #(
         else if (out_valid[p] && out_ready[p]) o_seq_q[p] <= o_seq_q[p] + seq_t'(1);
       end
       always @(*) begin
-        if (!init_q && rst_n && !bad_q[p]) begin
+        if (!init_q && rst_n) begin
           p_order : assert (!out_valid[p] || out_data[p] == o_seq_q[p]);
           p_none_lost : assert (out_valid[p] == (i_seq_q[p] != o_seq_q[p]));
           p_no_ovf : assert (!(beat_vld && beat_port == 2'(p) && !illegal) || u_dut.in_rdy[p]);
@@ -184,7 +185,7 @@ module fv_upli_in_chan #(
         logic [AW-1:0] ix;
         assign ix = u_dut.g_port[p].u_buf.rd_q + AW'(unsigned'(i));
         assign ent[i] = u_dut.g_port[p].u_buf.mem_q[ix];
-        always @(*) if (!init_q && rst_n && !bad_q[p])
+        always @(*) if (!init_q && rst_n)
           h_ent : assert ((AW + 1)'(i) >= occ || ent[i][SW-1:0] == o_seq_q[p] + seq_t'(i));
         for (genvar c = 0; c < 5; c++) begin : g_ic
           // by FIFO slot, not by age: a push or pop then changes one bit
@@ -199,13 +200,13 @@ module fv_upli_in_chan #(
       assign cls_zero[p] = in_q == '0;
       logic [2:0] out_cls;
       assign out_cls = ent[0][SW+2] ? 3'd4 : {1'b0, ent[0][SW+1:SW]};
-      always @(*) if (!init_q && rst_n && !bad_q[p])
+      always @(*) if (!init_q && rst_n)
         h_sum : assert (8'(occ) == in_q[0] + in_q[1] + in_q[2] + in_q[3] + in_q[4]);
       for (genvar c = 0; c < 5; c++) begin : g_c
         logic [7:0] held;
         always @(posedge clk) begin
           if (!rst_n) in_q[c] <= '0;
-          else in_q[c] <= in_q[c] + 8'(beat_vld && beat_port == 2'(p) && beat_cls == 3'(c))
+          else in_q[c] <= in_q[c] + 8'(beat_vld && !illegal && beat_port == 2'(p) && beat_cls == 3'(c))
                           - 8'(out_valid[p] && out_ready[p] && out_cls == 3'(c));
         end
         always_comb begin
@@ -213,7 +214,7 @@ module fv_upli_in_chan #(
           for (int i = 0; i < DEPTH; i++) held = held + 8'(is_c[c][i]);
         end
         always @(*) begin
-          if (!init_q && rst_n && !bad_q[p]) begin
+          if (!init_q && rst_n) begin
             p_playback : assert (10'(cnt_q[p][c]) + 10'(bus[p][c]) + 10'(u_dut.u_rcv.pend_q[p][c]) + 10'(in_q[c]) == 10'(cap[p][c]));
             h_held : assert (held == in_q[c]);
             h_grant : assert (10'(u_dut.u_rcv.grant_q[p][c]) == 10'(cnt_q[p][c]) + 10'(bus[p][c]));
@@ -240,6 +241,7 @@ module fv_upli_in_chan #(
   always @(posedge clk) illegal_q <= rst_n && illegal;
   always @(*) begin
     if (!init_q && rst_n) begin
+      p_err_ev : assert (err_ev == illegal);
       p_err_only : assert (!err || bad_q != '0);
       p_err_seen : assert (bad_q == '0 || illegal_q || err);
       h_bad : assert (!illegal_q || bad_q != '0);
@@ -260,6 +262,8 @@ module fv_upli_in_chan #(
     if (NUM_PORTS > 1) begin : g_iso
       // one port is broken, the other one keeps working
       always @(*) if (!init_q && rst_n) c_isolated : cover (bad_q == 4'b0001 && o_seq_q[1] == seq_t'(3));
+      // the port itself goes on after the illegal beat
+      always @(*) if (!init_q && rst_n) c_goes_on : cover (bad_q == 4'b0001 && i_seq_q[0] == '0 && !illegal_q && beat_vld && beat_port == '0 && !illegal);
     end
   end
 endmodule

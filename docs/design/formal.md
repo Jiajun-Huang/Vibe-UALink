@@ -27,7 +27,7 @@ Rules for a new proof:
 | 2.6 | A credit returns with the VC and Pool of its beat | `upli_in_chan`: `p_playback` | proven |
 | 2.6 (implied) | Freed credits do come back | `p_return_live`, within 5 cycles, whatever the other VCs do | proven |
 | 2.6 | Pool only, VC only or both; each VC has its own count | `upli_credit`, `upli_credit_err`, `upli_in_chan` with free counts | proven for every VC, see below |
-| 2.6 | A beat on a VC without buffers or credits is flagged and disturbs no credit count or other port | `p_rcv_err`, `p_rcv_no_bufs`, `p_err_seen`, `p_rcv_conserve`, `upli_in_chan` `ill` tasks | proven |
+| 2.6 | A beat on a VC without buffers or credits is flagged, dropped, and disturbs no credit count | `p_rcv_err`, `p_rcv_ev`, `p_rcv_no_bufs`, `p_err_ev`, `p_rcv_conserve`, `upli_in_chan` `ill` tasks | proven |
 | 2.6 | A VC with credits of its own does not use the pool | `upli_out_req`, `upli_out_rsp`: `p_pool_last` | proven |
 | 2.6, 2.7.8 | No beat without a credit | `a_beat_has_credit` on `upli_out_req`, `upli_out_rsp` | proven |
 | 2.7.8 | A Write / Atomic leaves with its first data beat, holding all its credits | `p_wr_first`, `p_wr_credits` | proven |
@@ -72,7 +72,7 @@ By design, not a proof gap:
   has one FIFO per port). A beat that waits for a credit or for the TL blocks the beats behind it, also on other VCs.
   VCs are separate credit accounts, not separate queues. Ports, and the Request and Response channels, do not block
   each other.
-- After an illegal beat, the data and credits of that port are undefined until reset. `err` is up within 2 cycles.
+- An illegal beat is dropped and flagged (`err_ev`, then `err`); the channel goes on with right counts and order.
 
 Not covered: `upli_in_chan` with a FIFO larger than 16; liveness of the whole loop when the owner never frees a buffer.
 
