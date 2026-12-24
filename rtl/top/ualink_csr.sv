@@ -214,31 +214,42 @@ module ualink_csr (
   localparam logic [11:0] A_SEC_INC_MK14 = 12'h4f8;
   localparam logic [11:0] A_SEC_INC_MK15 = 12'h4fc;
 
-  logic       first_q, sec_af_q, tl_e_q, rs_e_q;
+  // [8:7]: the sources are sticky per port and kind, the first error of each interrupts;
+  // [6]: auth_fail counts failures per port and wraps; it is also cleared when UALinkSec is disabled
+  logic       first_q;
+  logic [3:0][15:0] sec_af_q;
+  logic [3:0][9:0]  tl_e_q;
+  logic [3:0][1:0]  rs_e_q;
+  logic [3:0][3:0]  res_e_q;
   logic [3:0] up_q;
   logic [8:0] irq_set;
-  logic       sec_af_now, tl_e_now, rs_e_now;
-  assign sec_af_now = (sec_stat.auth_fail[0] != '0) || (sec_stat.auth_fail[1] != '0) ||
-                      (sec_stat.auth_fail[2] != '0) || (sec_stat.auth_fail[3] != '0);
-  assign tl_e_now   = (|tl_err[0]) || (|tl_err[1]) || (|tl_err[2]) || (|tl_err[3]);
-  assign rs_e_now   = (|rs_err[0]) || (|rs_err[1]) || (|rs_err[2]) || (|rs_err[3]) ||
-                      (|dl_res_err[0]) || (|dl_res_err[1]) || (|dl_res_err[2]) || (|dl_res_err[3]);
+  logic       sec_af_new, tl_e_new, rs_e_new;
+  always_comb begin
+    sec_af_new = 1'b0;
+    for (int p = 0; p < 4; p++) begin
+      if (sec_stat.auth_fail[p] != sec_af_q[p] && (sec_stat.auth_fail[p] != '0 || sec_af_q[p] == '1)) sec_af_new = 1'b1;
+    end
+  end
+  assign tl_e_new   = |(tl_err & ~tl_e_q);
+  assign rs_e_new   = (|(rs_err & ~rs_e_q)) || (|(dl_res_err & ~res_e_q));
   always_ff @(posedge clk) begin
     if (!rst_n) begin
       first_q  <= 1'b0;
-      sec_af_q <= 1'b0;
-      tl_e_q   <= 1'b0;
-      rs_e_q   <= 1'b0;
+      sec_af_q <= '0;
+      tl_e_q   <= '0;
+      rs_e_q   <= '0;
+      res_e_q  <= '0;
       up_q     <= '0;
     end else begin
       first_q  <= ras_stat.first_vld;
-      sec_af_q <= sec_af_now;
-      tl_e_q   <= tl_e_now;
-      rs_e_q   <= rs_e_now;
+      sec_af_q <= sec_stat.auth_fail;
+      tl_e_q   <= tl_err;
+      rs_e_q   <= rs_err;
+      res_e_q  <= dl_res_err;
       up_q     <= link_up;
     end
   end
-  assign irq_set = {rs_e_now && !rs_e_q, tl_e_now && !tl_e_q, sec_af_now && !sec_af_q,
+  assign irq_set = {rs_e_new, tl_e_new, sec_af_new,
                     link_up ^ up_q, |par_err, ras_stat.first_vld && !first_q};
 
   always_ff @(posedge clk) begin

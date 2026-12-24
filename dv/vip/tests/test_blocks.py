@@ -154,6 +154,13 @@ def test_dl_resil_spec():
         dict(R2V=3, FAULT_DELAY=64, FLIT_TIME=20, LF_HOLD=30), testcase=["DlResilSpecTest"])
 
 
+@pytest.mark.parametrize("case", ["PwrDnExit", "IdleOnce"])
+def test_dl_resil_states(case):
+    """DL 2.7.1.2, 2.7.1.5 with Link Resiliency; counterexamples of flows/oss/formal/dl_resil_sm.sby."""
+    run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_spec", f"blk_dl_resil_{case.lower()}",
+        dict(R2V=3, FAULT_DELAY=64, FLIT_TIME=20, LF_HOLD=30), testcase=[f"DlResil{case}Test"])
+
+
 def test_dl_pacing_spec():
     run("ualink_dl", DL_SRC, "blk_dl_spec", "blk_dl_pacing_spec",
         dict(REPLAY=64, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=64, FLIT_TIME=10, LF_HOLD=30),
@@ -190,6 +197,11 @@ def test_dl_timeout_mid_flit():
 def test_dl_resil_nop_exit():
     run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_corner", "blk_dl_resil_nop_exit",
         dict(R2V=3, FAULT_DELAY=100, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilNopExitTest"])
+
+
+def test_dl_resil_takeover():
+    run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_corner", "blk_dl_resil_takeover",
+        dict(R2V=3, FAULT_DELAY=800, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilTakeoverTest"])
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
@@ -286,12 +298,12 @@ def test_csr_lw_nack_spec():
 
 def test_ras_clear_race():
     run("ualink_ras", [R / "rtl/top/ualink_ras.sv"], "blk_ras_spec", "blk_ras_clear_race", dict(NUM_PORTS=4),
-        testcase=["RasClearRaceTest"])
+        testcase=["RasClearRaceTest", "RasClearPoisonTest"])
 
 
 def test_station_ctl_err_again():
     sim.run("ualink_station", station_src(), "blk_ras_spec", "blk_station_ctl_err_again", params=dict(NUM_PORTS=2),
-            testcase=["StationCtlErrAgainTest"], test_dir=BLOCKS)
+            testcase=["StationCtlErrAgainTest", "StationCreditErrAgainTest"], test_dir=BLOCKS)
 
 
 def test_csr_irq_again():

@@ -162,7 +162,7 @@ module ualink_station
   upli_origdata_t [NP-1:0] tl_orig_d;
   upli_rdrsp_t    [NP-1:0] tl_rd_d;
   upli_wrrsp_t    [NP-1:0] tl_wr_d;
-  logic [3:0] in_err;
+  logic [3:0] in_err, in_err_ev;
 
   upli_in_chan #(.W($bits(upli_req_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_REQ_POOL), .VC_BUFS(UPLI_REQ_VC),
                  .NUM_VC(UPLI_NUM_VC)) u_in_req (
@@ -170,7 +170,7 @@ module ualink_station
       .beat_vld(o_req_vld && o_beat_en), .beat_port(o_req.port_id), .beat_vc(o_req.vc), .beat_pool(o_req.pool),
       .beat_data(o_req), .out_valid(up_req_v), .out_ready(up_req_r), .out_data(tl_req_d),
       .cr_vld(o_req_cr.vld), .cr_pool(o_req_cr.pool), .cr_vc(o_req_cr.vc), .cr_num(o_req_cr.num),
-      .cr_init_done(o_req_cr.init_done), .err(in_err[0])
+      .cr_init_done(o_req_cr.init_done), .err(in_err[0]), .err_ev(in_err_ev[0])
   );
   upli_in_chan #(.W($bits(upli_origdata_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_ORIG_POOL), .VC_BUFS(UPLI_ORIG_VC),
                  .NUM_VC(UPLI_NUM_VC)) u_in_orig (
@@ -178,7 +178,7 @@ module ualink_station
       .beat_vld(o_orig_vld && o_beat_en), .beat_port(o_orig.port_id), .beat_vc(o_orig.vc), .beat_pool(o_orig.pool),
       .beat_data(o_orig), .out_valid(up_orig_v), .out_ready(up_orig_r), .out_data(tl_orig_d),
       .cr_vld(o_orig_cr.vld), .cr_pool(o_orig_cr.pool), .cr_vc(o_orig_cr.vc), .cr_num(o_orig_cr.num),
-      .cr_init_done(o_orig_cr.init_done), .err(in_err[1])
+      .cr_init_done(o_orig_cr.init_done), .err(in_err[1]), .err_ev(in_err_ev[1])
   );
   upli_in_chan #(.W($bits(upli_rdrsp_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_RD_POOL), .VC_BUFS(UPLI_RD_VC),
                  .NUM_VC(UPLI_NUM_VC)) u_in_rd (
@@ -186,7 +186,7 @@ module ualink_station
       .beat_vld(c_rd_vld && c_beat_en), .beat_port(c_rd.port_id), .beat_vc(c_rd.vc), .beat_pool(c_rd.pool),
       .beat_data(c_rd), .out_valid(up_rd_v), .out_ready(up_rd_r), .out_data(tl_rd_d),
       .cr_vld(c_rd_cr.vld), .cr_pool(c_rd_cr.pool), .cr_vc(c_rd_cr.vc), .cr_num(c_rd_cr.num),
-      .cr_init_done(c_rd_cr.init_done), .err(in_err[2])
+      .cr_init_done(c_rd_cr.init_done), .err(in_err[2]), .err_ev(in_err_ev[2])
   );
   upli_in_chan #(.W($bits(upli_wrrsp_t)), .NUM_PORTS(NP), .POOL_BUFS(UPLI_WR_POOL), .VC_BUFS(UPLI_WR_VC),
                  .NUM_VC(UPLI_NUM_VC)) u_in_wr (
@@ -194,7 +194,7 @@ module ualink_station
       .beat_vld(c_wr_vld && c_beat_en), .beat_port(c_wr.port_id), .beat_vc(c_wr.vc), .beat_pool(c_wr.pool),
       .beat_data(c_wr), .out_valid(up_wr_v), .out_ready(up_wr_r), .out_data(tl_wr_d),
       .cr_vld(c_wr_cr.vld), .cr_pool(c_wr_cr.pool), .cr_vc(c_wr_cr.vc), .cr_num(c_wr_cr.num),
-      .cr_init_done(c_wr_cr.init_done), .err(in_err[3])
+      .cr_init_done(c_wr_cr.init_done), .err(in_err[3]), .err_ev(in_err_ev[3])
   );
 
   // Keep already-admitted write/read-response data beats flowing while the link is up so tl_tx
@@ -235,19 +235,19 @@ module ualink_station
   assign up_wr_r   = tl_wr_r | drop;
 
   // TDM checks on the inbound channels (Req locks, OrigData is checked against it; responses each)
-  logic [2:0] tdm_err;
+  logic [2:0] tdm_err, tdm_err_ev;
   /* verilator lint_off PINCONNECTEMPTY */
   upli_tdm u_tdm_o (
       .clk, .rst_n, .port_mask(PMASK), .lock_vld(o_req_vld), .lock_port(o_req.port_id),
-      .chk_vld(o_orig_vld), .chk_port(o_orig.port_id), .locked(), .phase(), .err(tdm_err[0])
+      .chk_vld(o_orig_vld), .chk_port(o_orig.port_id), .locked(), .phase(), .err(tdm_err[0]), .err_ev(tdm_err_ev[0])
   );
   upli_tdm u_tdm_rd (
       .clk, .rst_n, .port_mask(PMASK), .lock_vld(c_rd_vld), .lock_port(c_rd.port_id),
-      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(tdm_err[1])
+      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(tdm_err[1]), .err_ev(tdm_err_ev[1])
   );
   upli_tdm u_tdm_wr (
       .clk, .rst_n, .port_mask(PMASK), .lock_vld(c_wr_vld), .lock_port(c_wr.port_id),
-      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(tdm_err[2])
+      .chk_vld(1'b0), .chk_port(2'd0), .locked(), .phase(), .err(tdm_err[2]), .err_ev(tdm_err_ev[2])
   );
   /* verilator lint_on PINCONNECTEMPTY */
 
@@ -266,21 +266,21 @@ module ualink_station
   upli_origdata_t [NP-1:0]       rx_orig;
   upli_rdrsp_t    [NP-1:0]       rx_rd;
   upli_wrrsp_t    [NP-1:0]       rx_wr;
-  logic [1:0] out_err;
+  logic [1:0] out_err, out_err_ev;
 
   upli_out_req #(.NUM_PORTS(NP)) u_out_req (
       .clk, .rst_n, .beat_en(c_beat_en), .phase(phase_q),
       .in_req_valid(dn_req_v), .in_req_ready(dn_req_r), .in_req(rx_req),
       .in_orig_valid(dn_orig_v), .in_orig_ready(dn_orig_r), .in_orig(rx_orig),
       .req_vld(c_req_vld), .req(c_req), .orig_vld(c_orig_vld), .orig(c_orig),
-      .cr_req(c_req_cr), .cr_orig(c_orig_cr), .err(out_err[0])
+      .cr_req(c_req_cr), .cr_orig(c_orig_cr), .err(out_err[0]), .err_ev(out_err_ev[0])
   );
   upli_out_rsp #(.NUM_PORTS(NP)) u_out_rsp (
       .clk, .rst_n, .beat_en(o_beat_en), .phase(phase_q),
       .in_rd_valid(dn_rd_v), .in_rd_ready(dn_rd_r), .in_rd(rx_rd),
       .in_wr_valid(dn_wr_v), .in_wr_ready(dn_wr_r), .in_wr(dn_wr),
       .rd_vld(o_rd_vld), .rd(o_rd), .wr_vld(o_wr_vld), .wr(o_wr),
-      .cr_rd(o_rd_cr), .cr_wr(o_wr_cr), .err(out_err[1])
+      .cr_rd(o_rd_cr), .cr_wr(o_wr_cr), .err(out_err[1]), .err_ev(out_err_ev[1])
   );
 
   // dropped TL output is consumed here; in Drop Mode the write-response path carries only ISOLATE
@@ -436,6 +436,11 @@ module ualink_station
     else upli_err <= upli_err_n;
   end
 
+  // UPLI Control Errors for RAS: every violation in its cycle (the sticky upli_err bits show only the first
+  // of a kind), so Drop Mode starts before the bad beat reaches the TL
+  logic upli_err_ev;
+  assign upli_err_ev = (|in_err_ev) || (|tdm_err_ev) || (|out_err_ev);
+
   logic [5:0] drop_beats;
   always_comb begin
     drop_beats = '0;
@@ -448,7 +453,7 @@ module ualink_station
   end
 
   ualink_ras #(.NUM_PORTS(NP)) u_ras (
-      .clk, .rst_n, .ctl(ras_ctl), .link_up, .int_ctl_err(upli_err_n != upli_err), .drop_beats,
+      .clk, .rst_n, .ctl(ras_ctl), .link_up, .int_ctl_err(upli_err_ev), .drop_beats,
       .drop, .iso_valid(iso_v), .iso_ready(iso_r), .iso_wr, .stat(ras_stat)
   );
 
