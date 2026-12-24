@@ -318,7 +318,7 @@ class ApbCsrCntAndUnmappedTest(ApbCsrBase):
         # 2. Unmapped address sweep: read and write must return pslverr=1 in access phase ONLY (APB-3)
         mapped = {a for a, _ in REGS.values()}
         unmapped = [0x001, 0x002, 0x01C, 0x020, 0x03C, 0x050, 0x070, 0x090, 0x0FC,
-                    0x10C, 0x140, 0x240, 0x310, 0x3FC, 0x430, 0x480, 0x800, 0xFFC]
+                    0x10C, 0x140, 0x240, 0x310, 0x3FC, 0x430, 0x500, 0x800, 0xFFC]
         for a in unmapped:
             assert a not in mapped
             got, err = await self.rd(a)

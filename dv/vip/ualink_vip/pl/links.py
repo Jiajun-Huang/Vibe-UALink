@@ -50,19 +50,20 @@ class StationPl:
 
     Port p owns the cycles c with c % np == p; its k-th slot is cycle k * np + p. A DL flit per 10 slots
     while the DL is active (Idle / Remote Fault control flits otherwise), delivered to the same port of the
-    other station."""
+    other station. to_switch: the sides that are accelerators on a switch with INC security (CS 8.6)."""
     in_pins = DL_PL_IN
     cfg_pins = ()
 
-    def __init__(self, dut, np: int, r2v: int, cfg: PlCfg, rng, chk, pairs=(("a", "b"),), auth=False):
+    def __init__(self, dut, np: int, r2v: int, cfg: PlCfg, rng, chk, pairs=(("a", "b"),), auth=False,
+                 to_switch=()):
         self.dut, self.np, self.r2v, self.cfg, self.rng, self.ck = dut, np, r2v, cfg, rng, chk
         self.peer = {}
         for x, y in pairs:
             self.peer[x], self.peer[y] = y, x
         self.sides = tuple(self.peer)
         keys = [(s, p) for s in self.sides for p in range(np)]
-        self.chk = {k: DlTxChecker(f"{k[0]}{k[1]}", chk, tl_chk=TlFlitChecker(f"{k[0]}{k[1]}", chk, auth=auth))
-                    for k in keys}
+        self.chk = {k: DlTxChecker(f"{k[0]}{k[1]}", chk, tl_chk=TlFlitChecker(
+            f"{k[0]}{k[1]}", chk, auth=auth, to_switch=k[0] in to_switch)) for k in keys}
         self.active = {k: 0 for k in keys}
         self.tx_on = {k: False for k in keys}
         self.nflit = {k: 0 for k in keys}

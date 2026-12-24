@@ -470,6 +470,8 @@ class InjComp(_Inject, UpliCompleterDriver):
         elif ch == "wr":
             if INJECT == "wrong_vc" and self.hit():
                 b.vc ^= 1
+            elif INJECT == "wrong_type" and self.hit():
+                b.rsp_type ^= 2
             elif INJECT == "wrong_dst" and self.hit():
                 b.dst_phys_acc_id ^= 1
             elif INJECT == "isolate_here" and self.hit():

@@ -28,6 +28,7 @@ module ualink_switch
     parameter int TL_RSP_DATA     = 16,
     parameter int TL_ROW_BITS     = 4,
     parameter bit TL_AUTH         = 1'b0,
+    parameter bit SEC             = 1'b0,
     parameter int DL_REPLAY       = 16,
     parameter int DL_R2V          = 3,
     parameter int DL_ACK_TIMEOUT  = 4096,
@@ -92,7 +93,12 @@ module ualink_switch
     output logic [N-1:0]                           tl_peer_init_done,
     output logic [N-1:0][15:0]                     drop_req_cnt,     // Requests denied routing (saturating)
     output logic [N-1:0][15:0]                     drop_rsp_cnt,     // Responses denied routing
-    output logic [N-1:0][9:0]                      drop_last_id      // Destination Accelerator ID of the last
+    output logic [N-1:0][9:0]                      drop_last_id,     // Destination Accelerator ID of the last
+    // ---------------- INC security (CS 8.6, SEC = 1): one configuration per port, so ports of different Virtual
+    // Pods hold different INC master keys. acc_id = Switch ID, inc_id / inc_port_base = the accelerator and
+    // its port on this link; the peer resources are not used (no end-to-end keys in a switch)
+    input  sec_cfg_pkg::sec_cfg_t  [N-1:0]            sec_cfg,
+    output sec_cfg_pkg::sec_stat_t [NUM_STATIONS-1:0] sec_stat
 );
   localparam int NS = NUM_STATIONS;
   localparam int NP = NUM_PORTS;
@@ -103,10 +109,12 @@ module ualink_switch
   localparam int XN  = N + 2;            // crossbar ports: N switch ports, the INC and Block engines
   localparam int XW  = $clog2(XN);
   localparam int QW  = GW + IW;          // crossbar items carry their ingress port (for the INC engine)
-  localparam int RW  = GW + $bits(upli_rdrsp_t);
-  localparam int WW  = GW + $bits(upli_wrrsp_t);
+  localparam int RDW = $bits(upli_rdrsp_t);
+  localparam int WRW = $bits(upli_wrrsp_t);
+  localparam int RW  = GW + 1 + RDW;            // {source port, from an INC engine, beat}
+  localparam int WW  = GW + 1 + WRW;
 
-  // ------------------------------------------------------------------ stations
+  // ------------------------------------------------------------------ stations & CS 8.6 UALinkSec
   logic           [N-1:0] eg_req_v, eg_req_r, eg_orig_v, eg_orig_r, eg_rd_v, eg_rd_r, eg_wr_v, eg_wr_r;
   upli_req_t      [N-1:0] eg_req;
   upli_origdata_t [N-1:0] eg_orig;
@@ -118,22 +126,127 @@ module ualink_switch
   upli_rdrsp_t    [N-1:0] in_rd;
   upli_wrrsp_t    [N-1:0] in_wr;
 
+  logic           [N-1:0] st_tx_req_v, st_tx_req_r, st_tx_orig_v, st_tx_orig_r;
+  logic           [N-1:0] st_tx_rd_v, st_tx_rd_r, st_tx_wr_v, st_tx_wr_r;
+  upli_req_t      [N-1:0] st_tx_req;
+  upli_origdata_t [N-1:0] st_tx_orig;
+  upli_rdrsp_t    [N-1:0] st_tx_rd;
+  upli_wrrsp_t    [N-1:0] st_tx_wr;
+  logic           [N-1:0] st_rx_req_v, st_rx_req_r, st_rx_orig_v, st_rx_orig_r;
+  logic           [N-1:0] st_rx_rd_v, st_rx_rd_r, st_rx_wr_v, st_rx_wr_r;
+  upli_req_t      [N-1:0] st_rx_req;
+  upli_origdata_t [N-1:0] st_rx_orig;
+  upli_rdrsp_t    [N-1:0] st_rx_rd;
+  upli_wrrsp_t    [N-1:0] st_rx_wr;
+
+  logic           [N-1:0] eg_rd_inc, eg_wr_inc;      // the Response is an INC engine's
+  logic unused_sec;                                  // SEC = 0; with SEC = 1 the peer resources' fields
+  assign unused_sec = ^{sec_cfg, eg_rd_inc, eg_wr_inc};
+
   for (genvar s = 0; s < NS; s++) begin : g_st
+    logic [NP-1:0]            sec_ready, sec_swap_act, sec_swap_to;
+    logic [NP-1:0][15:0]      sec_rolls, sec_swaps, sec_afail;
+    logic [NP-1:0]            sec_failed;
+
+    always_comb begin
+      sec_stat[s] = '0;
+      for (int p = 0; p < NP; p++) begin
+        sec_stat[s].swap_timeout[p] = sec_swap_to[p];
+        sec_stat[s].swap_active[p]  = sec_swap_act[p];
+        sec_stat[s].ready[p]        = sec_ready[p];
+        sec_stat[s].inc_failed[p]   = sec_failed[p];
+        sec_stat[s].rolls[p]        = sec_rolls[p];
+        sec_stat[s].swaps[p]        = sec_swaps[p];
+        sec_stat[s].auth_fail[p]    = sec_afail[p];
+      end
+    end
+
+    for (genvar p = 0; p < NP; p++) begin : g_sec
+      localparam int G = s * NP + p;
+      if (SEC) begin : g_on
+        // port number = the port's number in the switch (8.6.1.2)
+        /* verilator lint_off PINCONNECTEMPTY */
+        sec_port #(.NPEER(1), .IS_SWITCH(1'b1)) u_sec (
+            .clk, .rst_n,
+            .en(sec_cfg[G].en), .cfg_enc(sec_cfg[G].enc), .cfg_auth(sec_cfg[G].auth), .cfg_pcrc(sec_cfg[G].pcrc),
+            .cfg_threshold(sec_cfg[G].threshold), .cfg_acc_id(sec_cfg[G].acc_id), .cfg_port_num(10'(G)),
+            .cfg_peer_en(1'b0), .cfg_peer_id('0), .cfg_peer_port('0), .cfg_master('0),
+            .cfg_inc_en(sec_cfg[G].inc_en), .cfg_inc_id(sec_cfg[G].inc_id),
+            .cfg_inc_port(sec_cfg[G].inc_port_base), .cfg_inc_master(sec_cfg[G].inc_master),
+            .start(sec_cfg[G].start), .swap_req(sec_cfg[G].swap),
+            .cfg_swap_delay(sec_cfg[G].swap_delay), .cfg_swap_timeout(sec_cfg[G].swap_timeout),
+            .ready(sec_ready[p]), .st_rolls(sec_rolls[p]), .st_swaps(sec_swaps[p]), .st_auth_fail(sec_afail[p]),
+            .st_failed(), .st_inc_failed(sec_failed[p]), .st_err(),
+            .st_swap_active(sec_swap_act[p]), .st_swap_timeout(sec_swap_to[p]),
+            .a_req_v(eg_req_v[G]), .a_req_r(eg_req_r[G]), .a_req(eg_req[G]),
+            .a_orig_v(eg_orig_v[G]), .a_orig_r(eg_orig_r[G]), .a_orig(eg_orig[G]),
+            .a_rd_v(eg_rd_v[G]), .a_rd_r(eg_rd_r[G]), .a_rd(eg_rd[G]),
+            .a_wr_v(eg_wr_v[G]), .a_wr_r(eg_wr_r[G]), .a_wr(eg_wr[G]),
+            .a_rd_inc(eg_rd_inc[G]), .a_wr_inc(eg_wr_inc[G]),
+            .t_req_v(st_tx_req_v[G]), .t_req_r(st_tx_req_r[G]), .t_req(st_tx_req[G]),
+            .t_orig_v(st_tx_orig_v[G]), .t_orig_r(st_tx_orig_r[G]), .t_orig(st_tx_orig[G]),
+            .t_rd_v(st_tx_rd_v[G]), .t_rd_r(st_tx_rd_r[G]), .t_rd(st_tx_rd[G]),
+            .t_wr_v(st_tx_wr_v[G]), .t_wr_r(st_tx_wr_r[G]), .t_wr(st_tx_wr[G]),
+            .r_req_v(st_rx_req_v[G]), .r_req_r(st_rx_req_r[G]), .r_req(st_rx_req[G]),
+            .r_orig_v(st_rx_orig_v[G]), .r_orig_r(st_rx_orig_r[G]), .r_orig(st_rx_orig[G]),
+            .r_rd_v(st_rx_rd_v[G]), .r_rd_r(st_rx_rd_r[G]), .r_rd(st_rx_rd[G]),
+            .r_wr_v(st_rx_wr_v[G]), .r_wr_r(st_rx_wr_r[G]), .r_wr(st_rx_wr[G]),
+            .d_req_v(in_req_v[G]), .d_req_r(in_req_r[G]), .d_req(in_req[G]),
+            .d_orig_v(in_orig_v[G]), .d_orig_r(in_orig_r[G]), .d_orig(in_orig[G]),
+            .d_rd_v(in_rd_v[G]), .d_rd_r(in_rd_r[G]), .d_rd(in_rd[G]),
+            .d_wr_v(in_wr_v[G]), .d_wr_r(in_wr_r[G]), .d_wr(in_wr[G])
+        );
+        /* verilator lint_on PINCONNECTEMPTY */
+      end else begin : g_off
+        assign sec_swap_to[p]  = 1'b0;
+        assign sec_swap_act[p] = 1'b0;
+        assign sec_ready[p]    = 1'b1;
+        assign sec_rolls[p]    = '0;
+        assign sec_swaps[p]    = '0;
+        assign sec_afail[p]    = '0;
+        assign sec_failed[p]   = '0;
+        assign st_tx_req_v[G]  = eg_req_v[G];
+        assign st_tx_req[G]    = eg_req[G];
+        assign eg_req_r[G]     = st_tx_req_r[G];
+        assign st_tx_orig_v[G] = eg_orig_v[G];
+        assign st_tx_orig[G]   = eg_orig[G];
+        assign eg_orig_r[G]    = st_tx_orig_r[G];
+        assign st_tx_rd_v[G]   = eg_rd_v[G];
+        assign st_tx_rd[G]     = eg_rd[G];
+        assign eg_rd_r[G]      = st_tx_rd_r[G];
+        assign st_tx_wr_v[G]   = eg_wr_v[G];
+        assign st_tx_wr[G]     = eg_wr[G];
+        assign eg_wr_r[G]      = st_tx_wr_r[G];
+        assign in_req_v[G]     = st_rx_req_v[G];
+        assign in_req[G]       = st_rx_req[G];
+        assign st_rx_req_r[G]  = in_req_r[G];
+        assign in_orig_v[G]    = st_rx_orig_v[G];
+        assign in_orig[G]      = st_rx_orig[G];
+        assign st_rx_orig_r[G] = in_orig_r[G];
+        assign in_rd_v[G]      = st_rx_rd_v[G];
+        assign in_rd[G]        = st_rx_rd[G];
+        assign st_rx_rd_r[G]   = in_rd_r[G];
+        assign in_wr_v[G]      = st_rx_wr_v[G];
+        assign in_wr[G]        = st_rx_wr[G];
+        assign st_rx_wr_r[G]   = in_wr_r[G];
+      end
+    end
+
     /* verilator lint_off PINCONNECTEMPTY */
     ualink_stack #(.NUM_PORTS(NP), .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA),
-                   .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS), .TL_AUTH(TL_AUTH), .IS_SWITCH(1'b1),
+                   .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS), .TL_AUTH(TL_AUTH || SEC), .IS_SWITCH(1'b1),
                    .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V),
                    .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT), .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT),
                    .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD), .DL_LW_REQ(1'b0)) u_stack (
         .clk, .rst_n,
-        .tx_req_valid(eg_req_v[s*NP+:NP]), .tx_req_ready(eg_req_r[s*NP+:NP]), .tx_req(eg_req[s*NP+:NP]),
-        .tx_orig_valid(eg_orig_v[s*NP+:NP]), .tx_orig_ready(eg_orig_r[s*NP+:NP]), .tx_orig(eg_orig[s*NP+:NP]),
-        .tx_rd_valid(eg_rd_v[s*NP+:NP]), .tx_rd_ready(eg_rd_r[s*NP+:NP]), .tx_rd(eg_rd[s*NP+:NP]),
-        .tx_wr_valid(eg_wr_v[s*NP+:NP]), .tx_wr_ready(eg_wr_r[s*NP+:NP]), .tx_wr(eg_wr[s*NP+:NP]),
-        .rx_req_valid(in_req_v[s*NP+:NP]), .rx_req_ready(in_req_r[s*NP+:NP]), .rx_req(in_req[s*NP+:NP]),
-        .rx_orig_valid(in_orig_v[s*NP+:NP]), .rx_orig_ready(in_orig_r[s*NP+:NP]), .rx_orig(in_orig[s*NP+:NP]),
-        .rx_rd_valid(in_rd_v[s*NP+:NP]), .rx_rd_ready(in_rd_r[s*NP+:NP]), .rx_rd(in_rd[s*NP+:NP]),
-        .rx_wr_valid(in_wr_v[s*NP+:NP]), .rx_wr_ready(in_wr_r[s*NP+:NP]), .rx_wr(in_wr[s*NP+:NP]),
+        .tx_req_valid(st_tx_req_v[s*NP+:NP]), .tx_req_ready(st_tx_req_r[s*NP+:NP]), .tx_req(st_tx_req[s*NP+:NP]),
+        .tx_orig_valid(st_tx_orig_v[s*NP+:NP]), .tx_orig_ready(st_tx_orig_r[s*NP+:NP]), .tx_orig(st_tx_orig[s*NP+:NP]),
+        .tx_rd_valid(st_tx_rd_v[s*NP+:NP]), .tx_rd_ready(st_tx_rd_r[s*NP+:NP]), .tx_rd(st_tx_rd[s*NP+:NP]),
+        .tx_wr_valid(st_tx_wr_v[s*NP+:NP]), .tx_wr_ready(st_tx_wr_r[s*NP+:NP]), .tx_wr(st_tx_wr[s*NP+:NP]),
+        .rx_req_valid(st_rx_req_v[s*NP+:NP]), .rx_req_ready(st_rx_req_r[s*NP+:NP]), .rx_req(st_rx_req[s*NP+:NP]),
+        .rx_orig_valid(st_rx_orig_v[s*NP+:NP]), .rx_orig_ready(st_rx_orig_r[s*NP+:NP]), .rx_orig(st_rx_orig[s*NP+:NP]),
+        .rx_rd_valid(st_rx_rd_v[s*NP+:NP]), .rx_rd_ready(st_rx_rd_r[s*NP+:NP]), .rx_rd(st_rx_rd[s*NP+:NP]),
+        .rx_wr_valid(st_rx_wr_v[s*NP+:NP]), .rx_wr_ready(st_rx_wr_r[s*NP+:NP]), .rx_wr(st_rx_wr[s*NP+:NP]),
         .tx_dp_active(tx_dp_active[s]), .tx_dp_command(), .tx_dp_uerr(), .tx_dp_valid(tx_dp_valid[s]),
         .tx_dp_flit_start(tx_dp_flit_start[s]),
         .tx_dp_port_id(tx_dp_port_id[s]), .tx_dp_data(tx_dp_data[s]),
@@ -237,12 +350,12 @@ module ualink_switch
     assign xr_dst[g]  = rd_inc ? XW'(N) : rd_bc ? XW'(N + 1) : XW'(rt_egress[1]);
     // single-beat mode (NumBeats 0): every beat is a packet, other Responses may come between them (CS 2.7.8)
     assign xr_last[g] = in_rd[g].last || in_rd[g].num_beats == '0;
-    assign xr_d[g]    = {GW'(g), in_rd[g]};
+    assign xr_d[g]    = {GW'(g), 1'b0, in_rd[g]};
     assign in_rd_r[g] = in_rd_v[g] && (!rd_ok || xr_r[g]);
     assign xw_v[g]    = in_wr_v[g] && wr_ok;
     assign xw_dst[g]  = wr_inc ? XW'(N) : wr_bc ? XW'(N + 1) : XW'(rt_egress[2]);
     assign xw_last[g] = 1'b1;
-    assign xw_d[g]    = {GW'(g), in_wr[g]};
+    assign xw_d[g]    = {GW'(g), 1'b0, in_wr[g]};
     assign in_wr_r[g] = in_wr_v[g] && (!wr_ok || xw_r[g]);
 
     // drop log (9.7): denied Requests (per header) and Responses (per WrRsp, per last RdRsp beat)
@@ -295,9 +408,9 @@ module ualink_switch
       .rq_in_valid(oq_v[N]), .rq_in_ready(oq_r[N]), .rq_in_data(oq_d[N][IW-1:0]), .rq_in_src(oq_d[N][QW-1:IW]),
       .rq_out_valid(xq_v[N]), .rq_out_ready(xq_r[N]), .rq_out_data(ie_q_d), .rq_out_dst(ie_q_dst),
       .rq_out_last(xq_last[N]),
-      .rd_in_valid(or_v[N]), .rd_in_ready(or_r[N]), .rd_in(upli_rdrsp_t'(or_d[N][RW-GW-1:0])),
+      .rd_in_valid(or_v[N]), .rd_in_ready(or_r[N]), .rd_in(upli_rdrsp_t'(or_d[N][RDW-1:0])),
       .rd_in_src(or_d[N][RW-1:RW-GW]),
-      .wr_in_valid(ow_v[N]), .wr_in_ready(ow_r[N]), .wr_in(upli_wrrsp_t'(ow_d[N][WW-GW-1:0])),
+      .wr_in_valid(ow_v[N]), .wr_in_ready(ow_r[N]), .wr_in(upli_wrrsp_t'(ow_d[N][WRW-1:0])),
       .wr_in_src(ow_d[N][WW-1:WW-GW]),
       .rd_out_valid(xr_v[N]), .rd_out_ready(xr_r[N]), .rd_out(ie_rd), .rd_out_dst(ie_rd_dst),
       .wr_out_valid(xw_v[N]), .wr_out_ready(xw_r[N]), .wr_out(ie_wr), .wr_out_dst(ie_wr_dst),
@@ -305,10 +418,10 @@ module ualink_switch
   );
   assign xq_d[N]    = {GW'(0), ie_q_d};
   assign xq_dst[N]  = XW'(ie_q_dst);
-  assign xr_d[N]    = {GW'(0), ie_rd};
+  assign xr_d[N]    = {GW'(0), 1'b1, ie_rd};
   assign xr_dst[N]  = XW'(ie_rd_dst);
   assign xr_last[N] = ie_rd.last;
-  assign xw_d[N]    = {GW'(0), ie_wr};
+  assign xw_d[N]    = {GW'(0), 1'b1, ie_wr};
   assign xw_dst[N]  = XW'(ie_wr_dst);
   assign xw_last[N] = 1'b1;
 
@@ -325,9 +438,9 @@ module ualink_switch
       .rq_in_src(oq_d[N+1][QW-1:IW]),
       .rq_out_valid(xq_v[N+1]), .rq_out_ready(xq_r[N+1]), .rq_out_data(be_q_d), .rq_out_dst(be_q_dst),
       .rq_out_last(xq_last[N+1]),
-      .rd_in_valid(or_v[N+1]), .rd_in_ready(or_r[N+1]), .rd_in(upli_rdrsp_t'(or_d[N+1][RW-GW-1:0])),
+      .rd_in_valid(or_v[N+1]), .rd_in_ready(or_r[N+1]), .rd_in(upli_rdrsp_t'(or_d[N+1][RDW-1:0])),
       .rd_in_src(or_d[N+1][RW-1:RW-GW]),
-      .wr_in_valid(ow_v[N+1]), .wr_in_ready(ow_r[N+1]), .wr_in(upli_wrrsp_t'(ow_d[N+1][WW-GW-1:0])),
+      .wr_in_valid(ow_v[N+1]), .wr_in_ready(ow_r[N+1]), .wr_in(upli_wrrsp_t'(ow_d[N+1][WRW-1:0])),
       .wr_in_src(ow_d[N+1][WW-1:WW-GW]),
       .wr_out_valid(xw_v[N+1]), .wr_out_ready(xw_r[N+1]), .wr_out(be_wr), .wr_out_dst(be_wr_dst),
       .coll_cnt(bc_coll_cnt), .fail_cnt(bc_fail_cnt), .stray_cnt(bc_stray_cnt)
@@ -338,7 +451,7 @@ module ualink_switch
   assign xr_d[N+1]    = '0;
   assign xr_dst[N+1]  = '0;
   assign xr_last[N+1] = 1'b1;
-  assign xw_d[N+1]    = {GW'(0), be_wr};
+  assign xw_d[N+1]    = {GW'(0), 1'b1, be_wr};
   assign xw_dst[N+1]  = XW'(be_wr_dst);
   assign xw_last[N+1] = 1'b1;
 
@@ -347,14 +460,16 @@ module ualink_switch
     localparam logic [1:0] PORT = 2'(g % NP);
     logic is_data;
     assign is_data = oq_d[g][IW-1];
+    assign eg_rd_inc[g] = or_d[g][RDW];
+    assign eg_wr_inc[g] = ow_d[g][WRW];
     always_comb begin
       eg_req[g]          = upli_req_t'(oq_d[g][RQW-1:0]);
       eg_req[g].port_id  = PORT;
       eg_orig[g]         = upli_origdata_t'(oq_d[g][ODW-1:0]);
       eg_orig[g].port_id = PORT;
-      eg_rd[g]           = upli_rdrsp_t'(or_d[g][RW-GW-1:0]);
+      eg_rd[g]           = upli_rdrsp_t'(or_d[g][RDW-1:0]);
       eg_rd[g].port_id   = PORT;
-      eg_wr[g]           = upli_wrrsp_t'(ow_d[g][WW-GW-1:0]);
+      eg_wr[g]           = upli_wrrsp_t'(ow_d[g][WRW-1:0]);
       eg_wr[g].port_id   = PORT;
     end
     // CS 3.1.3: drain crossbar egress cleanly while port g is Link-Down so it never HOL-blocks healthy ports

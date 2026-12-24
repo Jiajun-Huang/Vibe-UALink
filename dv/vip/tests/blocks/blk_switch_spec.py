@@ -298,7 +298,7 @@ async def switch_devtype_drop_spec(dut):
               "rx_pd_link_event", "cfg_dev_id",
               "cfg_rt_we", "cfg_rt_port", "cfg_rt_idx", "cfg_rt_allow", "cfg_rt_station", "cfg_rt_egress_port",
               "cfg_gt_we", "cfg_gt_port", "cfg_gt_idx", "cfg_gt_valid", "cfg_gt_mask",
-              "cfg_acc_we", "cfg_acc_port", "cfg_acc_id", "cfg_bc_amask", "dl_fw_enable"):
+              "cfg_acc_we", "cfg_acc_port", "cfg_acc_id", "cfg_bc_amask", "dl_fw_enable", "sec_cfg"):
         getattr(dut, s).value = 0
     dut.cfg_dev_id.value = 0x123
     dut.rst_n.value = 0

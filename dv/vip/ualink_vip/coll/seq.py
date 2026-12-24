@@ -177,6 +177,10 @@ class IncSeq(_CollSeq):
 
 
 class BcSeq(_CollSeq):
+    def __init__(self, name, world, me, port, seed, max_ns=3_000_000):
+        super().__init__(name, world, me, port, seed)
+        self.max_ns = max_ns
+
     async def body(self):
         for group, gate in self.program():
             for it in group:
@@ -186,7 +190,12 @@ class BcSeq(_CollSeq):
 
     async def wait_gate(self, addrs):
         seen = self.w.st_seen[(self.me, self.p)]
+        t0 = get_sim_time("ns")
         while not all(a in seen and get_sim_time("ns") - seen[a] >= GATE_NS for a in addrs):
+            if get_sim_time("ns") - t0 >= self.max_ns:
+                missing = [hex(a) for a in addrs if a not in seen]
+                raise TimeoutError(f"BcSeq({self.me},{self.p}) wait_gate timed out at {get_sim_time('ns')}ns; "
+                                   f"missing={missing}, seen={len(seen)}")
             await Timer(100, "ns")
 
     # ------------------------------------------------------------------ memory behaviour (model side)

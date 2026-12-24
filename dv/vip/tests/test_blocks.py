@@ -307,6 +307,13 @@ def test_sec_port():
     run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_port", "blk_sec_port", {"NPEER": 2})
 
 
+@pytest.mark.parametrize("role", ["acc", "switch"])
+def test_sec_inc(role):
+    """INC security (CS 8.6) of an accelerator port and of a switch port against the model."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_inc", f"blk_sec_inc_{role}",
+        dict(NPEER=2 if role == "acc" else 1, IS_SWITCH=int(role == "switch")), env={"ROLE": role})
+
+
 def test_sec_swap_new_key():
     """CS 8.5.7.1.1: two master key swaps, with a new key written in between."""
     run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_new", {"NPEER": 2},

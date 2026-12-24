@@ -166,12 +166,16 @@ module ualink_accel
                      ext_ctl_err: par_ctl_err, ext_poison: par_poison};
 
   // ---------------- UALinkSec configuration (SEC_* registers; the master keys are write-only)
-  logic        sec_en, sec_enc, sec_auth, sec_pcrc, sec_link_mode, sec_start, sec_swap;
+  logic        sec_en, sec_enc, sec_auth, sec_pcrc, sec_inc_en, sec_start, sec_swap;
   logic [31:0] sec_threshold;
   logic [9:0]  sec_peer_id0, sec_peer_id1, sec_peer_port0, sec_peer_port1;
   logic        sec_peer_en0, sec_peer_en1;
   logic [31:0] sec_mk0, sec_mk1, sec_mk2, sec_mk3, sec_mk4, sec_mk5, sec_mk6, sec_mk7;
   logic [31:0] sec_mk8, sec_mk9, sec_mk10, sec_mk11, sec_mk12, sec_mk13, sec_mk14, sec_mk15;
+  logic [9:0]  sec_inc_id, sec_inc_port;
+  logic [31:0] sec_inc_mk0, sec_inc_mk1, sec_inc_mk2, sec_inc_mk3, sec_inc_mk4, sec_inc_mk5, sec_inc_mk6;
+  logic [31:0] sec_inc_mk7, sec_inc_mk8, sec_inc_mk9, sec_inc_mk10, sec_inc_mk11, sec_inc_mk12, sec_inc_mk13;
+  logic [31:0] sec_inc_mk14, sec_inc_mk15;
   sec_cfg_pkg::sec_cfg_t sec_cfg;
   always_comb begin
     sec_cfg                   = '0;
@@ -179,7 +183,9 @@ module ualink_accel
     sec_cfg.enc               = sec_enc;
     sec_cfg.auth              = sec_auth;
     sec_cfg.pcrc              = sec_pcrc;
-    sec_cfg.link_mode         = sec_link_mode;
+    sec_cfg.inc_en            = sec_inc_en;
+    sec_cfg.inc_id            = sec_inc_id;
+    sec_cfg.inc_port_base     = sec_inc_port;
     sec_cfg.start             = sec_start;
     sec_cfg.swap              = sec_swap;
     sec_cfg.swap_delay        = sec_swap_delay;
@@ -193,6 +199,10 @@ module ualink_accel
     sec_cfg.peer_en           = {sec_peer_en1, sec_peer_en0};
     sec_cfg.master[0] = {sec_mk7, sec_mk6, sec_mk5, sec_mk4, sec_mk3, sec_mk2, sec_mk1, sec_mk0};
     sec_cfg.master[1] = {sec_mk15, sec_mk14, sec_mk13, sec_mk12, sec_mk11, sec_mk10, sec_mk9, sec_mk8};
+    sec_cfg.inc_master[0] = {sec_inc_mk7, sec_inc_mk6, sec_inc_mk5, sec_inc_mk4,
+                             sec_inc_mk3, sec_inc_mk2, sec_inc_mk1, sec_inc_mk0};
+    sec_cfg.inc_master[1] = {sec_inc_mk15, sec_inc_mk14, sec_inc_mk13, sec_inc_mk12,
+                             sec_inc_mk11, sec_inc_mk10, sec_inc_mk9, sec_inc_mk8};
   end
 
   ualink_station_phy #(
@@ -267,11 +277,14 @@ module ualink_accel
       .dl_ev(dl_ev_r), .tl_err(tl_err_r), .upli_err, .rs_link_fault(rs_link_fault_r), .rs_err(rs_err_r),
       .pl_off, .tx_uerr, .pcs_lock(pcs_lock_r), .fec_corr_cw(corr_r), .fec_uncorr_cw(uncorr_r),
       .fec_corr_sym(sym_r), .ras_stat, .par_err, .irq,
-      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_link_mode, .sec_start, .sec_swap,
+      .sec_en, .sec_enc, .sec_auth, .sec_pcrc, .sec_inc_en, .sec_start, .sec_swap,
       .sec_swap_delay, .sec_swap_timeout, .sec_threshold,
       .sec_peer_id0, .sec_peer_id1,
       .sec_peer_port0, .sec_peer_port1, .sec_peer_en0, .sec_peer_en1,
       .sec_mk0, .sec_mk1, .sec_mk2, .sec_mk3, .sec_mk4, .sec_mk5, .sec_mk6,
-      .sec_mk7, .sec_mk8, .sec_mk9, .sec_mk10, .sec_mk11, .sec_mk12, .sec_mk13, .sec_mk14, .sec_mk15, .sec_stat
+      .sec_mk7, .sec_mk8, .sec_mk9, .sec_mk10, .sec_mk11, .sec_mk12, .sec_mk13, .sec_mk14, .sec_mk15,
+      .sec_inc_id, .sec_inc_port, .sec_inc_mk0, .sec_inc_mk1, .sec_inc_mk2, .sec_inc_mk3, .sec_inc_mk4,
+      .sec_inc_mk5, .sec_inc_mk6, .sec_inc_mk7, .sec_inc_mk8, .sec_inc_mk9, .sec_inc_mk10, .sec_inc_mk11,
+      .sec_inc_mk12, .sec_inc_mk13, .sec_inc_mk14, .sec_inc_mk15, .sec_stat
   );
 endmodule

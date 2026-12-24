@@ -256,7 +256,8 @@ class UpliCompleterDriver(_UpliDriverBase):
         rng, cfg = self.rng, self.cfg
         atag = (rng.getrandbits(64) or 1) if cfg.auth else 0
         common = dict(port_id=0, auth_tag=atag, src_phys_acc_id=hdr.dst_phys_acc_id,
-                      dst_phys_acc_id=hdr.src_phys_acc_id, tag=hdr.tag, rsp_type=0, vc=hdr.vc, pool=0)
+                      dst_phys_acc_id=hdr.src_phys_acc_id, tag=hdr.tag, rsp_type=rules.rsp_type(hdr.cmd), vc=hdr.vc,
+                      pool=0)
         kind, ch = rules.data_kind(hdr.cmd), rules.rsp_channel(hdr.cmd)
         to_rd = ch == "read" or (ch == "either" and kind == "none")
         err = bool(cfg.rsp_err) and rng.random() < cfg.rsp_err

@@ -17,6 +17,10 @@ per stream and the master key the peer pair uses. The KeyDerive handshake (Figur
   RdRsp (rd stream), switch  -> switch rd stream; KEYROLL_WRRSP request to A
   WrRsp (wr stream), switch  -> switch wr stream; precompute the next key
 
+Accelerator-switch link protection for collectives (CS 8.6) is one more resource, LNK, with the INC master
+keys: SecPort(link=IncLink(...)). A switch port (link.switch) has only that one: it handles the collective
+transactions and lets everything else pass as it is, protected end to end between the accelerators.
+
 Decisions are in docs/spec_notes/sec_notes.md.
 """
 
@@ -25,8 +29,9 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 from . import crypto as c
-from .fields import (ADDR_ENC_MASK, KEYROLL_RDRSP, KEYROLL_REQ, KEYROLL_WRRSP, STREAM_RDRSP, STREAM_REQ,
-                     STREAM_WRRSP, WRITE_MSG, Beat, Req, Rsp, addr_from_msg, has_be, iv_acc, kdf_context,
+from .fields import (ADDR_ENC_MASK, DT_ACC, DT_SWITCH, INC_CMDS, KEYROLL_RDRSP, KEYROLL_REQ, KEYROLL_WRRSP, STREAM_RDRSP, STREAM_REQ,
+                     STREAM_WRRSP, WRITE_MSG, Beat, Req, Rsp, addr_from_msg, has_be, iv_acc, iv_link,
+                     kdf_context, kdf_context_link,
                      rdrsp_aad_all, rdrsp_msg, req_aad_all, req_msg, req_msg_mask, wrrsp_aad)
 
 # Tags the engine reserves for its own requests (8.5.7.4.1 note): the top 64. Each peer (by its index in the
@@ -43,6 +48,10 @@ def tag_type(tag: int) -> int:
     """KeyDerive message type of one of our reserved tags."""
     return 3 - (0x7FF - tag) % 3
 ATTR_SWAP = 1
+ATTR_INC = 2                      # KeyInfo[1] (Table 2-14): a KeyRoll for an INC switch (8.7)
+LNK = "link"                      # the resource of the device at the other end of the link (8.6)
+LNK_TAG_IDX = 20                  # its KeyDerive tags: 0x7C1 - 0x7C3 (S14)
+RSP_COLLECTIVE = 2
 
 
 @dataclass
@@ -58,6 +67,16 @@ class Txn:
     kind: str                     # "req", "rdrsp", "wrrsp"
     hdr: Req | Rsp
     beats: list[Beat] = field(default_factory=list)
+    inc: bool = field(default=False, compare=False)   # switch port, from_acc: a Response of an INC engine
+
+
+@dataclass
+class IncLink:
+    """Link protection of collective traffic (8.6): the neighbour's device ID and port, the INC master keys."""
+    neighbour: int
+    port: int
+    master: list[bytes]
+    switch: bool = False          # this port is the switch's
 
 
 class SecError(Exception):
@@ -81,27 +100,56 @@ class Dir:
 
 class SecPort:
     def __init__(self, acc_id: int, port_num: int, peers: list[int], master: list[bytes], cfg: SecCfg,
-                 vc_iv: int = 0):
+                 vc_iv: int = 0, link: IncLink | None = None):
         self.id, self.port, self.cfg, self.vc = acc_id, port_num, cfg, vc_iv
         self.master = list(master)                 # [active, alternate]
         self.peer_port = {}                        # RX: source port number per peer (programmed)
         self.peer_idx = {p: i for i, p in enumerate(peers)}
-        assert sec_tag(len(peers) - 1, KEYROLL_REQ) >= SEC_TAG_BASE
-        self.tx = {p: Dir() for p in peers}
-        self.rx = {p: Dir() for p in peers}
+        assert len(peers) <= LNK_TAG_IDX
+        self.link = link
+        self.is_switch = link is not None and link.switch
+        assert not (self.is_switch and peers), "a switch has no end-to-end keys"
+        res = [*peers, LNK] if link else list(peers)
+        if link:
+            self.peer_idx[LNK] = LNK_TAG_IDX
+        self.tx = {p: Dir() for p in res}
+        self.rx = {p: Dir() for p in res}
         self.swap_pending: set[int] = set()        # TX peers still to get the swap bit
         self.tag_peer: dict[int, int] = {}         # outstanding request tag -> destination (8.5.1.1)
-        self.stats = {"enc": 0, "dec": 0, "rolls": 0, "auth_fail": 0, "swaps": 0}
+        self.stats = {"enc": 0, "dec": 0, "rolls": 0, "auth_fail": 0, "swaps": 0, "inc_err": 0}
         self.events: list[str] = []
 
     # ------------------------------------------------------------ keys
     def _kdf(self, mk: int, src: int, dst: int, port: int, epoch: int) -> bytes:
         return c.kdf(self.master[mk], kdf_context(src, dst, port, self.vc, epoch))
 
+    def _dev(self, p) -> int:
+        return self.link.neighbour if p is LNK else p
+
+    def _link_types(self) -> tuple[int, int]:
+        """Device type of the source: (what we send, what we receive)."""
+        return (DT_SWITCH, DT_ACC) if self.is_switch else (DT_ACC, DT_SWITCH)
+
+    def _tx_iv(self, p, stream: int, ctr: int) -> bytes:
+        if p is LNK:
+            return iv_link(self._link_types()[0], self.id, self.link.neighbour, self.port, stream, self.vc, ctr)
+        return iv_acc(self.id, p, self.port, stream, self.vc, ctr)
+
+    def _rx_iv(self, p, stream: int, ctr: int) -> bytes:
+        if p is LNK:
+            return iv_link(self._link_types()[1], self.link.neighbour, self.id, self.link.port, stream, self.vc, ctr)
+        return iv_acc(p, self.id, self.peer_port.get(p, 0), stream, self.vc, ctr)
+
     def _tx_key(self, p: int, d: Dir, epoch: int, mk: int) -> bytes:
+        if p is LNK:
+            return c.kdf(self.link.master[mk], kdf_context_link(self._link_types()[0], self.id, self.link.neighbour,
+                                                                self.port, self.vc, epoch))
         return self._kdf(mk, self.id, p, self.port, epoch)
 
     def _rx_key(self, p: int, d: Dir, epoch: int, mk: int) -> bytes:
+        if p is LNK:
+            return c.kdf(self.link.master[mk], kdf_context_link(self._link_types()[1], self.link.neighbour, self.id,
+                                                                self.link.port, self.vc, epoch))
         return self._kdf(mk, p, self.id, self.peer_port.get(p, 0), epoch)
 
     def enable(self, peer_ports: dict[int, int]):
@@ -168,7 +216,7 @@ class SecPort:
         return [replace(b, data=0) if b.poison else b for b in beats]
 
     def _protect(self, t: Txn, peer: int, stream: int, d: Dir) -> Txn:
-        iv = iv_acc(self.id, peer, self.port, stream, self.vc, d.ctr[stream])
+        iv = self._tx_iv(peer, stream, d.ctr[stream])
         key = d.key[stream]
         d.ctr[stream] += 1
         self.stats["enc"] += 1
@@ -200,8 +248,7 @@ class SecPort:
         return out
 
     def _unprotect(self, t: Txn, peer: int, stream: int, d: Dir) -> Txn | None:
-        src_port = self.peer_port.get(peer, 0)
-        iv = iv_acc(peer, self.id, src_port, stream, self.vc, d.ctr[stream])
+        iv = self._rx_iv(peer, stream, d.ctr[stream])
         key = d.key[stream]
         d.ctr[stream] += 1
         self.stats["dec"] += 1
@@ -228,9 +275,15 @@ class SecPort:
 
     # ------------------------------------------------------------ messages
     def _keyroll_req(self, peer: int, typ: int, attr: int = 0) -> Txn:
-        r = Req(src=self.id, dst=peer, tag=sec_tag(self.peer_idx[peer], typ), num_beats=0, addr=0, cmd=WRITE_MSG, meta=typ,
-                attr=attr, vc=0)
+        if peer is LNK and not self.is_switch:
+            attr |= ATTR_INC
+        r = Req(src=self.id, dst=self._dev(peer), tag=sec_tag(self.peer_idx[peer], typ), num_beats=0, addr=0,
+                cmd=WRITE_MSG, meta=typ, attr=attr, vc=0)
         return Txn("req", r, [Beat(data=0, byte_en=(1 << 64) - 1, offset=0, last=1, vc=0)])
+
+    def _kr_rsp(self, peer, tag: int, **kw) -> Rsp:
+        return Rsp(src=self.id, dst=self._dev(peer), tag=tag, status=0, vc=0,
+                   rsp_type=RSP_COLLECTIVE if peer is LNK else 0, **kw)
 
     def _send(self, t: Txn, peer: int, stream: int) -> Txn:
         if t.kind == "req":
@@ -241,7 +294,7 @@ class SecPort:
         """Start a KeyDerive flow for peer when its key is due: KEYROLL_REQ on the old key, then switch
         the request stream."""
         d = self.tx[peer]
-        if d.stage != 0 or d.used < self.cfg.threshold:
+        if d.stage != 0 or d.used < self.cfg.threshold or self._isolated(peer):
             return
         swap = d.nxt_swap
         out.append(self._send(self._keyroll_req(peer, KEYROLL_REQ, ATTR_SWAP if swap else 0), peer, STREAM_REQ))
@@ -268,27 +321,76 @@ class SecPort:
                 d.used = self.cfg.threshold
 
     # ------------------------------------------------------------ interface
-    def from_acc(self, t: Txn) -> list[Txn]:
+    def _isolated(self, peer) -> bool:
+        """8.6.7: after an integrity failure on the link nothing more is sent to the neighbour either."""
+        return peer is LNK and self.rx[LNK].failed
+
+    @staticmethod
+    def _inc_keyroll(r: Req) -> bool:
+        return r.cmd == WRITE_MSG and r.meta in (KEYROLL_REQ, KEYROLL_RDRSP, KEYROLL_WRRSP) and bool(r.attr & ATTR_INC)
+
+    def _keyroll(self, r: Req) -> bool:
+        """A KeyDerive message for this port: a switch leaves the accelerators' own ones alone (8.7)."""
+        return self._inc_keyroll(r) if self.is_switch else r.cmd == WRITE_MSG and r.tag >= SEC_TAG_BASE
+
+    def _tx_res(self, t: Txn):
+        """The resource an outgoing transaction uses; None: it goes out as it is."""
         if t.kind == "req":
-            peer, stream = t.hdr.dst, STREAM_REQ
-            if t.hdr.tag >= SEC_TAG_BASE:
-                raise SecError("the accelerator used a tag reserved for UALinkSec")
+            inc = t.hdr.cmd in INC_CMDS
         else:
-            peer, stream = t.hdr.dst, STREAM_RDRSP if t.kind == "rdrsp" else STREAM_WRRSP
+            inc = t.inc if self.is_switch else t.hdr.rsp_type != 0
+        if inc:
+            return LNK if self.link else None
+        return t.hdr.dst if t.hdr.dst in self.tx else None
+
+    def _rx_res(self, t: Txn):
+        """The resource of a received transaction (8.6.5): a switch tells collective traffic by ReqCmd and
+        RspTypeInfo, an accelerator by ReqCmd and by the tag of the Request a Response answers."""
+        if t.kind == "req":
+            r = t.hdr
+            if r.cmd in INC_CMDS or (self._keyroll(r) and (
+                    self.is_switch or sec_tag(LNK_TAG_IDX, KEYROLL_REQ) <= r.tag <= sec_tag(LNK_TAG_IDX, KEYROLL_WRRSP))):
+                return LNK if self.link else None
+            return r.src if r.src in self.rx else None
+        if self.is_switch:
+            return LNK if t.hdr.rsp_type != 0 else None
+        # by the destination of the request it answers (8.5.7.3.3, 8.5.1.1): compressed responses carry no
+        # source ID (S5)
+        return self.tag_peer[t.hdr.tag]
+
+    def from_acc(self, t: Txn) -> list[Txn]:
+        peer = self._tx_res(t)
+        stream = {"req": STREAM_REQ, "rdrsp": STREAM_RDRSP, "wrrsp": STREAM_WRRSP}[t.kind]
+        if t.kind == "req" and t.hdr.tag >= SEC_TAG_BASE and (peer is LNK or not self.is_switch):
+            raise SecError("the accelerator used a tag reserved for UALinkSec")
         if t.kind == "wrrsp" and t.hdr.status == 0xF:
             return [t]                       # ISOLATE is never protected (8.5.3)
+        if peer is None:
+            if t.kind == "req":
+                self.tag_peer[t.hdr.tag] = None
+            return [t]
+        if self._isolated(peer):
+            return []
         d = self.tx[peer]
         out = [self._send(t, peer, stream)]
         d.used += 1
         self._tx_after(peer, out)
         return out
 
+    def _drop_inc_keyroll(self):
+        """8.7: a KeyRoll with INC KeyRoll set at an accelerator endpoint: dropped, error event."""
+        self.stats["inc_err"] += 1
+        self.events.append("INC KeyRoll received by an accelerator")
+        return [], []
+
     def from_wire(self, t: Txn) -> tuple[list[Txn], list[Txn]]:
         if t.kind == "wrrsp" and t.hdr.status == 0xF:
             return [t], []
-        # a request's key by its source; a response's by the destination of the request it answers
-        # (8.5.7.3.3, 8.5.1.1): compressed responses carry no source ID (S5)
-        peer = t.hdr.src if t.kind == "req" else self.tag_peer[t.hdr.tag]
+        peer = self._rx_res(t)
+        if peer is None:
+            if t.kind == "req" and not self.is_switch and self._inc_keyroll(t.hdr):
+                return self._drop_inc_keyroll()
+            return [t], []
         stream = {"req": STREAM_REQ, "rdrsp": STREAM_RDRSP, "wrrsp": STREAM_WRRSP}[t.kind]
         d = self.rx[peer]
         if d.failed:
@@ -300,7 +402,9 @@ class SecPort:
         if pt is None:
             return [], []
         to_acc, to_wire = [], []
-        if t.kind == "req" and pt.hdr.cmd == WRITE_MSG and pt.hdr.tag >= SEC_TAG_BASE:
+        if t.kind == "req" and not self.is_switch and self._inc_keyroll(pt.hdr):
+            return self._drop_inc_keyroll()
+        if t.kind == "req" and self._keyroll(pt.hdr):
             typ = pt.hdr.meta
             if typ == KEYROLL_REQ and d.stage != 0:
                 # the peer's previous flow has not reached the write response stream here yet: hold the
@@ -315,16 +419,16 @@ class SecPort:
                     d.nxt = self._rx_key(peer, d, 0, d.mk ^ 1)
                 d.key[STREAM_REQ], d.ctr[STREAM_REQ] = d.nxt, 0
                 d.stage, d.nxt_swap = 1, swap
-                rsp = Txn("wrrsp", Rsp(src=self.id, dst=peer, tag=pt.hdr.tag, status=0, vc=0))
+                rsp = Txn("wrrsp", self._kr_rsp(peer, pt.hdr.tag))
                 to_wire.append(self._send(rsp, peer, STREAM_WRRSP))
                 to_wire.append(self._send(self._keyroll_req(peer, KEYROLL_RDRSP), peer, STREAM_REQ))
             elif typ == KEYROLL_RDRSP:       # A TX: answer on the read response stream, then switch it
-                rsp = Txn("rdrsp", Rsp(src=self.id, dst=peer, tag=pt.hdr.tag, num_beats=0, status=0, vc=0,
-                                       beats=[Beat(data=0, offset=0, last=1)]))
+                rsp = Txn("rdrsp", self._kr_rsp(peer, pt.hdr.tag, num_beats=0,
+                                                beats=[Beat(data=0, offset=0, last=1)]))
                 to_wire.append(self._send(rsp, peer, STREAM_RDRSP))
                 self._tx_switch(peer, STREAM_RDRSP)
             elif typ == KEYROLL_WRRSP:
-                rsp = Txn("wrrsp", Rsp(src=self.id, dst=peer, tag=pt.hdr.tag, status=0, vc=0))
+                rsp = Txn("wrrsp", self._kr_rsp(peer, pt.hdr.tag))
                 to_wire.append(self._send(rsp, peer, STREAM_WRRSP))
                 self._tx_switch(peer, STREAM_WRRSP)
             return to_acc, to_wire

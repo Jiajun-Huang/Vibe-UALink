@@ -12,7 +12,7 @@ Checks (rule IDs in checks.py):
 from __future__ import annotations
 
 from ualink._gen import ReqCmd, TlMsg, WrrspStatus
-from ualink.sec.engine import SEC_TAG_BASE, tag_type
+from ualink.sec.engine import ATTR_INC, LNK_TAG_IDX, SEC_TAG_BASE, sec_tag, tag_type
 from ualink.sec.fields import KEYROLL_RDRSP, KEYROLL_REQ, KEYROLL_WRRSP
 from ualink.tl import AddrCache, Flit, ProtocolError, RxDecoder
 from ualink.tl.resources import CREDIT_CLASSES
@@ -20,14 +20,17 @@ from ualink.tl.resources import CREDIT_CLASSES
 from .coverage import TlCoverage
 
 VALID_TL_MSGS = {int(TlMsg.NOP), int(TlMsg.INIT_CREDIT_DONE), int(TlMsg.DATA_POISONED)}
+LINK_TAGS = {sec_tag(LNK_TAG_IDX, t) for t in (KEYROLL_REQ, KEYROLL_RDRSP, KEYROLL_WRRSP)}
 
 
 class TlFlitChecker:
-    """name: prefix for error messages; chk: ualink_vip Checker; auth: UALinkSec AuthTags active."""
+    """name: prefix for error messages; chk: ualink_vip Checker; auth: UALinkSec AuthTags active;
+    to_switch: the transmitter is an accelerator whose link ends at a switch with INC security (8.6, 8.7)."""
 
-    def __init__(self, name, chk, auth=False, rows=16, expect_init=True):
+    def __init__(self, name, chk, auth=False, rows=16, expect_init=True, to_switch=False):
         self.name, self.chk, self.auth, self.rows = name, chk, bool(auth), rows
         self.expect_init = expect_init
+        self.to_switch = to_switch
         self.cov = TlCoverage(name)
         self.flits = 0
         self.active = True
@@ -121,7 +124,7 @@ class TlFlitChecker:
                 self.chk.fail("SEC-WIRE-1", f"{self.name}: KeyDerive tag {r.tag:#x} bad MetaData {r.metadata:#x}")
             elif r.numbeats != 0 or len(r.data) != 1:
                 self.chk.fail("SEC-WIRE-1", f"{self.name}: KeyDerive tag {r.tag:#x} must carry 1 data beat")
-            elif r.attr & ~1:
+            elif r.attr & ~1 != (ATTR_INC if self.to_switch and r.tag in LINK_TAGS else 0):
                 self.chk.fail("SEC-WIRE-1", f"{self.name}: KeyDerive tag {r.tag:#x} bad Attr {r.attr:#x}")
 
     def _check_sec_rsp(self, r):

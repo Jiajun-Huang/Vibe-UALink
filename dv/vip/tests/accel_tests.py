@@ -6,7 +6,7 @@ FEC and DL event counters, RAS, interrupts); UPLI parity errors must poison data
 Mode; firmware clears the RAS state. The harness generates the accelerators' parity and checks the
 stations' (SYS-ERR-1 on <s>_par_bad).
 
-SEC=1 (tb_accel built with SEC = 1): only AccelSecTest runs.
+SEC=1 (tb_accel built with SEC = 1): only the AccelSecTest classes run.
 """
 from __future__ import annotations
 
@@ -19,7 +19,7 @@ from cocotb.triggers import FallingEdge
 from ualink_vip.apb import Firmware, addr, field, val
 from ualink_vip.env.tap import Tap
 from ualink_vip.pl import PmaPl, RsPlCfg
-from ualink_vip.sys.station import SEC_MK, SEC_THRESHOLD, sec_stat
+from ualink_vip.sys.station import SEC_INC_MK, SEC_MK, SEC_THRESHOLD, sec_stat
 from station_tests import NP, StationTest
 
 SEC = os.environ.get("SEC", "0") == "1"
@@ -216,30 +216,34 @@ class AccelCtlErrTest(AccelTest):
         self.logger.info(f"control error: {dropped} beats dropped; Drop Mode, logs and interrupt cleared")
 
 
-def sec_init(s):
+def sec_init(s, inc=None):
     """Firmware writes that turn UALinkSec on at station s: master keys (write-only), peer, threshold, modes,
-    then the initial key derivation."""
+    then the initial key derivation. inc: (Switch ID, its port on our port 0) with INC security (CS 8.6)."""
+    on = dict(sec_en=1, sec_enc=1, sec_auth=1, sec_inc_en=int(inc is not None))
     peer = IDS["b" if s == "a" else "a"]
     w = []
-    for k, key in enumerate(SEC_MK):
-        v = int.from_bytes(key, "big")
-        w += [(f"SEC_MK{8 * k + i}", (v >> (32 * i)) & 0xFFFF_FFFF) for i in range(8)]
+    for reg, keys in (("SEC_MK", SEC_MK), ("SEC_INC_MK", SEC_INC_MK if inc else ())):
+        for k, key in enumerate(keys):
+            v = int.from_bytes(key, "big")
+            w += [(f"{reg}{8 * k + i}", (v >> (32 * i)) & 0xFFFF_FFFF) for i in range(8)]
+    if inc:
+        w += [("SEC_INC_PEER", val(sec_inc_id=inc[0], sec_inc_port=inc[1]))]
     w += [("SEC_THRESHOLD", SEC_THRESHOLD), ("SEC_PEER0", val(sec_peer_id0=peer, sec_peer_port0=0, sec_peer_en0=1)),
-          ("SEC_CTRL", val(sec_en=1, sec_enc=1, sec_auth=1)),
-          ("SEC_CTRL", val(sec_en=1, sec_enc=1, sec_auth=1, sec_start=1))]
+          ("SEC_CTRL", val(**on)), ("SEC_CTRL", val(**on, sec_start=1))]
     return w
 
 
 class Swap:
-    """A master key swap requested through SEC_CTRL at cycle t (both stations)."""
+    """A master key swap requested through SEC_CTRL at cycle t (both stations, or only one)."""
 
-    def __init__(self, test, t):
-        self.test, self.t, self.done = test, t, False
+    def __init__(self, test, t, only="ab", **ctrl):
+        self.test, self.t, self.only, self.done = test, t, only, False
+        self.ctrl = dict(sec_en=1, sec_enc=1, sec_auth=1, sec_swap=1, **ctrl)
 
     def __call__(self, cyc):
         if cyc == self.t:
-            for f in self.test.fw.values():
-                f.apb.write(addr("SEC_CTRL"), val(sec_en=1, sec_enc=1, sec_auth=1, sec_swap=1))
+            for s in self.only:
+                self.test.fw[s].apb.write(addr("SEC_CTRL"), val(**self.ctrl))
             self.done = True
 
 
@@ -276,3 +280,45 @@ class AccelSecTest(AccelTest):
                 v, e = await fw.rd(f"SEC_MK{i}")
                 exp(v == 0 and not e, f"SEC_MK{i} reads {v:#x}")
             self.logger.info(f"{s}: UALinkSec registers agree; {sec_stat(cocotb.top, s)}")
+
+
+@pyuvm.test(skip=not SEC)
+class AccelIncSecTest(AccelTest):
+    """INC security (CS 8.6) configured by firmware only (SEC_INC_* registers) at station a, next to the end-to-end
+    keys. The link partner b is an accelerator, not a switch: when the key swap makes a's link resource send its
+    INC KeyRoll, b has to drop it and report it (8.7), a's swap can never complete on the link (the watchdog
+    reports that, 8.5.7.4.2), and the end-to-end traffic must go on undisturbed."""
+    N = 120
+    INC = (900, 4)
+    INIT = {"a": [("SEC_SWAP_DELAY", val(sec_swap_delay=0, sec_swap_timeout=3000)), *sec_init("a", INC)],
+            "b": sec_init("b")}
+    DEV_IDS = IDS
+    SC = dict(sec=False, start_at=1600)
+
+    def link_cfg(self):
+        return RsPlCfg(latency=2)
+
+    def scenario(self):
+        for (s, _), c in self.ctl.link.chk.items():
+            c.tl_chk.to_switch = s == "a"
+        self.ctl.hooks.append(Swap(self, 4000 * NP, only="a", sec_inc_en=1))
+
+    async def finish(self):
+        for s in "ab":
+            fw, at_a = self.fw[s], s == "a"
+            exp = lambda c, m: c or self.chk.fail("SYS-SEC-1", f"{s}: {m}")  # noqa: E731
+            v, _ = await fw.rd("SEC_INC_STATUS")
+            exp(field(v, "sec_inc_err") == (0 if at_a else ALL) and field(v, "sec_inc_failed") == 0,
+                f"SEC_INC_STATUS {v:#x}")
+            v, _ = await fw.rd("SEC_STATUS")
+            exp(field(v, "sec_ready") == ALL and field(v, "sec_failed") == 0 and field(v, "sec_err") == 0 and
+                field(v, "sec_swap_to") == (ALL if at_a else 0), f"SEC_STATUS {v:#x}")
+            v, _ = await fw.rd("SEC_INC_PEER")
+            exp((field(v, "sec_inc_id"), field(v, "sec_inc_port")) == (self.INC if at_a else (0, 0)),
+                f"SEC_INC_PEER {v:#x}")
+            for p in range(NP):
+                v, _ = await fw.rd(f"SEC_CNT_P{p}")
+                exp(field(v, f"sec_rolls{p}") >= 2 and field(v, f"sec_auth_fail{p}") == 0, f"SEC_CNT_P{p} {v:#x}")
+            for i in range(16):
+                v, e = await fw.rd(f"SEC_INC_MK{i}")
+                exp(v == 0 and not e, f"SEC_INC_MK{i} reads {v:#x}")

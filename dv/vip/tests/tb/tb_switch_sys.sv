@@ -17,7 +17,8 @@ module tb_switch_sys
     parameter int TL_RSP_DATA    = 8,
     parameter int DL_REPLAY      = 16,
     parameter int DL_R2V         = 3,
-    parameter int RT_ENTRIES     = 16
+    parameter int RT_ENTRIES     = 16,
+    parameter bit SEC            = 1'b0
 ) (
     input logic clk,
     input logic rst_n
@@ -48,8 +49,10 @@ module tb_switch_sys
   logic [NUM_PORTS-1:0][9:0] P``_tl_err; \
   logic [7:0] P``_upli_err; \
   ras_pkg::ras_stat_t P``_ras_stat; \
+  sec_cfg_pkg::sec_cfg_t P``_sec_cfg; \
+  sec_cfg_pkg::sec_stat_t P``_sec_stat; \
   ualink_station #( \
-      .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(4), \
+      .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(4), .SEC(SEC), \
       .UPLI_REQ_POOL(UPLI_REQ_POOL), .UPLI_REQ_VC(UPLI_VC), .UPLI_ORIG_POOL(UPLI_ORIG_POOL), .UPLI_ORIG_VC(UPLI_VC), \
       .UPLI_RD_POOL(UPLI_RD_POOL), .UPLI_RD_VC(UPLI_VC), .UPLI_WR_POOL(UPLI_WR_POOL), .UPLI_WR_VC(UPLI_VC), \
       .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA), .TL_RSP_DATA(TL_RSP_DATA), \
@@ -80,7 +83,7 @@ module tb_switch_sys
       .tx_dp_command(), .tx_dp_uerr(), \
       .link_up(P``_link_up), .link_state(P``_link_state), .dl_ev(P``_dl_ev), .tl_err(P``_tl_err), \
       .tl_peer_init_done(P``_tl_peer_init_done), .upli_err(P``_upli_err), .ras_ctl('0), .ras_stat(P``_ras_stat), \
-      .sec_cfg('0), .sec_stat() \
+      .sec_cfg(P``_sec_cfg), .sec_stat(P``_sec_stat) \
   ); \
   upli_if_chk #(.CNT_W(10), .INIT_HOLD(2)) u_``P``_o_chk ( \
       .clk, .rst_n, \
@@ -132,9 +135,11 @@ module tb_switch_sys
   logic [15:0]            inc_coll_cnt, inc_abort_cnt, inc_stray_cnt;
   logic [32:0]            cfg_bc_amask;
   logic [15:0]            bc_coll_cnt, bc_fail_cnt, bc_stray_cnt;
+  sec_cfg_pkg::sec_cfg_t  [NS*NUM_PORTS-1:0] sw_sec_cfg;
+  sec_cfg_pkg::sec_stat_t [NS-1:0] sw_sec_stat;
 
   ualink_switch #(
-      .NUM_STATIONS(NS), .NUM_PORTS(NUM_PORTS), .RT_ENTRIES(RT_ENTRIES),
+      .NUM_STATIONS(NS), .NUM_PORTS(NUM_PORTS), .RT_ENTRIES(RT_ENTRIES), .SEC(SEC),
       .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA), .TL_RSP_DATA(TL_RSP_DATA),
       .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(8192), .DL_FAULT_DELAY(800), .DL_LF_HOLD(600)
   ) u_sw (
@@ -151,7 +156,8 @@ module tb_switch_sys
       .inc_coll_cnt, .inc_abort_cnt, .inc_stray_cnt, .cfg_bc_amask, .bc_coll_cnt, .bc_fail_cnt, .bc_stray_cnt,
       .dl_fw_enable(sw_dl_fw_enable), .link_up(sw_link_up), .link_state(sw_link_state), .dl_ev(sw_dl_ev),
       .tl_err(sw_tl_err), .tl_peer_init_done(sw_tl_peer_init_done),
-      .drop_req_cnt, .drop_rsp_cnt, .drop_last_id
+      .drop_req_cnt, .drop_rsp_cnt, .drop_last_id,
+      .sec_cfg(sw_sec_cfg), .sec_stat(sw_sec_stat)
   );
 
   // per switch station, the same signal names as an accelerator station (s0..s3) for the PL model
@@ -164,6 +170,15 @@ module tb_switch_sys
   logic [NUM_PORTS-1:0] P``_dl_fw_enable, P``_link_up; \
   logic [NUM_PORTS-1:0][1:0] P``_link_state; \
   logic [NUM_PORTS-1:0][7:0] P``_dl_ev; \
+  sec_cfg_pkg::sec_cfg_t P``_sec_cfg; \
+  sec_cfg_pkg::sec_stat_t P``_sec_stat; \
+  for (genvar p = 0; p < NUM_PORTS; p++) begin : g_``P``_sec \
+    always_comb begin \
+      sw_sec_cfg[I*NUM_PORTS+p] = P``_sec_cfg; \
+      sw_sec_cfg[I*NUM_PORTS+p].inc_port_base = P``_sec_cfg.inc_port_base + 10'(p); \
+    end \
+  end \
+  assign P``_sec_stat = sw_sec_stat[I]; \
   assign P``_tx_dp_active = sw_tx_dp_active[I]; \
   assign P``_tx_dp_valid = sw_tx_dp_valid[I]; \
   assign P``_tx_dp_flit_start = sw_tx_dp_flit_start[I]; \
