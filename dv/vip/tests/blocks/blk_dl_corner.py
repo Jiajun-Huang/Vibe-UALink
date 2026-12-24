@@ -309,10 +309,24 @@ async def pulse(dut, name, v):
     getattr(dut, name).value = 0
 
 
-async def both_up(dut, r):
+IDLE_HOLD = (LF_HOLD + 10 * 20) // 2                # slots a DL stays in DL Idle after a session (dl_notes D20)
+
+
+async def both_up(dut, r, held=False):
+    """Fault-free PLs go to DL Up. held: a session has ended, in DL Up or in DL NOP, so DL Idle may last IDLE_HOLD from
+    the end of the fault; otherwise DL NOP follows the firmware enable at once."""
     await r.run(60)
     await pulse(dut, "fw_enable", 0b11)
-    await r.run(125)
+    # a PL is in DL Idle two flit times after its fault (10 slots each), so before the firmware enable; 10: margin
+    limit = 10 + (20 + IDLE_HOLD - 60 if held else 0)
+    for t in range(limit + 1):
+        if (r.st(0), r.st(1)) == (S_NOP, S_NOP):
+            break
+        await r.run(1)
+    else:
+        raise AssertionError(f"sub states {r.st(0)} {r.st(1)}, no DL NOP {limit} slots after the firmware enable")
+    dut._log.info(f"DL NOP {t} slots after the firmware enable, at most {limit}")
+    await r.run(115)                                 # ten NOP flits and the one that is going out
     await r.am()
     await r.run(20)
     assert (r.st(0), r.st(1)) == (S_UP, S_UP), f"sub states {r.st(0)} {r.st(1)}"
@@ -330,7 +344,7 @@ async def resil_nop_exit(dut, chk):
     r = Resil(dut)
 
     for why in ("replay timeout", "local fault"):
-        await both_up(dut, r)
+        await both_up(dut, r, held=why != "replay timeout")
         r.lf[1] = True                               # PL 1 faults past the fault delay, comes back
         await r.run(80)
         assert (r.st(0), r.st(1)) == (S_UP, S_FAULT), f"{why}: sub states {r.st(0)} {r.st(1)}"
