@@ -1,0 +1,91 @@
+# Every night on main: the tests that are too slow for each PR (station, accelerator, PHY, switch, b2b,
+# efficiency) and all formal proofs, one job per test case or .sby file. New ones are picked up by themselves.
+# By hand on any branch: Actions > Nightly > Run workflow, with the branch or commit in "ref".
+name: Nightly
+on:
+  schedule:
+    - cron: '17 7 * * *'
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: Branch or commit to test
+        default: main
+  pull_request:
+    paths: ['.github/workflows/nightly.yml']
+permissions:
+  contents: read
+concurrency:
+  group: nightly-${{ github.event_name }}-${{ inputs.ref || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      tests: ${{ steps.list.outputs.tests }}
+      proofs: ${{ steps.list.outputs.proofs }}
+      sha: ${{ steps.list.outputs.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.ref || github.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+      - id: list
+        run: |
+          source env.sh
+          python -m pytest --collect-only -q dv/vip/tests > collected.txt
+          grep '::' collected.txt | grep -v -E '/test_(blocks|apb_csr)\.py::' > tests.txt
+          test -s tests.txt
+          {
+            echo "tests=$(jq -R . tests.txt | jq -sc .)"
+            echo "proofs=$(ls flows/oss/formal/*.sby | jq -R . | jq -sc .)"
+            echo "sha=$(git rev-parse HEAD)"
+          } >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        id: ${{ fromJSON(needs.plan.outputs.tests) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+      - env:
+          ID: ${{ matrix.id }}
+        run: source env.sh && python -m pytest -q -rx "$ID"
+
+  proof:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        sby: ${{ fromJSON(needs.plan.outputs.proofs) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+      - env:
+          SBY: ${{ matrix.sby }}
+        run: source env.sh && mkdir -p build/formal && sby -f --prefix "build/formal/$(basename "$SBY" .sby)" "$SBY"
+
+  nightly:
+    needs: [plan, test, proof]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ needs.plan.result }} ${{ needs.test.result }} ${{ needs.proof.result }}
+        run: echo "plan, test, proof = $RESULTS" && [ "$RESULTS" = "success success success" ]
