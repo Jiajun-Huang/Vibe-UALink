@@ -4,6 +4,8 @@
 // and one counter per VC. A returned group adds Num+1 credits; each issued beat
 // spends one. CreditInitDone is watched until it has been high for INIT_HOLD
 // consecutive cycles (the spec requires "more than 1"), then ignored.
+// A return that would overflow a counter is an error and is dropped; every error shows on err_ev in its
+// cycle and stays on err.
 //
 // Class index used internally: 0..3 = VC credit for that VC, 4 = pool credit.
 // UPLI polarity: *Pool = 1 means a pool credit.
@@ -28,7 +30,8 @@ module upli_credit_sender #(
     output logic [3:0]                 init_complete,
     output logic [3:0][CNT_W-1:0]      pool_cnt,
     output logic [3:0][3:0][CNT_W-1:0] vc_cnt,
-    output logic [3:0]                 err             // sticky: beat without credit, early beat, overflow
+    output logic [3:0]                 err,            // sticky: beat without credit, early beat, overflow
+    output logic [3:0]                 err_ev          // the same, in the cycle of every one
 );
   if (INIT_HOLD < 2) begin : g_bad_hold
     $error("INIT_HOLD must be > 1 (spec 2.6)");
@@ -40,7 +43,7 @@ module upli_credit_sender #(
   localparam int HOLD_W = $clog2(INIT_HOLD + 1);
 
   logic [3:0][4:0][CNT_W-1:0] cnt_q;
-  logic [3:0][4:0]            cls_err_q;
+  logic [3:0][4:0]            cls_err, cls_err_q;
   logic [3:0]                 early_q;
   logic [3:0][HOLD_W-1:0]     hold_q;
 
@@ -73,18 +76,22 @@ module upli_credit_sender #(
       localparam bit IS_POOL = (c == 4);
       logic           add;
       logic           sub;
-      logic [CNT_W:0] sum;
+      logic           ovf;
+      logic [CNT_W:0] sum, avail;
       assign add = cr_vld[p] && (IS_POOL ? cr_pool[p] : (!cr_pool[p] && cr_vc[p] == 2'(c)));
       assign sub = use_p && (IS_POOL ? beat_pool : (!beat_pool && beat_vc == 2'(c)));
       assign sum = {1'b0, cnt_q[p][c]} + (add ? {{(CNT_W - 2){1'b0}}, ret_n} : '0);
+      assign ovf = sum[CNT_W];
+      assign avail = ovf ? {1'b0, cnt_q[p][c]} : sum;
+      assign cls_err[p][c] = ovf || (sub && sum == '0);
 
       always_ff @(posedge clk) begin
         if (!rst_n) begin
           cnt_q[p][c]     <= '0;
           cls_err_q[p][c] <= 1'b0;
         end else begin
-          cnt_q[p][c] <= CNT_W'(sum - {{CNT_W{1'b0}}, sub});
-          if (sum[CNT_W] || (sub && sum == '0)) cls_err_q[p][c] <= 1'b1;
+          cnt_q[p][c] <= CNT_W'(avail - {{CNT_W{1'b0}}, sub});
+          if (cls_err[p][c]) cls_err_q[p][c] <= 1'b1;
         end
       end
     end
@@ -93,7 +100,8 @@ module upli_credit_sender #(
     for (genvar v = 0; v < 4; v++) begin : g_vc
       assign vc_cnt[p][v] = cnt_q[p][v];
     end
-    assign err[p] = (|cls_err_q[p]) || early_q[p];
+    assign err[p]    = (|cls_err_q[p]) || early_q[p];
+    assign err_ev[p] = (|cls_err[p]) || (use_p && !init_complete[p]);
   end
 
 `ifdef FORMAL
