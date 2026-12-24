@@ -53,6 +53,8 @@ python3 -m pytest -q -p no:cacheprovider \
   dv/vip/tests/test_blocks.py::test_tl_single_beat_block_rsp \
   dv/vip/tests/test_blocks.py::test_tl_shared_data_init \
   dv/vip/tests/test_blocks.py::test_tl_nop_message_pair \
+  "dv/vip/tests/test_blocks.py::test_tl_rx_sectors[0-dst]" \
+  "dv/vip/tests/test_blocks.py::test_tl_rx_sectors[1-dst]" \
   dv/vip/tests/test_blocks.py::test_tl_auth_multi_slot_pack \
   dv/vip/tests/test_blocks.py::test_dl_basic_message_exchange \
   dv/vip/tests/test_blocks.py::test_dl_rx_noop_uart_pending

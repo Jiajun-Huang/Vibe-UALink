@@ -19,13 +19,15 @@ from cocotb.triggers import ClockCycles, FallingEdge
 
 from blk_tl_rx import OUTS, Sink, expected_upli, reset, send_flits
 from ualink import FcCmd, FcData, ReqCmd, TlFcNop
-from ualink._gen import REQ_CMD_TO_CMP_CMD, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
+from ualink._gen import REQ_CMD_TO_CMP_CMD, RspTypeInfo, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
+from ualink.sec.engine import SEC_TAG_BASE
 from ualink.tl import AddrCache, ControlHF, Flit, ListSource, RxDecoder, Slot, TxSequencer
 from ualink.tl.halfflit import LEGAL_START_SECTORS
 from ualink.tl.items import ADDR_HI_SHIFT, cmd_info, has_byte_enables
 from ualink.tl.upli import req_to_tl
 from ualink_vip.block import BlockTest
 from ualink_vip.sim import ROOT
+from ualink_vip.tlflit.checker import TlFlitChecker
 from ualink_vip.tlflit.stim import ALL_BE, bits, drive_stream
 
 sys.path.append(str(ROOT / "dv/model/tests"))
@@ -119,7 +121,8 @@ async def rx_sectors(dut, chk):
     rng = random.Random(SEED)
     random.seed(SEED)
     max_items = 4 if AUTH else 8               # an AuthTags half-flit holds four (5.1.1)
-    size = {"unc_req": 4, "cmp_req": 2, "unc_rd": 2, "unc_wr": 2, "cmp_rd": 1, "cmp_wr": 1, "fc": 1, "nop": 1}
+    size = {"unc_req": 4, "cmp_req": 2, "unc_rd": 2, "unc_wr": 2, "cmp_rd": 1, "cmp_wr": 1, "sb_rd": 1, "mb_blk": 1,
+            "sb_blk": 1, "fc": 1, "nop": 1}
     probe = {"unc_req": S(0, rd(0), "x"), "cmp_req": S(0, rd(0), "x", cmp=True), "unc_rd": S(0, rrsp(0), "x"),
              "unc_wr": S(0, wrsp(0), "x"), "cmp_rd": S(0, rrsp(0), "x", cmp=True), "cmp_wr": S(0, wrsp(0), "x", cmp=True)}
     size.update({k: s.sectors for k, s in probe.items()})
@@ -128,12 +131,13 @@ async def rx_sectors(dut, chk):
     ctrls, cache, tag = [], {}, 0
     for _ in range(500):
         s, slots, nreq, new = 0, [], 0, set()
+        skip = ("rd", "wr", "blk") if rng.random() < 0.1 else ()               # Requests and FC only
         while s < 8:
-            kinds = [k for k, n in size.items() if s in LEGAL_START_SECTORS[n] and s + n <= 8 and
+            kinds = [k for k, n in size.items() if not (skip and k.endswith(skip)) and s in LEGAL_START_SECTORS[n] and s + n <= 8 and
                      (nreq < 4 or not k.endswith("req")) and
                      (k in ("fc", "nop") or sum(x is not None for _, x in slots) < max_items)]
             k = "cmp_req" if new and "cmp_req" in kinds and rng.random() < 0.6 else rng.choice(kinds)
-            tag = (tag + 1) % 2048
+            tag = (tag + 1) % (SEC_TAG_BASE if AUTH else 2048)
             if k == "fc":
                 slots.append((s, None))
             elif k.endswith("req"):
@@ -164,15 +168,38 @@ async def rx_sectors(dut, chk):
                 it = rrsp(tag, rng.randint(1, 4)) if k.endswith("rd") else wrsp(tag)
                 if k == "cmp_rd":
                     it = rrsp(tag, 4)
-                slots.append((s, S(s, it, "", cmp=k.startswith("cmp"))))
+                elif k in ("sb_rd", "sb_blk"):         # one beat; offset 0 with LAST would be a multi-beat Response
+                    it = rrsp(tag, 1)
+                    it.single, it.offset, it.last = True, rng.randrange(1, 4), rng.randrange(2)
+                elif k == "mb_blk":
+                    it = rrsp(tag, 4) if rng.random() < 0.5 else wrsp(tag)
+                if k.endswith("blk"):
+                    it.rsptype = RspTypeInfo.BLOCK
+                slots.append((s, S(s, it, "", cmp=k not in ("unc_rd", "unc_wr"))))
             if AUTH and k not in ("fc", "nop"):
                 slots[-1][1].item.auth_tag = rng.getrandbits(64)
             seen[(k, s)] += 1
             s += size[k]
-        fcs = iter(fc_fields(sum(x is None for _, x in slots)))
-        ctrls += [ControlHF([x or Slot(sec, next(fcs), label="FC") for sec, x in slots]), None, None]
+        fcs = iter(fc_fields(min(16, sum(x is None for _, x in slots) + 1)))
+        ctrls.append(ControlHF([x or Slot(sec, next(fcs), label="FC") for sec, x in slots]))
+        gap = max(2, sum(x is not None for _, x in slots))                      # keeps to the limits of 5.7
+        if rng.random() < 0.3:                       # one field alone, half the time beside a swapped data HF
+            tag = (tag + 1) % (SEC_TAG_BASE if AUTH else 2048)
+            sec, item = rng.randrange(8), not AUTH and rng.random() < 0.5
+            ctrls.append(ControlHF([S(sec, wrsp(tag), "", cmp=True) if item else Slot(sec, next(fcs), label="FC")]))
+            gap += item
+        ctrls += [None] * gap
     flits = TxSequencer(ListSource(ctrls), auth=AUTH).run()
     rx = await compare(dut, sink, flits, "random tiling", chk)
+    if INDEX == "dst":                         # the coverage of the wire checker, on what the receiver was sent
+        wire = TlFlitChecker("rx_pack", chk, auth=AUTH, rows=ROWS, expect_init=False)
+        for f in flits:
+            wire.flit(f.raw, f.m0 | f.m1 << 1)
+        wire.cov.export(f"blk_tl_rx_sectors_auth{int(AUTH)}")
+        empty = [b for p in ("ftype_x_sector", "ctrl_mix", "beside_swap")
+                 for b, n in wire.cov._items[f"tl_rx_pack.tl.{p}"]["bins"].items() if not n]
+        dut._log.info(f"coverage bins not hit: {empty}")
+        assert empty == (["items"] if AUTH else []), empty       # no room for AuthTags beside a swapped data HF
     missing = want - set(seen)
     dut._log.info(f"{len(flits)} flits, {len(rx.reqs)} requests, {len(rx.rsps)} responses, {len(want)} pairs of field "
                   f"type and start sector, missing {sorted(missing)}; {same_hf} hits on a CLOAD of the same half-flit")
