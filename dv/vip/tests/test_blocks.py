@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC, rtl, station_src,
-                  switch_src)
+from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC, rtl,
+                  station_rs_src, station_src, switch_src)
 from ualink_vip import sim
 from ualink_vip.known import known_failure
 
@@ -110,7 +110,6 @@ def test_tl_fc_starvation():
 
 
 @pytest.mark.parametrize("test", ["SharedBufferRx", "SharedBufferRxWrites"])
-@known_failure(26, r"TL-SHARED-1.*32 beats sent")
 def test_tl_shared_data_rx(test):
     """CS 5.8: the receive buffers behind the credits of Shared Data Buffer mode."""
     run("ualink_tl", TL_SRC, "blk_tl_shared_rx", f"blk_tl_{test}",
@@ -234,6 +233,15 @@ def test_dl_resil_nop_exit():
 def test_dl_resil_takeover():
     run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_corner", "blk_dl_resil_takeover",
         dict(R2V=3, FAULT_DELAY=800, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilTakeoverTest"])
+
+
+@known_failure(32, r"DL-RESIL-2.*without a NOP")
+def test_dl_resil_replay_rate():
+    """DL 2.6.6.11: flits created at a folded width are replayed at half rate at full width (two stations, RS)."""
+    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "station_tests", "blk_dl_resil_replay_rate",
+            params=dict(STATION_PARAMS, NUM_PORTS=1, DL_RESIL=1, TL_REQ_Q=32, TL_RSP_Q=32, TL_REQ_DATA=64,
+                        UPLI_REQ_POOL=16, UPLI_ORIG_POOL=32, UPLI_WR_POOL=16), env=dict(TB="resil"),
+            testcase=["ResilReplayRateTest"], test_dir=BLOCKS.parent)
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])

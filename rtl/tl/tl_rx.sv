@@ -28,7 +28,8 @@ module tl_rx
     parameter int REQ_DATA = 16,   // OrigData beats   = Request Data credits   (power of 2)
     parameter int RSP_DATA     = 16,   // read-data beats  = Response Data credits  (power of 2)
     parameter bit AUTH         = 1'b0, // authentication mode: AuthTags HFs
-    parameter bit CACHE_BY_SRC = 1'b0  // CS 5.5: 0 = DSTACCID (Switch Rx), 1 = SRCACCID (Acc Rx)
+    parameter bit CACHE_BY_SRC = 1'b0,   // CS 5.5: 0 = DSTACCID (Switch Rx), 1 = SRCACCID (Acc Rx)
+    parameter bit SHARED_DATA_BUF = 1'b0  // CS 5.8: Shared Data Buffer mode is advertised
 ) (
     input  logic                 clk,
     input  logic                 rst_n,
@@ -475,7 +476,13 @@ module tl_rx
   // ------------------------------------------------------------------ queues
   localparam int RQ_CW = $clog2(REQ_Q + 1);
   localparam int SQ_CW = $clog2(RSP_Q + 1);
-  localparam int OQ_CW = $clog2(REQ_DATA + 1);
+  // Shared Data Buffer mode (5.8): the peer may spend the pool data credits of both classes on either kind of
+  // data, so each buffer holds all of them (tl_notes 18)
+  localparam int DATA_SUM = REQ_DATA + RSP_DATA;
+  localparam int RQD      = SHARED_DATA_BUF ? (1 << $clog2(DATA_SUM)) : REQ_DATA;
+  localparam int RSD      = SHARED_DATA_BUF ? (1 << $clog2(DATA_SUM)) : RSP_DATA;
+  localparam int OQ_CW    = $clog2(RQD + 1);
+  localparam int RD_CW    = $clog2(RSD + 1);
 
   rxq_req_t         reqq_out;
   logic [RQ_CW-1:0] reqq_cnt;
@@ -505,6 +512,8 @@ module tl_rx
   rx_beat_t         rsd_out;
   logic             rsd_v;
   logic             rsd_pop;
+  logic [RD_CW-1:0] rsd_cnt;
+  logic             shared_ovf;  // more data than the credits of both classes together
 
   /* verilator lint_off PINCONNECTEMPTY */
   ualink_mfifo #(.W($bits(rxq_req_t)), .DEPTH(REQ_Q), .NIN(8), .NOUT(1)) u_reqq (
@@ -523,16 +532,18 @@ module tl_rx
       .clk, .rst_n, .in_valid(dhf_push), .in_data(dhf_in), .space(), .overflow(dq_ovf),
       .out_data(dq), .count(dq_cnt), .pop(dq_pop)
   );
-  ualink_mfifo #(.W($bits(rxq_orig_t)), .DEPTH(REQ_DATA), .NIN(4), .NOUT(1)) u_origq (
+  ualink_mfifo #(.W($bits(rxq_orig_t)), .DEPTH(RQD), .NIN(4), .NOUT(1)) u_origq (
       .clk, .rst_n, .in_valid(origq_push), .in_data(origq_in), .space(), .overflow(origq_ovf),
       .out_data(origq_out), .count(origq_cnt), .pop(orig_valid && orig_ready)
   );
-  ualink_fifo #(.W($bits(rx_beat_t)), .DEPTH(RSP_DATA)) u_rsd (
+  ualink_fifo #(.W($bits(rx_beat_t)), .DEPTH(RSD)) u_rsd (
       .clk, .rst_n, .in_valid(rsd_push), .in_ready(rsd_room), .in_data(rsd_in),
       .out_valid(rsd_v), .out_data(rsd_out), .out_valid1(), .out_data1(),
-      .pop({1'b0, rsd_pop}), .count()
+      .pop({1'b0, rsd_pop}), .count(rsd_cnt)
   );
   /* verilator lint_on PINCONNECTEMPTY */
+  assign shared_ovf = SHARED_DATA_BUF &&
+                      32'(origq_cnt) + 32'(rsd_cnt) + $countones(origq_push) + 32'(rsd_push) > DATA_SUM;
 
   // ------------------------------------------------------------------ stage 2: data walker
   logic [2:0]          wb_q;        // beat index within the head segment
@@ -718,7 +729,8 @@ module tl_rx
           end
         end
       end
-      if (reqq_ovf || rspq_ovf || segq_ovf || dq_ovf || origq_ovf || (rsd_push && !rsd_room))
+      if (reqq_ovf || rspq_ovf || segq_ovf || dq_ovf || origq_ovf || (rsd_push && !rsd_room) ||
+          shared_ovf)
         err_q[ERR_OVERFLOW] <= 1'b1;
 
       // data walker
