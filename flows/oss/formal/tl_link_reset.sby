@@ -1,0 +1,28 @@
+# The gates around the TL: link reset and Drop Mode (CS 3.1.3, 3.1.4.3): unbounded proof (k-induction) and covers.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove
+cover
+
+[options]
+prove: mode prove
+prove: depth 3
+cover: mode cover
+cover: depth 16
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+read_slang ualink_pkg.sv ualink_fifo.sv upli_drop_gate.sv tl_rx_gate.sv fv_tl_link_reset.sv --top fv_tl_link_reset -DFORMAL -DSYNTHESIS
+prep -top fv_tl_link_reset
+memory_map -rom-only
+
+[files]
+rtl/common/ualink_pkg.sv
+rtl/common/ualink_fifo.sv
+rtl/upli/upli_drop_gate.sv
+rtl/tl/tl_rx_gate.sv
+flows/oss/formal/fv_tl_link_reset.sv

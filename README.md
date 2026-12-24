@@ -35,7 +35,7 @@ Synthesizable SystemVerilog RTL implementation and full-stack `pyuvm` verificati
 - **Known bugs** are tracked as [issues labelled `bug`](https://github.com/Jiajun-Huang/Vibe-UALink/issues?q=is%3Aissue+is%3Aopen+label%3Abug). The tests that show them are on `main`, marked as known failures.
 - **Vendor-defined Block Collective types** other than `0x70-0x73` / `0xF0-0xF3` are refused as invalid.
 - **INC security** (CS 8.6) is not implemented.
-- **Switch RAS**: `ualink_switch` has no TL Drop Mode yet.
+- **Switch RAS**: `ualink_switch` drops a dead port's traffic, but has no Drop Mode for UPLI Control Errors yet.
 - **SerDes & multi-lane PCS**: Single PCS lane per PL with a 544-bit PMA channel model (no analog SerDes or multi-lane distribution).
 - **Physical implementation**: Lint-clean (`slang`, Verible, Verilator) and latch-free under generic Yosys synthesis (`make synth`), with no foundry tech-mapping or timing closure.
 

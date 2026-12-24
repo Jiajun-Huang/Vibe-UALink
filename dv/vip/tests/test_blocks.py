@@ -409,7 +409,6 @@ def link_down_recovery(test):
             test_dir=BLOCKS.parent)
 
 
-@known_failure(48, r"SYS-LINK-2.*without a response")
 def test_link_down_recovery():
     """CS 3.1.4.3: traffic runs again after a Link Down, without a reset (two stations with PHY)."""
     link_down_recovery("RecoverBusyTest")

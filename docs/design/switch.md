@@ -36,7 +36,7 @@ per port (2.4). A single-beat-mode beat (NumBeats = 0, 2.7.8) is a packet of its
 | 9.7.2 | Every egress reachable from every ingress, U-turn included | Full crossbars |
 | 9.8 | Configuration | Route Table write port; DL device ID |
 
-Not yet: Accelerator ID register per port and Group Tables (INC, M8), drop modes (3.1.3, M10),
+Not yet: Accelerator ID register per port and Group Tables (INC, M8), Drop Mode for UPLI Control Errors (3.1.3, M10; a Link Down is handled per port, ras_notes A11),
 authentication (M11), non-strict ordering (optional).
 
 ## 3. Verification

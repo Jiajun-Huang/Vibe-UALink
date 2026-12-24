@@ -17,7 +17,7 @@
 // credit is returned on cr_ret, with the item's Pool/VC, as UPLI takes the item / beat.
 // Credits granted by the peer (FC fields) leave on fc_add for the local tl_tx.
 //
-// Any error is fatal (5.3): from the cycle after its detection (err != 0) until reset nothing leaves any
+// Any error is fatal (5.3): from the cycle after its detection (err != 0) until reset (also a link reset, ras_notes A11) nothing leaves any
 // more, no item, beat, message or credit, and received flits are ignored (tl_notes 17).
 module tl_rx
   import ualink_pkg::*;

@@ -108,14 +108,16 @@ module dl_resil
   localparam int IHW = $clog2(IDLE_HOLD + 1);
   logic [1:0]     idle_hold;
   assign up_drop     = any_up_q && !any_up;
+  logic           sess_q, sess_end;         // the core was running: in DL NOP too it takes flits (2.7.1.3)
+  assign sess_end    = sess_q && c_flush;
 
   for (genvar x = 0; x < 2; x++) begin : g_sub
     localparam int Y = 1 - x;
     logic [IHW-1:0] ih_q;                     // cycles in DL Idle still to come
-    assign idle_hold[x] = up_drop || ih_q != '0;
+    assign idle_hold[x] = up_drop || sess_end || ih_q != '0;
     always_ff @(posedge clk) begin
       if (!rst_n) ih_q <= '0;
-      else if (up_drop || (ih_q != '0 && rs_fault[x])) ih_q <= IHW'(IDLE_HOLD);
+      else if (up_drop || sess_end || (ih_q != '0 && rs_fault[x])) ih_q <= IHW'(IDLE_HOLD);
       else if (ih_q != '0 && st[x] == S_IDLE) ih_q <= ih_q - 1'b1;
     end
     // Folding Recovery: the active PL faults or leaves DL Up (2.7.1.5, dl_notes D22)
@@ -155,6 +157,7 @@ module dl_resil
   always_ff @(posedge clk) begin
     if (!rst_n) any_up_q <= 1'b0;
     else any_up_q <= any_up;
+    sess_q <= rst_n && !c_flush;
   end
   assign c_state    = any_up ? 2'd3 : any_nop ? 2'd2 : any_idle ? 2'd1 : 2'd0;
   assign c_flush    = !any_up && !any_nop;

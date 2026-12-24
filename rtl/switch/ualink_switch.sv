@@ -231,7 +231,19 @@ module ualink_switch
     assign wr_inc     = in_wr[g].rsp_type == RSP_TYPE_INFO_COLLECTIVE;
     assign rd_bc      = in_rd[g].rsp_type == RSP_TYPE_INFO_BLOCK;
     assign wr_bc      = in_wr[g].rsp_type == RSP_TYPE_INFO_BLOCK;
-    assign rd_ok      = rd_inc || rd_bc || (rt_allow[1] && link_up[rt_egress[1]]);
+    // decided at the first beat of a burst: one that is cut off would keep its egress locked in the crossbar
+    logic [1:0] rr_q;                      // beats left of the Read Response burst
+    logic       rok_q;
+    assign rd_ok      = (rr_q != 2'd0) ? rok_q : rd_inc || rd_bc || (rt_allow[1] && link_up[rt_egress[1]]);
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        rr_q  <= '0;
+        rok_q <= 1'b0;
+      end else if (in_rd_v[g] && in_rd_r[g]) begin
+        rr_q  <= (rr_q == 2'd0) ? in_rd[g].num_beats : rr_q - 2'd1;
+        rok_q <= rd_ok;
+      end
+    end
     assign wr_ok      = wr_inc || wr_bc || (rt_allow[2] && link_up[rt_egress[2]]);
     assign xr_v[g]    = in_rd_v[g] && rd_ok;
     assign xr_dst[g]  = rd_inc ? XW'(N) : rd_bc ? XW'(N + 1) : XW'(rt_egress[1]);
@@ -357,13 +369,13 @@ module ualink_switch
       eg_wr[g]           = upli_wrrsp_t'(ow_d[g][WW-GW-1:0]);
       eg_wr[g].port_id   = PORT;
     end
-    // CS 3.1.3: drain crossbar egress cleanly while port g is Link-Down so it never HOL-blocks healthy ports
-    assign eg_req_v[g]  = oq_v[g] && !is_data && link_up[g];
-    assign eg_orig_v[g] = oq_v[g] && is_data && link_up[g];
-    assign oq_r[g]      = !link_up[g] || (is_data ? eg_orig_r[g] : eg_req_r[g]);
-    assign eg_rd_v[g]   = or_v[g] && link_up[g];
-    assign or_r[g]      = !link_up[g] || eg_rd_r[g];
-    assign eg_wr_v[g]   = ow_v[g] && link_up[g];
-    assign ow_r[g]      = !link_up[g] || eg_wr_r[g];
+    // ualink_stack drops these while port g's link is down, so it never blocks the healthy ports (CS 3.1.3)
+    assign eg_req_v[g]  = oq_v[g] && !is_data;
+    assign eg_orig_v[g] = oq_v[g] && is_data;
+    assign oq_r[g]      = is_data ? eg_orig_r[g] : eg_req_r[g];
+    assign eg_rd_v[g]   = or_v[g];
+    assign or_r[g]      = eg_rd_r[g];
+    assign eg_wr_v[g]   = ow_v[g];
+    assign ow_r[g]      = eg_wr_r[g];
   end
 endmodule

@@ -10,7 +10,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x004 | CFG | 9:0 | cfg_dev_id | rw | 0 | Configuration. Physical Accelerator ID of this station |
 |  |  | 16 | cfg_rs_ram_en | rw | 1 | RS: RAMs after PwrDn (DL/PL 3.3.7) |
 |  |  | 17 | cfg_recover_en | rw | 1 | DL: after a Folding Recovery, DL Idle -> DL NOP without firmware (2.7.1.2) |
-|  |  | 18 | ras_en | rw | 1 | RAS: errors enter TL Drop Mode |
+|  |  | 18 | ras_en | rw | 1 | RAS: errors enter TL Drop Mode; 0: they are only logged. A port whose link went down drops its own traffic either way, until its link is back (ras_notes A11) |
 |  |  | 19 | ras_data_as_ctl | rw | 0 | RAS: treat UPLI Data Errors as Control Errors (CS 3.1.4.1) |
 | 0x008 | CTRL | 3:0 | dl_fw_enable | wp | 0 | Control pulses. per port: DL Idle -> DL NOP (firmware enable) |
 |  |  | 7:4 | dl_err_inject | wp | 0 | per port: error containment test (uerr) |
@@ -22,7 +22,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x00C | LW_CFG | 15:0 | lw_tgt | rw | 0 | Link Width negotiation (Link Folding). 4 bits per port: target PL mask |
 |  |  | 19:16 | lw_prio | rw | 0 | per port: priority requester |
 | 0x010 | IRQ_EN | 8:0 | irq_en | rw | 0 | Interrupt enables (irq = any enabled IRQ_STATUS bit) |
-| 0x014 | IRQ_STATUS | 8:0 | irq_status | w1c | 0 | Interrupt status. [0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error; [6] is set by every auth fail; [8:7] by each error bit that rises in TL_ERR, PL_Q (rs_err) or LINK (res_err): those bits are sticky until reset, so a repeat of an error already shown there does not interrupt again |
+| 0x014 | IRQ_STATUS | 8:0 | irq_status | w1c | 0 | Interrupt status. [0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error; [6] is set by every auth fail; [8:7] by each error bit that rises in TL_ERR, PL_Q (rs_err) or LINK (res_err): those bits are sticky until reset (TL_ERR: until the port's next link reset), so a repeat of an error already shown there does not interrupt again |
 | 0x018 | UPLI_ERR | 7:0 | upli_err | ro |  | UPLI interface checks (sticky). [1:0] inbound credit / buffer, [4:2] TDM, [6:5] outbound credit |
 | 0x040 | LINK_P0 | 1:0 | link_state0 | ro |  | Link status of port 0. 0 Down, 1 Idle, 2 NOP, 3 Up |
 |  |  | 2 | link_up0 | ro |  | `link_up[0]` |
@@ -143,7 +143,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x304 | RAS_DROP_CNT | 31:0 | ras_drop_cnt | ro |  | Beats dropped in TL Drop Mode. `ras_stat.drop_cnt` |
 | 0x308 | RAS_POISON_CNT | 31:0 | ras_poison_cnt | ro |  | Beats poisoned for UPLI Data Errors. `ras_stat.poison_cnt` |
 | 0x30C | PAR_ERR | 21:0 | par_err_log | w1c | 0 | UPLI parity errors found (CS 3.1.1), per check. control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData; auth tag control: [19] ReqAuthTag [20] RdRspAuthTag [21] WrRspAuthTag |
-| 0x400 | SEC_CTRL | 0 | sec_en | rw | 0 | UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start. UALinkSec on (all ports); 0 resets the engines |
+| 0x400 | SEC_CTRL | 0 | sec_en | rw | 0 | UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start. After a Link Down install new master keys first (sec_notes S12). UALinkSec on (all ports); 0 resets the engines |
 |  |  | 1 | sec_enc | rw | 1 | encryption |
 |  |  | 2 | sec_auth | rw | 1 | authentication |
 |  |  | 3 | sec_pcrc | rw | 0 | PCRC (8.5.13), with authentication |

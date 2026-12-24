@@ -12,10 +12,10 @@ def rtl(d, *mods):
 
 
 COMMON = rtl("common", "ualink_pkg", "ras_pkg", "ualink_fifo", "ualink_mfifo") + rtl("sec", "sec_cfg_pkg")
-TL_SRC = rtl("tl", "tl_tx", "tl_rx", "ualink_tl")
+TL_SRC = rtl("tl", "tl_tx", "tl_rx", "ualink_tl", "tl_rx_gate")
 DL_SRC = rtl("dl", "dl_pack", "dl_llr", "dl_tx", "dl_rx", "dl_unpack", "dl_msg", "dl_link", "dl_resil", "ualink_dl")
 UPLI_SRC = rtl("upli", "upli_conn", "upli_credit_receiver", "upli_credit_sender", "upli_tdm", "upli_in_chan",
-               "upli_out_req", "upli_out_rsp")
+               "upli_out_req", "upli_out_rsp", "upli_drop_gate")
 SEC_CORE_SRC = rtl("sec", "sec_pkg", "sec_aes256", "sec_kdf", "sec_gcm")
 RS_SRC = rtl("pl", "rs_pkg", "rs_tx", "rs_rx", "ualink_rs")
 PCS_SRC = rtl("pl", "rs_pkg", "pcs_pkg", "pcs_tx_lane", "pcs_rx_lane", "ualink_pcs")
