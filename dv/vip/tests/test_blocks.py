@@ -94,6 +94,12 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+@known_failure(18, r"TL-FC-2.*credit waited")
+def test_tl_fc_starvation():
+    """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_starve", "blk_tl_fc_starve", testcase=["FcStarveTest"])
+
+
 @pytest.mark.parametrize("test", ["SharedBufferRx", "SharedBufferRxWrites"])
 @known_failure(26, r"TL-SHARED-1.*32 beats sent")
 def test_tl_shared_data_rx(test):
