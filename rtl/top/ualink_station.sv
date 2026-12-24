@@ -443,6 +443,11 @@ module ualink_station
   logic upli_err_ev;
   assign upli_err_ev = (|in_err_ev) || (|tdm_err_ev) || (|out_err_ev);
 
+  // A TL Rx error is fatal and stops that tl_rx until reset (CS 5.3). It is a level, so firmware cannot leave
+  // Drop Mode with ras_clr while a receiver is stopped: requests would wait forever for their responses.
+  logic tl_rx_err;
+  assign tl_rx_err = |tl_err;
+
   logic [5:0] drop_beats;
   always_comb begin
     drop_beats = '0;
@@ -455,7 +460,7 @@ module ualink_station
   end
 
   ualink_ras #(.NUM_PORTS(NP)) u_ras (
-      .clk, .rst_n, .ctl(ras_ctl), .link_up, .int_ctl_err(upli_err_ev), .drop_beats,
+      .clk, .rst_n, .ctl(ras_ctl), .link_up, .int_ctl_err(upli_err_ev || tl_rx_err), .drop_beats,
       .drop, .iso_valid(iso_v), .iso_ready(iso_r), .iso_wr, .stat(ras_stat)
   );
 
