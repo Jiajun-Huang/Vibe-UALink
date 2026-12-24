@@ -1,0 +1,95 @@
+# TL transmit credits per VC (CS 5.8): unbounded proof (k-induction) and reachability covers.
+# Task prove_pool_shared is slow: 22 minutes on a loaded machine.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+prove_ent prv ent plain
+prove_ret prv ret plain
+prove_spend0 prv spend0 plain
+prove_spend1 prv spend1 plain
+prove_spend2 prv spend2 plain
+prove_spend3_0 prv spend3_0 plain
+prove_spend3_1 prv spend3_1 plain
+prove_spend3_2 prv spend3_2 plain
+prove_spend3_3 prv spend3_3 plain
+prove_spend3_4 prv spend3_4 plain
+prove_order prv order plain
+prove_spend0_w7 prv spend0 w7
+prove_spend1_w7 prv spend1 w7
+prove_spend2_w7 prv spend2 w7
+prove_pool_shared prv pool_sh shared
+prove_limit_shared prv limit_sh shared
+prove_spend0_shared prv spend0 shared
+prove_spend1_shared prv spend1 shared
+prove_spend2_shared prv spend2 shared
+prove_spend3_1_shared prv spend3_1 shared
+prove_spend3_2_shared prv spend3_2 shared
+prove_spend3_3_shared prv spend3_3 shared
+prove_spend3_4_shared prv spend3_4 shared
+prove_ret_shared prv ret shared
+prove_fair0 prv fair0 plain
+prove_fair1 prv fair1 plain
+prove_fair2 prv fair2 plain
+prove_fair3 prv fair3 plain
+cover plain
+
+[options]
+prv: mode prove
+prv: depth 1
+cover: mode cover
+cover: depth 12
+cover: vcd off
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+plain: read_slang ualink_pkg.sv ualink_fifo.sv ualink_mfifo.sv tl_tx.sv fv_tl_tx_credit.sv --top fv_tl_tx_credit -DFORMAL -DSYNTHESIS
+shared: read_slang -G SHARED=1 ualink_pkg.sv ualink_fifo.sv ualink_mfifo.sv tl_tx.sv fv_tl_tx_credit.sv --top fv_tl_tx_credit -DFORMAL -DSYNTHESIS
+w7: read_slang -G CNT_W=7 ualink_pkg.sv ualink_fifo.sv ualink_mfifo.sv tl_tx.sv fv_tl_tx_credit.sv --top fv_tl_tx_credit -DFORMAL -DSYNTHESIS
+hierarchy -top fv_tl_tx_credit
+proc
+flatten
+# temporaries that tl_tx assigns only on the paths that use them read as combinational loops: leave their old values
+# free (more behaviours, so a proof still holds)
+cutpoint w:u_dut.$*.us w:u_dut.$*.ur w:u_dut.$*.cs w:u_dut.$*.cq w:u_dut.$*.fc w:u_dut.$*.enc w:u_dut.$*.take
+# the queues' outputs: free, bound by the assumptions on their entries
+prv: select -assert-min 1 w:u_dut.reqw
+prv: cutpoint w:u_dut.reqw w:u_dut.rspw
+prep -top fv_tl_tx_credit -run begin:check
+ent: select -set grp c:p_ent_*
+ret: select -set grp c:*.p_return c:*.p_no_lost
+spend0: select -set grp c:g_c?0?.*.p_spend c:g_c?0?.*.h_held
+spend1: select -set grp c:g_c?1?.*.p_spend c:g_c?1?.*.h_held
+spend2: select -set grp c:g_c?2?.*.p_spend c:g_c?2?.*.h_held
+spend3_0: select -set grp c:g_c?3?.g_k?0?.p_spend c:g_c?3?.g_k?0?.h_held
+spend3_1: select -set grp c:g_c?3?.g_k?1?.p_spend c:g_c?3?.g_k?1?.h_held
+spend3_2: select -set grp c:g_c?3?.g_k?2?.p_spend c:g_c?3?.g_k?2?.h_held
+spend3_3: select -set grp c:g_c?3?.g_k?3?.p_spend c:g_c?3?.g_k?3?.h_held
+spend3_4: select -set grp c:g_c?3?.g_k?4?.p_spend c:g_c?3?.g_k?4?.h_held
+order: select -set grp c:p_vc_first c:p_layout
+# h_held is proven on its own by the spend tasks
+order: chformal -assert2assume c:*.h_held
+pool_sh: select -set grp c:p_spend_sh
+limit_sh: select -set grp c:p_limit_sh c:g_c?2?.g_k?0?.h_held c:g_c?3?.g_k?0?.h_held
+# p_no_lost is proven on its own by task prove_ret
+fair0: select -set grp c:g_c?0?.*.p_fair c:g_c?0?.*.h_age
+fair0: chformal -assert2assume c:*.p_no_lost
+fair1: select -set grp c:g_c?1?.*.p_fair c:g_c?1?.*.h_age
+fair1: chformal -assert2assume c:*.p_no_lost
+fair2: select -set grp c:g_c?2?.*.p_fair c:g_c?2?.*.h_age
+fair2: chformal -assert2assume c:*.p_no_lost
+fair3: select -set grp c:g_c?3?.*.p_fair c:g_c?3?.*.h_age
+fair3: chformal -assert2assume c:*.p_no_lost
+prv: select -assert-min 1 @grp
+prv: chformal -assert -remove t:$check r:FLAVOR=assert %i @grp %d
+# large case statements become ROMs, whose contents are unconstrained in the induction step: map them to logic
+memory_map -rom-only
+
+[files]
+rtl/common/ualink_pkg.sv
+rtl/common/ualink_fifo.sv
+rtl/common/ualink_mfifo.sv
+rtl/tl/tl_tx.sv
+flows/oss/formal/fv_tl_tx_credit.sv

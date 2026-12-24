@@ -5,7 +5,7 @@ Classes: 0..3 = that VC's credits, 4 = pool (ualink.upli.credit, the reference m
 """
 from __future__ import annotations
 
-from ualink.upli.credit import POOL, CreditError, CreditSenderModel, capacity
+from ualink.upli.credit import POOL, CreditError, CreditSenderModel, port_capacity
 
 
 def encode(init_done, groups) -> int:
@@ -76,14 +76,15 @@ class CreditTx:
 
 
 class CreditRx:
-    """Our receive buffers for one channel the peer sends on: initial release, then return after use."""
+    """Our receive buffers for one channel the peer sends on: initial release, then return after use.
+    bufs: see port_capacity (counts may differ per port and per VC)."""
 
     def __init__(self, num_ports, bufs, num_vc, rng, delay):
         self.np, self.rng, self.delay = num_ports, rng, delay
-        cap = capacity(bufs[0], bufs[1], num_vc)
+        cap = port_capacity(bufs, num_vc, num_ports)
         self.init_q = {p: [] for p in range(num_ports)}
         for p in range(num_ports):
-            for cls, n in enumerate(cap):
+            for cls, n in enumerate(cap[p]):
                 while n > 0:
                     self.init_q[p].append((cls, min(4, n)))
                     n -= min(4, n)

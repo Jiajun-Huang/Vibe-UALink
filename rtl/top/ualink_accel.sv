@@ -4,6 +4,7 @@
 // requests, firmware enables, RAS control and every status and counter go through the registers.
 module ualink_accel
   import ualink_pkg::*;
+  import upli_cfg_pkg::*;
   import rs_pkg::*;
 #(
     parameter int NUM_PORTS       = 4,
@@ -16,6 +17,10 @@ module ualink_accel
     parameter int UPLI_RD_VC      = 1,
     parameter int UPLI_WR_POOL    = 4,
     parameter int UPLI_WR_VC      = 1,
+    parameter upli_bufs_t UPLI_REQ_BUFS = upli_bufs_same(UPLI_REQ_POOL, UPLI_REQ_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_ORIG_BUFS = upli_bufs_same(UPLI_ORIG_POOL, UPLI_ORIG_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_RD_BUFS = upli_bufs_same(UPLI_RD_POOL, UPLI_RD_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_WR_BUFS = upli_bufs_same(UPLI_WR_POOL, UPLI_WR_VC, UPLI_NUM_VC),
     parameter int TL_REQ_Q        = 8,
     parameter int TL_RSP_Q        = 8,
     parameter int TL_REQ_DATA     = 16,
@@ -201,10 +206,9 @@ module ualink_accel
   end
 
   ualink_station_phy #(
-      .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(UPLI_NUM_VC), .UPLI_REQ_POOL(UPLI_REQ_POOL),
-      .UPLI_REQ_VC(UPLI_REQ_VC), .UPLI_ORIG_POOL(UPLI_ORIG_POOL), .UPLI_ORIG_VC(UPLI_ORIG_VC),
-      .UPLI_RD_POOL(UPLI_RD_POOL), .UPLI_RD_VC(UPLI_RD_VC), .UPLI_WR_POOL(UPLI_WR_POOL),
-      .UPLI_WR_VC(UPLI_WR_VC), .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q),
+      .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(UPLI_NUM_VC),
+      .UPLI_REQ_BUFS(UPLI_REQ_BUFS), .UPLI_ORIG_BUFS(UPLI_ORIG_BUFS), .UPLI_RD_BUFS(UPLI_RD_BUFS),
+      .UPLI_WR_BUFS(UPLI_WR_BUFS), .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q),
       .TL_REQ_DATA(TL_REQ_DATA), .TL_RSP_DATA(TL_RSP_DATA), .TL_ROW_BITS(TL_ROW_BITS),
       .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(DL_ACK_TIMEOUT),
       .DL_REPLAY_LIMIT(DL_REPLAY_LIMIT), .DL_FAULT_DELAY(DL_FAULT_DELAY), .DL_LF_HOLD(DL_LF_HOLD),

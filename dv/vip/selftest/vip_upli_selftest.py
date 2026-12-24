@@ -3,6 +3,7 @@
 Tests
   UpliSmokeTest      directed write + read-back on every port
   UpliRandTest       random reads / writes (whole-beat and doubleword-granular), small Completer buffers
+  UpliPortCreditTest random traffic with different credit counts on every port and VC
                      (credit back-pressure)
   UpliAtomicTest     directed atomics with known results (ADD / SWAP / CAS, 4 and 8 B), then random ones
                      including unsupported kinds (TARGET_ABORT)
@@ -112,6 +113,18 @@ class UpliMixedCreditTest(_B2bTest):
 
     async def stimulus(self, seqr):
         await UpliRandRwSeq("rw", n=N_REQ // 2, dst_ids=(COMP_ID,), seed=SEED, dw=0.3).start(seqr)
+
+
+@pyuvm.test()
+class UpliPortCreditTest(_B2bTest):
+    """CS 2.6: credits are per port. Every port and VC has its own count (pool only, VC only, mixed)."""
+    COMP_BUFS = {"req": [(0, (1, 2, 1, 4)), (1, 0), (2, (0, 4, 0, 1)), (5, (1, 0, 2, 0))],
+                 "orig": [(0, (4, 4, 8, 5)), (4, 0), (2, (2, 3, 4, 6)), (9, (0, 1, 0, 2))]}
+    ORIG_BUFS = {"rd": [(4, 0), (0, (4, 5, 6, 7)), (3, (1, 2, 4, 1)), (8, (0, 3, 0, 1))],
+                 "wr": [(1, 0), (0, (1, 2, 4, 1)), (2, (0, 4, 0, 1)), (1, (3, 0, 0, 0))]}
+
+    async def stimulus(self, seqr):
+        await UpliRandRwSeq("rw", n=N_REQ, dst_ids=(COMP_ID,), seed=SEED, dw=0.3).start(seqr)
 
 
 class _UpliAtomicMatrixSeq(uvm_sequence):
@@ -363,6 +376,8 @@ class InjOrig(_Inject, UpliOriginatorDriver):
         if INJECT == "credit_leak":         # one RdRsp buffer is never freed: its credit never comes back
             rx, orig = self.rx["rd"], self.rx["rd"].beat
             rx.beat = lambda port, cls: None if self.hit() else orig(port, cls)
+        if INJECT == "init_short":          # one initial RdRsp release of port 0 is left out
+            self.rx["rd"].init_q[0].pop()
         if INJECT == "region_port":
             self.port_for = lambda it: self.rng.randrange(self.np)
 

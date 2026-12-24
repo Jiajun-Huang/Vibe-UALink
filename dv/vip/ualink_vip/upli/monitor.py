@@ -15,7 +15,7 @@ import cocotb
 from pyuvm import ConfigDB, uvm_analysis_port, uvm_monitor
 
 from ualink._gen import ReqCmd, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
-from ualink.upli.credit import POOL, CreditSenderModel
+from ualink.upli.credit import POOL, CreditSenderModel, port_capacity
 
 from ..cfg import COMPLETER, ORIGINATOR
 from ..checks import Checker
@@ -332,10 +332,25 @@ class UpliMonitor(uvm_monitor):
         self.rsp_ap.write(r)
 
     # ------------------------------------------------------------------ end of test
+    def own_bufs(self):
+        """Receive buffers of the side an active agent plays."""
+        rx = ("rd", "wr") if self.cfg.role == ORIGINATOR else ("req", "orig")
+        return {ch: self.cfg.rx_bufs[ch] for ch in rx if ch in self.cfg.rx_bufs} if self.cfg.active else {}
+
     def end_check(self):
-        """UPLI-CR-4: every credit back where the initial release put it."""
+        """UPLI-CR-4: every credit back where the initial release put it; UPLI-CR-5: that release was exactly the
+        receive buffers, per port and class."""
         if not (self.cfg.end_checks and self.connected):
             return
+        for ch, bufs in {**self.own_bufs(), **self.cfg.exp_bufs}.items():
+            want = port_capacity(bufs, self.cfg.num_vc, self.np)
+            for p in range(4):
+                if self.init_cr[ch][p] != want[p]:
+                    self.fail("UPLI-CR-5", f"{ch} port {p}: initial credits {self.init_cr[ch][p]} "
+                              f"[VC0..3, pool], receive buffers {want[p]}")
+        if self.cov:
+            for ch in CHANNELS:
+                self.cov.sample_init_credit(ch, self.init_cr[ch][:self.np])
         for ch, m in self.credit.items():
             if ch in self.cfg.cr4_skip:
                 continue

@@ -95,6 +95,7 @@ class StationCfg:
     poison_ok: bool = False
     orig_bufs: dict = field(default_factory=lambda: {"rd": (6, 1), "wr": (3, 1)})
     comp_bufs: dict = field(default_factory=lambda: {"req": (3, 1), "orig": (6, 1)})
+    dut_bufs: dict = field(default_factory=dict)      # the stations' own receive buffers by channel (UPLI-CR-5)
     orig_kw: dict = field(default_factory=dict)
     comp_kw: dict = field(default_factory=dict)
     cr4_skip: dict = field(default_factory=dict)      # prefix -> channels left out of UPLI-CR-4
@@ -239,9 +240,11 @@ class StationEnv(UpliEnv):
             kw = dict(num_ports=sc.np, my_id=sc.ids[s], gap=sc.gap, credit_delay=(0, sc.max_delay),
                       rsp_errors_ok=sc.rsp_errors_ok, poison_ok=sc.poison_ok)
             cfgs.append(UpliCfg(f"{s}_o", role=ORIGINATOR, rx_bufs=dict(sc.orig_bufs),
+                                exp_bufs={k: v for k, v in sc.dut_bufs.items() if k in ("req", "orig")},
                                 watchdog=sc.watchdog, seed=sc.seed * 31 + 2 * i,
                                 cr4_skip=tuple(sc.cr4_skip.get(f"{s}_o", ())), **sc.orig_kw, **kw))
             cfgs.append(UpliCfg(f"{s}_c", role=COMPLETER, rx_bufs=dict(sc.comp_bufs),
+                                exp_bufs={k: v for k, v in sc.dut_bufs.items() if k in ("rd", "wr")},
                                 seed=sc.seed * 31 + 2 * i + 1, cr4_skip=tuple(sc.cr4_skip.get(f"{s}_c", ())),
                                 **sc.comp_kw, **kw))
         ConfigDB().set(self, "", "upli_cfgs", cfgs)

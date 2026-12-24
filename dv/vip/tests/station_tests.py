@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import random
+
 from functools import partial
 
 import cocotb
@@ -28,9 +29,11 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 from pyuvm import ConfigDB, uvm_test
 
+from port_bufs import NEED, rand_port_bufs
 from ualink._gen import ReqCmd
 from ualink.dl.flit import DlFlit
 from ualink.pl.rs import SH_DATA
+from ualink.upli.credit import parse_sv_bufs
 from ualink_vip.checks import Checker
 from ualink_vip.pl import PlCfg, PmaPl, RsPl, RsPlCfg, StationPl
 from ualink_vip.seq_lib import FULL_MIX, RW_MIX, UpliRandRwSeq
@@ -47,6 +50,18 @@ PHY = TB in ("phy", "accel")
 STRESS_REQ = int(os.environ.get("STRESS_REQ", "400"))
 ALL = (1 << NP) - 1
 BASIC = ((ReqCmd.READ, 2), (ReqCmd.WRITE, 1), (ReqCmd.WRITE_FULL, 1))
+
+
+def dut_bufs():
+    """The stations' receive buffers per channel, from the build parameters (srcs.STATION_PARAMS)."""
+    out = {}
+    for ch in ("REQ", "ORIG", "RD", "WR"):
+        if table := os.environ.get(f"UPLI_{ch}_BUFS"):
+            out[ch.lower()] = [(r[4], tuple(r[:4])) for r in parse_sv_bufs(table)]
+        elif pool := os.environ.get(f"UPLI_{ch}_POOL"):
+            n = int(os.environ.get("UPLI_NUM_VC", "4"))
+            out[ch.lower()] = (int(pool), tuple(int(os.environ["UPLI_VC"]) if v < n else 0 for v in range(4)))
+    return out
 
 
 def link_factory(cfg):
@@ -121,7 +136,8 @@ class StationTest(uvm_test):
 
     def build_phase(self):
         cocotb.top.rst_n.value = 0              # before any component looks at the DUT (tests share a sim)
-        kw = dict(np=NP, sec=SEC, seed=SEED, resil=RESIL, start_at=1000 if SEC else 0)
+        kw = dict(np=NP, sec=SEC, seed=SEED, resil=RESIL, start_at=1000 if SEC else 0,
+                  dut_bufs=dut_bufs())
         kw.update(self.SC)
         self.sc = StationCfg(link=self.make_link(), **kw)
         ConfigDB().set(None, "*", "station_cfg", self.sc)
@@ -143,13 +159,7 @@ class StationTest(uvm_test):
             self.ctl.hooks.append(flow)
         if self.sc.start_at:
             await ClockCycles(dut.clk, self.sc.start_at)
-        n = N_REQ or self.N
-        seqs = []
-        for i, s in enumerate("ab"):
-            peer = self.env.peer(s)
-            seq = UpliRandRwSeq(f"rw_{s}", n=n, dst_ids=(self.sc.ids[peer],), base=regions(self.sc.ids[s])[0],
-                                lines=24, num_vc=self.NUM_VC, seed=SEED * 13 + i, cmds=self.CMDS, dw=self.DW, poison=self.POISON)
-            seqs.append(cocotb.start_soon(seq.start(self.env.originator(f"{s}_o").seqr)))
+        seqs = [cocotb.start_soon(seq.start(self.env.originator(f"{s}_o").seqr)) for s, seq in self.traffic()]
         for t in seqs:
             await t
         await self.env.drain(timeout=self.MAX_CYCLES)
@@ -167,6 +177,13 @@ class StationTest(uvm_test):
 
     def scenario(self):
         return None
+
+    def traffic(self):
+        """(station, request sequence) pairs that run at the same time."""
+        for i, s in enumerate("ab"):
+            yield s, UpliRandRwSeq(f"rw_{s}", n=N_REQ or self.N, dst_ids=(self.sc.ids[self.env.peer(s)],),
+                                   base=regions(self.sc.ids[s])[0], lines=24, num_vc=self.NUM_VC, seed=SEED * 13 + i,
+                                   cmds=self.CMDS, dw=self.DW, poison=self.POISON)
 
     async def finish(self):
         pass
@@ -301,6 +318,68 @@ class StationRandCreditTest(StationTest):
                        comp_kw=dict(num_vc=self.NUM_VC, rsp_latency=(0, 30), rsp_in_order=False))
         self.logger.info(f"SEED {SEED} NUM_VC {self.NUM_VC} accelerator buffers (pool, per VC): {bufs}")
         super().build_phase()
+
+
+@pyuvm.test()
+class StationPortCreditTest(StationTest):
+    """CS 2.6: credits are per port, and counts need not be equal across ports or VCs. The accelerators release
+    a different set on every port (pool only, VC only, mixed, one-VC-heavy) and the stations do too
+    (test_station_port_credits); full mix both ways on every port at once."""
+    N = 150
+    CMDS = FULL_MIX
+    DW = 0.3
+    MAX_CYCLES = 60000
+    SC = dict(
+        rsp_errors_ok=True,             # unsupported atomic kinds: TARGET_ABORT
+        orig_bufs={"rd": [(4, 0), (0, (4, 5, 6, 7)), (3, (1, 2, 4, 1)), (8, (0, 3, 0, 1))],
+                   "wr": [(1, 0), (0, (1, 2, 4, 1)), (2, (0, 4, 0, 1)), (1, (3, 0, 0, 0))]},
+        comp_bufs={"req": [(0, (1, 2, 1, 4)), (1, 0), (2, (0, 4, 0, 1)), (5, (1, 0, 2, 0))],
+                   "orig": [(0, (4, 4, 8, 5)), (4, 0), (2, (2, 3, 4, 6)), (9, (0, 1, 0, 2))]},
+        comp_kw=dict(rsp_latency=(0, 30), rsp_in_order=False, rd_single_beat=0.25),
+    )
+
+
+@pyuvm.test()
+class StationRandPortCreditTest(StationTest):
+    """CS 2.6: random credits per port and per VC on the accelerators; the stations' own tables are random build
+    parameters (test_station_random_port_credits). Traffic on every VC, both ways, on every port."""
+    N = 200
+    CMDS = FULL_MIX
+    DW = 0.2
+    MAX_CYCLES = 100000
+
+    def build_phase(self):
+        rng = random.Random(SEED * 977 + NP)
+        shape = os.environ["SHAPE"]
+        bufs = {ch: rand_port_bufs(rng, shape, n) for ch, n in NEED.items()}
+        self.SC = dict(rsp_errors_ok=True, max_delay=rng.choice([0, 6, 40]),
+                       orig_bufs={c: bufs[c] for c in ("rd", "wr")}, comp_bufs={c: bufs[c] for c in ("req", "orig")},
+                       comp_kw=dict(rsp_latency=(0, 30), rsp_in_order=False, rd_single_beat=0.25))
+        self.logger.info(f"SEED {SEED} {shape} NUM_PORTS {NP}: stations {dut_bufs()}, accelerators {bufs}")
+        super().build_phase()
+
+
+@pyuvm.test()
+class StationVcSubsetTest(StationTest):
+    """CS 2.6: a port may leave VCs without buffers. Each port carries its own set of VCs on all four channels
+    (test_station_vc_subsets); traffic uses exactly those, both ways, and all of it completes."""
+    N = 100                         # per port and direction
+    CMDS = FULL_MIX
+    DW = 0.2
+    MAX_CYCLES = 100000
+    SC = dict(rsp_errors_ok=True, comp_kw=dict(rsp_latency=(0, 30), rsp_in_order=False))
+
+    def vcs(self, p):
+        """The VCs that every channel of port p can carry."""
+        return [v for v in range(4) if all(b[p][0] or b[p][1][v] for b in dut_bufs().values())]
+
+    def traffic(self):
+        for p in range(NP):
+            self.logger.info(f"port {p}: VCs {self.vcs(p)}")
+            for i, s in enumerate("ab"):
+                yield s, UpliRandRwSeq(f"rw_{s}{p}", n=self.N, dst_ids=(self.sc.ids[self.env.peer(s)],),
+                                       base=regions(self.sc.ids[s])[0] + 0x10000 * p, lines=24, num_vc=self.vcs(p),
+                                       seed=SEED * 13 + 8 * p + i, port=p, cmds=self.CMDS, dw=self.DW)
 
 
 @pyuvm.test()

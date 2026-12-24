@@ -179,10 +179,12 @@ module ualink_dl
 
   logic st_rx_replay, st_amb, ev_replay, ev_req, ev_err;
   logic [AW:0] st_unacked;
+  logic lw_folded, lw_paced;             // replay rate after an unfold (2.6.6.11)
   dl_llr #(.DEPTH(REPLAY), .REPLAY_LIMIT(REPLAY_LIMIT), .ACK_TIMEOUT(ACK_TIMEOUT)) u_llr (
       .clk, .rst_n, .flush,
       .rx_evt(ev_valid && !un_busy), .rx_rdy(llr_rdy), .rx_bad(ev_bad), .rx_hdr(ev_hdr), .rx_enq,
       .tx_dec(dec), .tx_new_group(new_group), .stage_valid(pk_valid && state == 2'd3),
+      .folded(lw_folded), .paced(lw_paced),
       .dec_src, .dec_idx, .dec_hdr, .dec_seq,
       .timed_out, .st_rx_replay, .st_ambiguous(st_amb), .st_unacked,
       .ev_replay, .ev_req, .ev_err
@@ -243,6 +245,10 @@ module ualink_dl
     logic ef_q;
     always_ff @(posedge clk) ef_q <= rst_n && res_err[1];
     assign err_frame = res_err[1] && !ef_q;
+    // paced from DL NOP of the second PL on: what the core decides then may wait in dl_resil's FIFO until that
+    // PL is in DL Up (dl_notes D28)
+    assign lw_folded = !(sub_state[0] == 3'd3 && sub_state[1] == 3'd3);
+    assign lw_paced  = (sub_state[0] == 3'd3 || sub_state[0] == 3'd2) && (sub_state[1] == 3'd3 || sub_state[1] == 3'd2);
     always_comb begin
       lw_cur = 4'hF;
       if (sub_state[0] == 3'd3 && sub_state[1] == 3'd3) lw_cur = 4'b0000;
@@ -307,6 +313,8 @@ module ualink_dl
     assign pl_off         = '0;
     assign res_err        = '0;
     assign lw_cur         = 4'hF;
+    assign lw_folded      = 1'b0;
+    assign lw_paced       = 1'b0;
     assign poison_sent    = 1'b0;
     logic unused_one;
     assign unused_one = ^{tx_slot_b, rx_slot_b, pwr_go, unfold, cfg_recover_en, dec_seq};

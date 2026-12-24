@@ -11,11 +11,12 @@ import pyuvm
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly
 
-from ualink.upli import POOL, CreditSenderModel, capacity
+from ualink.upli.credit import POOL, CreditSenderModel, parse_sv_bufs, port_capacity
 
 CFG = {k: int(os.environ.get(k, d)) for k, d in
        dict(POOL_BUFS=6, VC_BUFS=2, NUM_VC=3, CNT_W=8, INIT_HOLD=3, COMP_WAIT=1).items()}
-CAP = capacity(CFG["POOL_BUFS"], CFG["VC_BUFS"], CFG["NUM_VC"])
+CAP = (parse_sv_bufs(os.environ["BUFS"]) if "BUFS" in os.environ else        # [port][class]
+       port_capacity((CFG["POOL_BUFS"], CFG["VC_BUFS"]), CFG["NUM_VC"]))
 W = CFG["CNT_W"]
 
 
@@ -134,7 +135,7 @@ async def test_initial_credit_release(dut):
         if None not in complete_at:
             break
     for p in range(4):
-        assert got[p] == CAP, f"port {p}: released {got[p]}, buffers {CAP}"
+        assert got[p] == CAP[p], f"port {p}: released {got[p]}, buffers {CAP[p]}"
         assert done_at[p] is not None and done_at[p] > last_rel[p], f"port {p}: CreditInitDone too early"
         assert complete_at[p] - done_at[p] == CFG["INIT_HOLD"], f"port {p}: sender init hold"
     dut._log.info("initial release: %s credits per port, CreditInitDone at cycle %s", CAP, done_at)
@@ -148,7 +149,8 @@ async def test_random_traffic(dut):
     dut.orig_ready.value = dut.comp_ready.value = 1
     dut.orig_start.value = dut.comp_start.value = 1
     buffers: list[list[int]] = [[] for _ in range(4)]   # classes of occupied receiver buffers, per port
-    stats = {"beats": 0, "frees": 0, "returns": 0, "max_occ": 0}
+    stats = {"beats": 0, "frees": 0, "returns": 0}
+    top = [[0] * 5 for _ in range(4)]                   # highest occupancy per port and class
 
     async def run(cycles: int, p_beat: float, p_free: float) -> None:
         for _ in range(cycles):
@@ -189,17 +191,17 @@ async def test_random_traffic(dut):
             for p in range(4):
                 for c in range(5):
                     occ = buffers[p].count(c)
-                    assert occ <= CAP[c], f"port {p} class {c}: {occ} buffers used, {CAP[c]} exist"
-                    stats["max_occ"] = max(stats["max_occ"], occ)
+                    assert occ <= CAP[p][c], f"port {p} class {c}: {occ} buffers used, {CAP[p][c]} exist"
+                    top[p][c] = max(top[p][c], occ)
 
     await run(800, p_beat=0.9, p_free=0.02)      # receiver-limited: buffers fill to capacity
     await run(1500, p_beat=0.9, p_free=0.35)     # mixed
     await run(1500, p_beat=0.4, p_free=0.8)      # receiver drains faster
     await run(300, p_beat=0.0, p_free=1.0)       # drain
     assert all(not b for b in buffers)
-    assert model.cnt == [CAP] * 4, f"credits not all returned: {model.cnt}"
+    assert model.cnt == CAP, f"credits not all returned: {model.cnt}"
     dut._log.info("random traffic: %s", stats)
-    assert stats["beats"] > 1000 and stats["max_occ"] == max(CAP)
+    assert stats["beats"] > 1000 and top == CAP, f"every buffer used once: {top}, buffers {CAP}"
 
 
 async def test_reset_midstream(dut):
@@ -208,7 +210,9 @@ async def test_reset_midstream(dut):
     await connect(dut)
     for p in range(4):                       # leave some buffers occupied and credits in flight
         await FallingEdge(dut.clk)
-        dut.beat_vld.value, dut.beat_port.value, dut.beat_pool.value = 1, p, 1
+        cls = max(range(5), key=lambda c: CAP[p][c])
+        dut.beat_vld.value, dut.beat_port.value, dut.beat_pool.value = 1, p, int(cls == POOL)
+        dut.beat_vc.value = cls & 3
     await FallingEdge(dut.clk)
     drive_idle(dut)
     dut.rst_n.value = 0
@@ -222,7 +226,7 @@ async def test_reset_midstream(dut):
     assert tr[-1]["init_complete"] == 0xF
     await ClockCycles(dut.clk, 4)
     await FallingEdge(dut.clk)
-    assert rtl_counts(dut) == [CAP] * 4, "after reconnect the sender must hold exactly the buffer count again"
+    assert rtl_counts(dut) == CAP, "after reconnect the sender must hold exactly the buffer count again"
 
 
 async def test_beat_without_credit(dut):
