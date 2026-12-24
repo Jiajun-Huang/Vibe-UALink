@@ -417,3 +417,35 @@ def test_link_down_recovery():
 def test_link_down_recovery_idle():
     """The same with no traffic in flight when the link fails."""
     link_down_recovery("RecoverIdleTest")
+
+
+def recovery_rs(test, resil=0, module="recovery_tests", **env):
+    """Two stations with RS, one DL each (two PLs with resil)."""
+    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], module, f"blk_recovery_rs{resil}",
+            params=dict(STATION_PARAMS, NUM_PORTS=1, DL_RESIL=resil),
+            env=dict(TB="resil" if resil else "rs", NUM_PORTS=1, **env), testcase=[test], test_dir=BLOCKS.parent)
+
+
+@pytest.mark.parametrize("side,at,traffic", [("b", 3000, "mix"), ("b", 3300, "rd"), ("b", 3700, "wr"), ("a", 3600, "mix"),
+                                             ("a", 4200, "rd"), ("b", 5000, "mix")])
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_points(side, at, traffic):
+    """CS 3.1.4.3: the link fails at different points of a burst, at either receiver; then new traffic completes."""
+    recovery_rs("RecoverBusyTest", FAULT_SIDE=side, FAULT_AT=at, TRAFFIC=traffic)
+
+
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_one_side():
+    """Station a alone starts the outage (error containment, DL 2.7.4.2); b follows because it receives Idles."""
+    recovery_rs("RecoverContainTest")
+
+
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_resil():
+    """Link Resiliency: both PLs of the DL fail."""
+    recovery_rs("RecoverResilTest", resil=1)
+
+
+def test_one_pl_down_resil():
+    """Link Resiliency: one PL fails, the DL stays up (DL 2.7.1). The TL must keep its state: nothing is lost."""
+    recovery_rs("ResilPlFaultTest", resil=1, module="station_tests")

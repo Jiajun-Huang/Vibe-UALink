@@ -4,14 +4,20 @@ Recovery as docs/csr.md and docs/spec_notes/ras_notes.md A7 describe it: the lin
 passes, firmware clears Drop Mode (CTRL.ras_clr), software takes the accelerators out of Isolation Mode. Tags are not
 reused, so a late response cannot be taken for a new one. Then ordinary reads and writes run both ways.
 
-RecoverBusyTest  the link fails while traffic runs
-RecoverIdleTest  control: the link fails after the traffic has drained
+RecoverBusyTest     the link fails while traffic runs; FAULT_AT / FAULT_SIDE: when, and at whose receiver;
+                    TRAFFIC: rd / wr / mix. Multi-beat transfers are cut off: their beats must not show up in new ones
+RecoverIdleTest     control: the link fails after the traffic has drained
+RecoverContainTest  station a alone starts the outage (error containment, DL 2.7.4.2) while traffic runs
+RecoverResilTest    Link Resiliency: both PLs of the DL fail while traffic runs
 """
+import os
+
 import cocotb
 import pyuvm
 from cocotb.triggers import ClockCycles, FallingEdge
 
-from station_tests import BASIC, NP, RAS_CLR, SEED, RasHook, StationTest, all_up, ras_stat, sig
+from station_tests import BASIC, NP, RAS_CLR, SEED, TB, RasHook, StationTest, all_up, ras_stat, sig
+from ualink._gen import ReqCmd
 from ualink_vip.pl import RsPlCfg
 from ualink_vip.seq_lib import UpliRandRwSeq
 from ualink_vip.sys.station import regions
@@ -21,10 +27,13 @@ QUIET, N_AFTER, LIMIT = 6000, 40, 60000
 
 class RecoverTest(StationTest):
     SC = dict(allow_resets=True, allow_drop=True, watchdog=20000 * NP)
-    FAULT = (3600, 600)                               # (first slot, slots) of the Local Fault at b's receiver, port 0
+    FAULT = (int(os.environ.get("FAULT_AT", "3600")), 600 if TB == "phy" else 1200)   # (first slot, slots)
+    SIDE = os.environ.get("FAULT_SIDE", "b")          # the receiver with the Local Fault, port 0
+    PLS = (0,)
+    CMDS = {"mix": BASIC, "rd": ((ReqCmd.READ, 1),), "wr": ((ReqCmd.WRITE_FULL, 1),)}[os.environ.get("TRAFFIC", "mix")]
 
     def link_cfg(self):
-        return RsPlCfg(lf=[("b", 0, *self.FAULT)])
+        return RsPlCfg(lf=[(self.SIDE, q, *self.FAULT) for q in self.PLS])
 
     def scenario(self):
         self.ctl.hooks.append(RasHook())
@@ -83,3 +92,26 @@ class RecoverBusyTest(RecoverTest):
 class RecoverIdleTest(RecoverTest):
     N = 10
     FAULT = (9000, 600)
+
+
+@pyuvm.test()
+class RecoverContainTest(RecoverTest):
+    N = 400
+    PLS = ()
+
+    def scenario(self):
+        super().scenario()
+        self.ctl.hooks.append(self.contain)
+
+    def contain(self, cyc):
+        """The flit with the error goes out with an inverted CRC; a's DL goes to DL Idle, b's follows (four Idles)."""
+        if cyc in (self.FAULT[0], self.FAULT[0] + 1):
+            self.ctl.link.unchecked.add(("a", 0))
+            cocotb.top.a_dl_err_inject.value = int(cyc == self.FAULT[0])
+
+
+@pyuvm.test()
+class RecoverResilTest(RecoverTest):
+    N = 400
+    PLS = (0, 1)
+    FAULT = (3600, 8000)
