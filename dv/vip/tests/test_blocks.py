@@ -94,6 +94,15 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+@pytest.mark.parametrize("freed", [0, 3])
+@known_failure(34, r"TL-INIT-1.*before Initial Credit Release Complete")
+def test_tl_init_order(freed):
+    """CS 5.8: initial credits, Initial Credit Release Complete, then Requests; also while later credits are freed."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_init", f"blk_tl_init_{freed}",
+        dict(INIT_REQ_CMD=32, INIT_RSP_CMD=32), env=dict(FREED=freed),
+        testcase=["InitOrderTest"])
+
+
 @known_failure(18, r"TL-FC-2.*credit waited")
 def test_tl_fc_starvation():
     """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
