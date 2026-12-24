@@ -104,10 +104,9 @@ copy). `cfg_bc_amask` is the Address Mask Register (6.3.6).
 * Status writes of refused Requests wait for the running Collective to end (`SJ` = 4 of them; then the
   ingress stalls).
 * Up to `DQ` = 2 Deallocations in progress at once (then the ingress stalls).
-* Known bug: `sw_bc` drops a Response that arrives before the last Request of its block has left, and then
-  waits forever. A slow egress port triggers it; `test_switch_bc_sec` does.
-* Vendor-defined CTYPEs: 0x70-0x73 (strided: 0xF0-0xF3) are SCATTER, GATHER, ALLGATHER and REDUCE-SCATTER;
-  the others are refused as invalid.
+* Known bug (issue #19): `sw_bc` drops a Response that arrives before the last Request of its block has left,
+  and then waits forever. A slow egress port triggers it; `test_switch_bc_sec` does.
+* Vendor-defined CTYPEs other than 0x70-0x73 and 0xF0-0xF3 (see `docs/spec_notes/inc_notes.md`) are refused as invalid.
 
 ### Verification
 

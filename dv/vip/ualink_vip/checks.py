@@ -65,11 +65,15 @@ RULES = {
     "DL-SEQ-1": ("DL 2.6.6.1", "flit sequence numbers and Ack/ReplayReq sequence numbers are in 1..511 (never 0)"),
     "DL-PACE-1": ("DL 2.4.2.2, 2.5", "a port admits TL flits at the peer's TL rate, normalised to the port's width, not faster"),
     "DL-RESIL-1": ("DL 2.7.1", "Link Resiliency sub state machine transitions and the replay logic reset they cause"),
+    "DL-RESIL-2": ("DL 2.6.6.11", "after an unfold, flits created at the folded width are replayed at the folded rate"),
     "DLPL-1": ("DL App. B", "DL-PL interface: a flit starts only between flits and is 10 beats long"),
     # TL: every TL flit unpacked from a transmitted DL flit (ualink.tl model)
     "TL-FLIT-1": ("5.1-5.9, 8.5", "every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules"),
     "TL-INIT-1": ("5.8, Table 5-4", "every TL message has a defined type and INIT_CREDIT_DONE precedes transactions"),
     "TL-FC-1": ("5.8", "every TL flow-control field grants a positive count to a legal credit class and VC"),
+    "TL-FC-2": ("2.7.8, 9.5", "credit returns, and the responses that need them, progress during a stream of requests"),
+    "TL-SHARED-1": ("5.8", "a TL that advertises Shared Data Buffer mode holds its pool data credits as either kind"),
+    "TL-RXERR-1": ("5.3", "after an error on the TL Rx interface no received TL flit is forwarded"),
     "TL-DRAIN-1": ("5.1-5.3", "at end of test no partial multi-half-flit TL request or response remains open"),
     # UALinkSec wire protocol (CS 8.5)
     "SEC-WIRE-1": ("8.5.7.4.1, 8.7", "KeyDerive requests use CMD_WRITE_MSG, reserved tag, legal MetaData/Attr, 1 beat"),
@@ -99,6 +103,7 @@ RULES = {
     "RAS-DROP-1": ("3.1.3, 3.1.4", "every Link Down and every UPLI Control Error puts the TL into Drop Mode and is logged"),
     "CSR-IRQ-1": ("docs/csr.md", "every new error event sets its IRQ_STATUS bit, also after firmware cleared it"),
     "SYS-LINK-1": ("-", "no link goes down unless the test expects it"),
+    "SYS-LINK-2": ("3.1.4.3", "traffic runs again after a Link Down, without a reset of the station"),
     "SYS-SEC-1": ("-", "UALinkSec: every port ready, no failure, no authentication failure, keys rolled"),
 }
 

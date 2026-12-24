@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import os
 import random
+from functools import partial
 
 import cocotb
 import pyuvm
@@ -28,6 +29,8 @@ from cocotb.triggers import ClockCycles, FallingEdge
 from pyuvm import ConfigDB, uvm_test
 
 from ualink._gen import ReqCmd
+from ualink.dl.flit import DlFlit
+from ualink.pl.rs import SH_DATA
 from ualink_vip.checks import Checker
 from ualink_vip.pl import PlCfg, PmaPl, RsPl, RsPlCfg, StationPl
 from ualink_vip.seq_lib import FULL_MIX, RW_MIX, UpliRandRwSeq
@@ -654,6 +657,62 @@ class ResilRecoverTest(StationTest):
             self.logger.info(f"recovered to full width {link.c - t0} cycles after the fault")
             yield from pause(3000)
         return gen()
+
+
+@pyuvm.test()
+class ResilReplayRateTest(StationTest):
+    """DL 2.6.6.11: DL flits created at a folded width are replayed at the folded rate after the link is at full
+    width again: half the width, so every other DL flit is a NOP. A channel of LATENCY words holds some flits;
+    a bad one among them just as the unfold completes makes a replay them at full width."""
+    N = 1000
+    CMDS = ((ReqCmd.WRITE_FULL, 1),)
+    LATENCY = 60
+
+    def link_cfg(self):
+        return RsPlCfg(latency=self.LATENCY)
+
+    def scenario(self):
+        self.tx = []                                # DL flits of a.0 in order: (replay of a folded flit, width)
+        folded = {}
+
+        def flit(b, dlc, orig):
+            n = dlc.payload
+            orig(b)
+            w = cur("a", 0)
+            pay = DlFlit.from_bytes(b)[0].hdr.payload
+            if pay and dlc.payload != n:
+                folded[dlc.cur] = w != FULL         # first transmission
+                self.tx.append((False, w))
+            else:
+                self.tx.append((bool(pay) and folded.get(dlc.cur, False), w))
+
+        def gen():
+            link = self.ctl.link
+            dlc = link.chk[("a", 0)]
+            dlc.flit = partial(flit, dlc=dlc, orig=dlc.flit)
+            yield from wait(all_up, 100000, "link up")
+            yield from pause(1500)
+            yield from change(self.logger, "a", PL0)
+            yield from pause(3000)
+            yield from request("a", FULL)
+            yield from wait(lambda: cur("a", 0) == FULL, 60000, "full width")
+            q = link.link[("a", 0)].q                       # on the wire of PL A, sent at the folded width
+            n = next(i for i, (_, blk) in enumerate(q) if blk[0] == SH_DATA)
+            q[n] = (q[n][0], (SH_DATA, q[n][1][1] ^ 1))
+            yield from wait(lambda: at_width(FULL), 60000, "full width on both sides")
+            yield from pause(3000)
+        return gen()
+
+    async def finish(self):
+        full = [r for r, w in self.tx if w == FULL]
+        n = sum(full)
+        pairs = sum(x and y for (x, wx), (y, wy) in zip(self.tx, self.tx[1:]) if wx == wy == FULL)
+        self.logger.info(f"{n} flits created at the folded width were replayed at full width, {pairs} of them right "
+                         "after another one")
+        assert n >= 4, f"only {n} flits created at the folded width were replayed at full width"
+        if pairs:
+            self.chk.fail("DL-RESIL-2", f"{pairs} of {n} flits created at the folded width were replayed at full "
+                                        "width without a NOP before them")
 
 
 @pyuvm.test()

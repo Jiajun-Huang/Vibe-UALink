@@ -87,7 +87,7 @@ module ualink_tl
   /* verilator lint_off PINCONNECTEMPTY */
   tl_rx #(
       .ROW_BITS(ROW_BITS), .REQ_Q(REQ_Q), .RSP_Q(RSP_Q), .REQ_DATA(REQ_DATA), .RSP_DATA(RSP_DATA),
-      .AUTH(AUTH), .CACHE_BY_SRC(RX_CACHE_BY_SRC)
+      .AUTH(AUTH), .CACHE_BY_SRC(RX_CACHE_BY_SRC), .SHARED_DATA_BUF(SHARED_DATA_BUF)
   ) u_rx (
       .clk, .rst_n,
       .flit_valid(rx_flit_valid), .flit_ready(), .flit(rx_flit), .flit_m0(rx_flit_m0), .flit_m1(rx_flit_m1),
