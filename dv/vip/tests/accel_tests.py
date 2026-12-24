@@ -233,6 +233,22 @@ def sec_init(s, inc=None):
     return w
 
 
+SWAP_AT = 4000 * NP                 # cycle of the key swap request
+# A swap waits for the KeyDerive flow that is open and then needs one of its own. A flow took up to about 3600 cycles
+# on this link (three Request / Response round trips with symbol errors): two flows, times two as margin.
+SWAP_MAX = 2 * 2 * 3600
+
+
+async def swap_wait(test, s, reg, name, want, what):
+    """Firmware polls a per-port status field at station s until it reads want: the traffic can end before the swap
+    has had its effect. Fails with what SWAP_MAX cycles after the swap request."""
+    while (v := field((await test.fw[s].rd(reg))[0], name)) != want:
+        if test.ctl.cyc > SWAP_AT + SWAP_MAX:
+            test.chk.fail("SYS-SEC-1", f"{s}: {what}: {name} {v:#b}, not {want:#b}, {SWAP_MAX} cycles after the "
+                                       "swap request")
+            return
+
+
 class Swap:
     """A master key swap requested through SEC_CTRL at cycle t (both stations, or only one)."""
 
@@ -257,30 +273,18 @@ class AccelSecTest(AccelTest):
     INIT = {s: sec_init(s) for s in "ab"}
     DEV_IDS = IDS
     SC = dict(sec=False, start_at=1000)
-    SWAP_AT = 4000 * NP
-    # A swap waits for the KeyDerive flow that is open and then needs one of its own. A flow took up to about 3600
-    # cycles on this link (three Request / Response round trips with symbol errors): two flows, times two as margin.
-    SWAP_MAX = 2 * 2 * 3600
 
     def link_cfg(self):
         return RsPlCfg(p_sym=0.1, latency=2)
 
     def scenario(self):
-        self.ctl.hooks.append(Swap(self, self.SWAP_AT))
-
-    async def swap_end(self, s):
-        """Firmware polls SEC_STATUS until no port of station s has a swap in progress: the traffic can end first."""
-        while active := field((await self.fw[s].rd("SEC_STATUS"))[0], "sec_swap_active"):
-            if self.ctl.cyc > self.SWAP_AT + self.SWAP_MAX:
-                self.chk.fail("SYS-SEC-1", f"{s}: key swap stuck: still active (ports {active:#b}) {self.SWAP_MAX} "
-                                           "cycles after the request")
-                return
+        self.ctl.hooks.append(Swap(self, SWAP_AT))
 
     async def finish(self):
         for s in "ab":
             fw = self.fw[s]
             exp = lambda c, m: c or self.chk.fail("SYS-SEC-1", f"{s}: {m}")  # noqa: E731
-            await self.swap_end(s)
+            await swap_wait(self, s, "SEC_STATUS", "sec_swap_active", 0, "key swap stuck")
             v, _ = await fw.rd("SEC_STATUS")
             exp(field(v, "sec_ready") == ALL and field(v, "sec_failed") == 0 and field(v, "sec_err") == 0,
                 f"SEC_STATUS {v:#x}")
@@ -314,12 +318,16 @@ class AccelIncSecTest(AccelTest):
     def scenario(self):
         for (s, _), c in self.ctl.link.chk.items():
             c.tl_chk.to_switch = s == "a"
-        self.ctl.hooks.append(Swap(self, 4000 * NP, only="a", sec_inc_en=1))
+        self.ctl.hooks.append(Swap(self, SWAP_AT, only="a", sec_inc_en=1))
 
     async def finish(self):
         for s in "ab":
             fw, at_a = self.fw[s], s == "a"
             exp = lambda c, m: c or self.chk.fail("SYS-SEC-1", f"{s}: {m}")  # noqa: E731
+            if at_a:
+                await swap_wait(self, s, "SEC_STATUS", "sec_swap_to", ALL, "no key swap timeout")
+            else:
+                await swap_wait(self, s, "SEC_INC_STATUS", "sec_inc_err", ALL, "INC KeyRoll not reported")
             v, _ = await fw.rd("SEC_INC_STATUS")
             exp(field(v, "sec_inc_err") == (0 if at_a else ALL) and field(v, "sec_inc_failed") == 0,
                 f"SEC_INC_STATUS {v:#x}")
