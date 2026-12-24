@@ -7,11 +7,12 @@
 // can be in it. A beat is pushed into
 // the FIFO of its PortID with the credit class it used; when the owner pops it (out_ready), that
 // class is freed and returned through upli_credit_receiver. Ports >= NUM_PORTS release no credits;
-// a beat for one of them is an error.
+// a beat for one of them is an error, and so is a beat without a credit. Both are dropped: storing the
+// latter would return a credit that never existed.
 //
-// A port supports the VCs its credits can carry (2.6): those with VC entries, and all of VCs 0..NUM_VC-1
-// if it has pool entries. A multi-beat transfer needs credits for all its beats before it starts (2.7.8), so pool + VC
-// entries of every supported VC must reach MIN_BEATS, or that VC would hang.
+// A port supports the VCs its credits can carry (2.6): those with VC entries, and all of VCs 0..NUM_VC-1 if it
+// has pool entries. A multi-beat transfer needs credits for all its beats before it starts (2.7.8), so pool +
+// VC entries of every supported VC must reach MIN_BEATS, or that VC would hang.
 module upli_in_chan #(
     parameter int W         = 64,     // beat payload width
     parameter int NUM_PORTS = 4,
@@ -42,11 +43,12 @@ module upli_in_chan #(
     output logic [3:0][1:0]              cr_vc,
     output logic [3:0][1:0]              cr_num,
     output logic [3:0]                   cr_init_done,
-    output logic                         err             // sticky: bad PortID, buffer overflow, credit error
+    output logic                         err,            // sticky: bad PortID, buffer overflow, credit error
+    output logic                         err_ev          // the same, in the cycle of every one
 );
   logic [3:0]      free_vld, free_pool;
   logic [3:0][1:0] free_vc;
-  logic [3:0]      rcv_err, r_vld, r_init_done;
+  logic [3:0]      rcv_err, rcv_err_ev, r_vld, r_init_done;
   logic            bad_port, ovf;
   logic [NUM_PORTS-1:0] in_rdy;
 
@@ -65,7 +67,7 @@ module upli_in_chan #(
     end
     logic [W+2:0] head;
     logic         push;
-    assign push = beat_vld && beat_port == 2'(p);
+    assign push = beat_vld && beat_port == 2'(p) && !rcv_err_ev[p];
     /* verilator lint_off PINCONNECTEMPTY */
     ualink_fifo #(.W(W + 3), .DEPTH(DEPTH)) u_buf (
         .clk, .rst_n,
@@ -90,7 +92,7 @@ module upli_in_chan #(
       .clk, .rst_n, .credit_en,
       .beat_vld, .beat_port, .beat_vc, .beat_pool,
       .free_vld, .free_pool, .free_vc,
-      .cr_vld(r_vld), .cr_pool, .cr_vc, .cr_num, .cr_init_done(r_init_done), .err(rcv_err),
+      .cr_vld(r_vld), .cr_pool, .cr_vc, .cr_num, .cr_init_done(r_init_done), .err(rcv_err), .err_ev(rcv_err_ev),
       .dbg_pend(), .dbg_grant()
   );
   /* verilator lint_on PINCONNECTEMPTY */
@@ -99,11 +101,12 @@ module upli_in_chan #(
     assign cr_init_done[p] = r_init_done[p] && p < NUM_PORTS;
   end
 
+  assign err_ev   = bad_port || ovf || (|rcv_err_ev);
   assign bad_port = beat_vld && int'(beat_port) >= NUM_PORTS;
   always_comb begin
     ovf = 1'b0;
     for (int p = 0; p < NUM_PORTS; p++) begin
-      if (beat_vld && beat_port == 2'(p) && !in_rdy[p]) ovf = 1'b1;
+      if (beat_vld && beat_port == 2'(p) && !rcv_err_ev[p] && !in_rdy[p]) ovf = 1'b1;
     end
   end
   always_ff @(posedge clk) begin

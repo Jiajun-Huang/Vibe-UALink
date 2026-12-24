@@ -23,6 +23,7 @@ The goal is a complete, parameterised accelerator-side station that works end to
 | DL link states DL Fault / Idle / NOP / Up | DL 2.7.1 | Single PL per DL (no resiliency) |
 | DL message service: alternative sectors, message arbitration | DL 2.4.1 | |
 | Basic messages: TL Rate Notification, Device ID, Port Number, Tx Ready (responder) | DL 2.4.2 | Requesters driven by register-style inputs |
+| Tx pacing to the peer's TL rate, per port: `peer_rate` / 31250 TL flits per TDM slot of the port | DL 2.4.2.2, 2.5 | `dl_pack` |
 | Control messages: Channel On/Offline negotiation (channel 0 = TL flits) | DL 2.4.3.2 | Channel 0 must be online before any TL flit is sent |
 | DL-to-PL interface, TDM over the station's ports | DL App. B | |
 | UPLI ports with TDM, credits and connection handshake on all 4 channels | CS 2.5, 2.6, 4.3 | Reuses the M3 blocks |
@@ -32,7 +33,7 @@ The goal is a complete, parameterised accelerator-side station that works end to
 |---|---|
 | Link resiliency, link folding, DL PwrDn, Link Width Negotiation (always NACKed), Tx Ready requester | Optional features (DL 2.8, 2.9) |
 | UART messages (channel 4 stays offline; received UART messages are discarded) | Firmware channel, optional for data transfer |
-| Tx pacing / Rx rate adaptation | Single clock: UPLI clock = DL clock. The TL Rate Notification value is stored but not used |
+| Rx rate adaptation | Single clock: UPLI clock = DL clock, so this end never asks for a lower rate |
 | RS / PCS / FEC / SerDes | Replaced by a cycle-level PL model in the testbench (section 6) |
 | TL error containment and recovery after link down | RAS milestone |
 
