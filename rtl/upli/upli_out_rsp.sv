@@ -28,10 +28,11 @@ module upli_out_rsp
     output upli_wrrsp_t                wr,
     input  upli_credit_t               cr_rd,
     input  upli_credit_t               cr_wr,
-    output logic                       err
+    output logic                       err,           // sticky: credit errors
+    output logic                       err_ev         // the same, in the cycle of every one
 );
   localparam int PW = (NUM_PORTS > 1) ? $clog2(NUM_PORTS) : 1;
-  logic [3:0]                 rd_init, wr_init, rd_err, wr_err;
+  logic [3:0]                 rd_init, wr_init, rd_err, wr_err, rd_ev, wr_ev;
   logic [3:0][CNT_W-1:0]      rd_pool, wr_pool;
   logic [3:0][3:0][CNT_W-1:0] rd_vcc, wr_vcc;
 
@@ -39,13 +40,13 @@ module upli_out_rsp
       .clk, .rst_n, .cr_vld(cr_rd.vld), .cr_pool(cr_rd.pool), .cr_vc(cr_rd.vc), .cr_num(cr_rd.num),
       .cr_init_done(cr_rd.init_done),
       .beat_vld(rd_vld), .beat_port(rd.port_id), .beat_vc(rd.vc), .beat_pool(rd.pool),
-      .init_complete(rd_init), .pool_cnt(rd_pool), .vc_cnt(rd_vcc), .err(rd_err)
+      .init_complete(rd_init), .pool_cnt(rd_pool), .vc_cnt(rd_vcc), .err(rd_err), .err_ev(rd_ev)
   );
   upli_credit_sender #(.CNT_W(CNT_W), .INIT_HOLD(INIT_HOLD)) u_cs_wr (
       .clk, .rst_n, .cr_vld(cr_wr.vld), .cr_pool(cr_wr.pool), .cr_vc(cr_wr.vc), .cr_num(cr_wr.num),
       .cr_init_done(cr_wr.init_done),
       .beat_vld(wr_vld), .beat_port(wr.port_id), .beat_vc(wr.vc), .beat_pool(wr.pool),
-      .init_complete(wr_init), .pool_cnt(wr_pool), .vc_cnt(wr_vcc), .err(wr_err)
+      .init_complete(wr_init), .pool_cnt(wr_pool), .vc_cnt(wr_vcc), .err(wr_err), .err_ev(wr_ev)
   );
 
   // read-response beats wait here so whole multi-beat groups can be seen
@@ -125,6 +126,7 @@ module upli_out_rsp
     end
   end
 
+  assign err_ev = (|rd_ev) || (|wr_ev);
   always_ff @(posedge clk) begin
     if (!rst_n) err <= 1'b0;
     else if (|rd_err || |wr_err) err <= 1'b1;
