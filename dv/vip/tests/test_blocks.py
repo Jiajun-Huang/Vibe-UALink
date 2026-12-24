@@ -1,12 +1,15 @@
 """pytest entries for the block-level tests (blocks/): one RTL block against its Python model."""
 from __future__ import annotations
 
+import random
 import subprocess
 
 import pytest
 
 from ualink.upli.credit import port_capacity, sv_bufs
 
+from port_bufs import NEED, legal, rand_port_bufs
+from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
 from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC,
                   phy_src, rtl, station_rs_src, station_src, switch_src)
 from ualink_vip import sim
@@ -104,6 +107,11 @@ def test_tl_init_order(freed):
     run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_init", f"blk_tl_init_{freed}",
         dict(INIT_REQ_CMD=32, INIT_RSP_CMD=32), env=dict(FREED=freed),
         testcase=["InitOrderTest"])
+
+
+def test_tl_fc_vc_fairness():
+    """CS 2.7.8 / 9.5: freed credits of every VC are returned while the other VCs' credits keep coming."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_vc", "blk_tl_fc_vc", testcase=["FcVcTest"])
 
 
 def test_tl_fc_starvation():
@@ -351,6 +359,84 @@ def test_upli_in_chan_param_checks(bufs, params, error):
         assert r.returncode == 0, r.stderr
     else:
         assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
+def elab_errors(top, srcs, **params):
+    """The $error messages of an elaboration ([] = accepted); anything else that stops the build fails the test."""
+    r = subprocess.run(["verilator", "--lint-only", "-Wno-PINCONNECTEMPTY", "--top-module", top]
+                       + [f"-G{k}={v}" for k, v in params.items()] + [str(s) for s in srcs], capture_output=True, text=True)
+    err = [x.split(": ", 2)[-1] for x in r.stderr.splitlines() if x.startswith("%Warning-USERERROR")]
+    assert (r.returncode != 0) == bool(err), r.stderr[-1500:]
+    return err
+
+
+UPLI_IN = rtl("common", "ualink_fifo") + rtl("upli", "upli_credit_receiver", "upli_in_chan")
+
+
+@pytest.mark.parametrize("seed", range(1, 9))
+def test_upli_in_chan_random_tables(seed):
+    """Random [port][class] tables, one shape per seed, 1, 2 or 4 ports."""
+    rng = random.Random(seed)
+    shape, np = ("equal", "uneven", "split", "limit")[seed % 4], (4, 2, 1, 4)[seed % 4]
+    bufs = sv_bufs(port_capacity(rand_port_bufs(rng, shape, 1 + 3 * (seed > 4))))
+    run("upli_in_chan", rtl("upli", "upli_credit_receiver", "upli_in_chan"), "blk_upli_rand",
+        f"blk_upli_in_rtab{seed}", dict(NUM_PORTS=np, MIN_BEATS=1 + 3 * (seed > 4), BUFS=bufs), dict(SEED=str(seed)),
+        testcase=["InChanRandTest"])
+
+
+def test_upli_in_chan_limit_all_vcs():
+    """Every VC in use (NUM_VC = 4, no unsupported VC): elaboration accepts a random table exactly when it is legal."""
+    rng, bad, n = random.Random(5), [], [0, 0]
+    for _ in range(40):
+        need = rng.choice([1, 4])
+        cap = [[max(1, need + rng.choice([-2, -1, 0, 0, 0, 1])) for _ in range(4)] + [rng.choice([0, 0, 1])]
+               for _ in range(4)]
+        ok = all(legal(r, need) for r in cap)
+        n[ok] += 1
+        if (not elab_errors("upli_in_chan", UPLI_IN, NUM_PORTS=4, MIN_BEATS=need, BUFS=sv_bufs(cap))) != ok:
+            bad.append((need, cap, ok))
+    assert min(n) >= 5 and not bad, f"legal {n[1]} illegal {n[0]}; wrong: {bad}"
+
+
+@pytest.mark.parametrize("num_vc,row,ok", [
+    (4, [4, 0, 0, 0, 0], True),         # the port supports VC0 only
+    (4, [4, 0, 0, 4, 0], True),         # VC0 and VC3
+    (1, [4, 0, 0, 2, 0], False),        # VC3 gets 2 credits: a 256-byte write on it can never start
+    (2, [4, 4, 1, 0, 0], False),
+    (4, [2, 2, 0, 0, 2], False),        # VC2 can take pool credits, but only 2
+    (2, [2, 2, 0, 0, 2], True),         # VC2 and VC3 are not in use
+    (2, [0, 0, 0, 4, 1], False),        # neither VC0 nor VC1 reaches 4
+    (4, [0, 0, 0, 0, 4], True),         # pool only
+    (4, [0, 0, 0, 0, 0], False),        # nothing at all
+])
+def test_upli_in_chan_unsupported_vcs(num_vc, row, ok):
+    """CS 2.6: a port may leave VCs without buffers; a VC that gets credits needs enough for its largest transfer."""
+    assert legal(row, 4, num_vc) == ok
+    cap = [row, [4] * 4 + [0], [0] * 4 + [4], [4] * 4 + [0]]
+    err = elab_errors("upli_in_chan", UPLI_IN, NUM_PORTS=4, NUM_VC=num_vc, MIN_BEATS=4, BUFS=sv_bufs(cap))
+    assert (not err) == ok, f"port 0 {row} is {'legal' if ok else 'illegal'}, elaboration says {err or 'ok'}"
+
+
+@pytest.mark.parametrize("top", ["ualink_station", "ualink_station_rs", "ualink_station_phy", "ualink_accel"])
+def test_upli_bufs_reach_every_channel(top):
+    """Each table goes through every top to its own channel: at the limit it elaborates, below it does not."""
+    from srcs import accel_src
+    srcs = [s for s in accel_src() if "/tb/" not in str(s)]
+    full = {ch: [[n, n, n, n, 0]] * 4 for ch, n in NEED.items()}
+    par = {f"UPLI_{ch.upper()}_BUFS": sv_bufs(c) for ch, c in full.items()}
+    assert elab_errors(top, srcs, NUM_PORTS=4, **par) == []
+    want = []
+    for i, (ch, n) in enumerate(NEED.items()):                 # a different port and VC per channel
+        cap = [list(x) for x in full[ch]]
+        if n > 1:
+            cap[i][3 - i] = n - 1
+            want.append(f"port {i} has fewer than MIN_BEATS credits for VC {3 - i}")
+        else:                                                  # one VC without credits would be legal (2.6)
+            cap[i] = [0] * 5
+            want.append(f"port {i} has no credits")
+        par[f"UPLI_{ch.upper()}_BUFS"] = sv_bufs(cap)
+    err = elab_errors(top, srcs, NUM_PORTS=4, **par)
+    assert len(err) == 4 and all(any(w in e for e in err) for w in want), err
 
 
 @pytest.mark.parametrize("seed,kind", list(enumerate(("pool", "vc", "mixed", ""), 1)))

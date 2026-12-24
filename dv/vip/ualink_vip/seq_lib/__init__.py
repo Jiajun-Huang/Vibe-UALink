@@ -48,12 +48,13 @@ def byte_enable(rng, kind):
 class UpliRandRwSeq(uvm_sequence):
     """n random requests (mix: cmds) to a small window of lines per destination, so reads often hit what
     was written. dw: chance of a doubleword-granular start / length (else whole 64 B beats); poison: chance
-    of a poisoned write beat. Atomics: see make_atomic."""
+    of a poisoned write beat. num_vc: VCs 0..num_vc-1, or a list of VCs. Atomics: see make_atomic."""
 
     def __init__(self, name="upli_rand_rw", n=100, dst_ids=(1,), num_vc=4, lines=32, base=0x1_0000_0000,
                  seed=1, port=None, cmds=RW_MIX, dw=0.3, poison=0.0):
         super().__init__(name)
-        self.n, self.dst_ids, self.num_vc, self.lines, self.base = n, dst_ids, num_vc, max(lines, 4), base
+        self.n, self.dst_ids, self.lines, self.base = n, dst_ids, max(lines, 4), base
+        self.vcs = range(num_vc) if isinstance(num_vc, int) else num_vc
         self.rng, self.port, self.dw, self.poison = random.Random(seed), port, dw, poison
         self.cmds, self.weights = [c for c, _ in cmds], [w for _, w in cmds]
 
@@ -64,7 +65,7 @@ class UpliRandRwSeq(uvm_sequence):
         r = self.rng
         for _ in range(self.n):
             cmd = r.choices(self.cmds, self.weights)[0]
-            it = UpliReqItem("rq", cmd=cmd, vc=r.randrange(self.num_vc), dst_id=r.choice(self.dst_ids),
+            it = UpliReqItem("rq", cmd=cmd, vc=r.choice(self.vcs), dst_id=r.choice(self.dst_ids),
                              port=self.port)
             if rules.data_kind(cmd) == "atomic":
                 self.make_atomic(it)
