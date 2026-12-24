@@ -20,7 +20,7 @@ ualink_tl                      one TL instance
 
 At each control slot, in this order:
 
-1. **Init message.** After reset the credit-return counters hold the Rx capacities, and they leave as FC fields. At the first control slot where nothing is left to return, the slot carries the Initial-Credit-Release-Complete message (payload bit 0 = 0: no Shared Data Buffer mode).
+1. **Init message.** After reset the credit-return counters hold the Rx capacities, and they leave as FC fields. The first control slot after the initial credits carries the Initial-Credit-Release-Complete message, even if more credits were freed meanwhile; no request or response leaves before it (CS 5.8). Its payload bit 0 is 1 only in Shared Data Buffer mode.
 2. **Requests**, in order, at ascending sectors. Stop at the first request that cannot be placed. A request can't be placed when:
    - the rate limit is reached (4 outstanding);
    - the cap is reached (2 uncompressed / 4 compressed);
@@ -32,7 +32,7 @@ At each control slot, in this order:
 3. **Responses**, in arrival order (read and write responses share one queue). Each goes to the first free legal position: compressed (1 sector) when the status is OKAY, else uncompressed (2 sectors). A read response must also sit above the previous read response of the same control HF: read data leaves one in-order FIFO, so wire order must equal arrival order. Write responses may fill gaps below, so the receiver can see two write responses swapped (5.7 allows any response order). Stop at the first response that doesn't fit: no response is skipped. Limits: 8 outstanding, caps of 8 compressed / 4 uncompressed.
 
    The request loop leaves 2 sectors for waiting responses, or 3 once 8 or more are waiting (`rsp_backlog=8` in the model). Without the third sector, a 1:1 mix of compressed 256-byte requests and responses packs 3 requests + 2 responses per control HF and the responses pile up; reads then reach only 16/17 = 0.941. With it the packer alternates (3, 2) and (2, up to 4), about 21 data HFs per control HF.
-4. **FC fields** fill the free sectors that remain. Field *i* carries, for each class, that class's *i*-th non-zero key in the order pool, VC0..VC3: at most 7 CMD credits or 31 data credits per field.
+4. **FC fields** fill the free sectors that remain. A stream of items must not starve them (CS 2.7.8, 9.5: without Response credits the peer's responses are stuck), so both item loops leave room: one sector once half of the pool credits this TL advertised for a class are waiting, and one for every field to send when a credit has waited through `FC_WAIT` = 4 control HFs (`fc_low`, `fc_wait` in the model). Field *i* carries, for each class, that class's *i*-th non-zero key in the order pool, VC0..VC3: at most 7 CMD credits or 31 data credits per field.
 
 **Credits (5.8).** An item needs one CMD credit, plus one data credit per 64-byte beat, all of the same kind. A VC credit of the item's VC is used when there are enough of them; otherwise pool credits. The item's POOL bit records the choice.
 
@@ -49,6 +49,8 @@ At each control slot, in this order:
 - **Catch buffers.** The spec's catch buffers (4 request / 8 response entries, shifting one per flit) are folded into multi-write header queues. These take all fields of a control HF in one cycle, so no separate catch stage is needed. The source rate limits are still checked.
 - **Data.** Data HFs are classified on arrival and walked through the item segments at 2 HFs per cycle, then written into a request-data buffer and a response-data buffer (one 64-byte beat per entry). Write beats wait in the buffer until their byte-enable HF patches them in.
 - **Credits.** Queue and buffer sizes are the credits advertised at reset (all pool credits): `REQ_Q`, `RSP_Q`, `REQ_DATA`, `RSP_DATA`. As UPLI takes an item, one credit of the same kind (pool or VC, as recorded from the item's POOL/VCHAN) goes back through `cr_ret`. A write that would overflow a queue or buffer means the peer broke the credit rules: it sets an error flag.
+- **Errors are fatal** (5.3). Any `err` bit stops the receiver from the next cycle until reset: nothing more leaves, no item, beat, message or credit, and later flits are ignored (tl_notes 17). The station also enters Drop Mode (ras_notes A10).
+- **Credits.** Queue and buffer sizes are the credits advertised at reset (all pool credits): `REQ_Q`, `RSP_Q`, `REQ_DATA`, `RSP_DATA`. As UPLI takes an item, one credit of the same kind (pool or VC, as recorded from the item's POOL/VCHAN) goes back through `cr_ret`. With `SHARED_DATA_BUF = 1` (5.8) both data buffers hold `REQ_DATA + RSP_DATA` beats, since the peer may use all data credits for one kind (tl_notes 18). A write that would overflow a queue or buffer means the peer broke the credit rules: it sets an error flag.
 - **Outputs.** Requests leave in order on the Req channel; OrigData beats leave once committed. Responses leave in wire order, one per cycle, split onto RdRsp / WrRsp. Compressed responses carry no SrcAccID; Table 5-30 says to drive it as 0.
 
 ## Verification

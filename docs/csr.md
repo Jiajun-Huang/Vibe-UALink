@@ -9,7 +9,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x000 | ID | 31:0 | id | const | 0x55ac0200 | Identification |
 | 0x004 | CFG | 9:0 | cfg_dev_id | rw | 0 | Configuration. Physical Accelerator ID of this station |
 |  |  | 16 | cfg_rs_ram_en | rw | 1 | RS: RAMs after PwrDn (DL/PL 3.3.7) |
-|  |  | 17 | cfg_recover_en | rw | 1 | DL: Link Resiliency recovery (unfold) allowed |
+|  |  | 17 | cfg_recover_en | rw | 1 | DL: after a Folding Recovery, DL Idle -> DL NOP without firmware (2.7.1.2) |
 |  |  | 18 | ras_en | rw | 1 | RAS: errors enter TL Drop Mode |
 |  |  | 19 | ras_data_as_ctl | rw | 0 | RAS: treat UPLI Data Errors as Control Errors (CS 3.1.4.1) |
 | 0x008 | CTRL | 3:0 | dl_fw_enable | wp | 0 | Control pulses. per port: DL Idle -> DL NOP (firmware enable) |
@@ -22,7 +22,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x00C | LW_CFG | 15:0 | lw_tgt | rw | 0 | Link Width negotiation (Link Folding). 4 bits per port: target PL mask |
 |  |  | 19:16 | lw_prio | rw | 0 | per port: priority requester |
 | 0x010 | IRQ_EN | 8:0 | irq_en | rw | 0 | Interrupt enables (irq = any enabled IRQ_STATUS bit) |
-| 0x014 | IRQ_STATUS | 8:0 | irq_status | w1c | 0 | Interrupt status. [0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error |
+| 0x014 | IRQ_STATUS | 8:0 | irq_status | w1c | 0 | Interrupt status. [0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error; [6] is set by every auth fail; [8:7] by each error bit that rises in TL_ERR, PL_Q (rs_err) or LINK (res_err): those bits are sticky until reset, so a repeat of an error already shown there does not interrupt again |
 | 0x018 | UPLI_ERR | 7:0 | upli_err | ro |  | UPLI interface checks (sticky). [1:0] inbound credit / buffer, [4:2] TDM, [6:5] outbound credit |
 | 0x040 | LINK_P0 | 1:0 | link_state0 | ro |  | Link status of port 0. 0 Down, 1 Idle, 2 NOP, 3 Up |
 |  |  | 2 | link_up0 | ro |  | `link_up[0]` |
@@ -135,7 +135,7 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x300 | RAS_STATUS | 3:0 | ras_drop | ro |  | RAS state and log (CS 3.1), cleared by CTRL.ras_clr. TL Drop Mode per port |
 |  |  | 7:4 | ras_link_down | ro |  | Link Down error per port |
 |  |  | 11:8 | ras_iso_sent | ro |  | ISOLATE delivered per port |
-|  |  | 12 | ras_ctl_err | ro |  | UPLI Control Error |
+|  |  | 12 | ras_ctl_err | ro |  | UPLI Control Error or TL Rx error |
 |  |  | 13 | ras_poison | ro |  | UPLI Data Error (poisoned) |
 |  |  | 16 | ras_first_vld | ro |  | `ras_stat.first_vld` |
 |  |  | 17 | ras_first_type | ro |  | 0 Link Down, 1 Control Error |

@@ -1,7 +1,7 @@
 // Formal harness: two dl_llr nodes over a lossy link, a bounded end-to-end check of the replay protocol.
 //
 // A flit time is two cycles: both nodes send, then both receive the flit sent LAT flit times earlier. Free:
-// whether a payload is waiting, and which flits arrive bad (any pattern; a bad flit's header is not used).
+// whether a payload is waiting, the link width at each node (replay rate, 2.6.6.11), and which flits arrive bad (any pattern; a bad flit's header is not used).
 // Checked in both directions, for every trace up to the depth: payload flits are delivered exactly once, in
 // order, with the payload of their first transmission, and neither side rejects the other's Ack or Request.
 // Bounded only: longer traces and sequence number wrap-around late in a run are not covered.
@@ -15,6 +15,8 @@ module fv_dl_llr_pair
     input logic       clk,
     input logic       rst_n,
     input logic [1:0] stage_valid,
+    input logic [1:0] folded,
+    input logic [1:0] paced,
     input logic [1:0] bad
 );
   logic init_q = 1'b1;
@@ -45,6 +47,7 @@ module fv_dl_llr_pair
         .clk, .rst_n, .flush(1'b0),
         .rx_evt(evt), .rx_rdy(), .rx_bad(bad[n]), .rx_hdr(pipe_q[M][LAT-1].hdr), .rx_enq(enq[n]),
         .tx_dec(rst_n && !ph_q), .tx_new_group(1'b1), .stage_valid(stage_valid[n]),
+        .folded(folded[n]), .paced(paced[n]),
         .dec_src(src), .dec_idx(idx), .dec_hdr(hdr), .dec_seq(), .timed_out(), .st_rx_replay(), .st_ambiguous(),
         .st_unacked(), .ev_replay(), .ev_req(), .ev_err(ev_err[n]));
     always @(posedge clk) begin

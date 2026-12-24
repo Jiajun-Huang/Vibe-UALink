@@ -12,9 +12,10 @@
 //             VC without buffers is always such a beat
 //             illegal beats never disturb a credit count: conservation holds for every class at all times
 // A credit returned in the same cycle as a beat counts for that beat (upli_credit_chk is stricter).
-// After a port's first error its credit counts are undefined, so they are compared only until then.
-// Buffer counts. ANY = 0: the counts come from the table BUFS (default: POOL_BUFS, VC_BUFS and NUM_VC), and p_reset proves that a reset
-// always gives the state at_reset. ANY = 1: the counts are free constants, one per port and class, and the proof
+// err_ev shows every one of these errors in its cycle. A return that would overflow a counter is dropped and leaves
+// the count right. After the sender's own beat without a credit its count is undefined, so it is compared until then.
+// Buffer counts. ANY = 0: the counts come from the table BUFS (default: POOL_BUFS, VC_BUFS and NUM_VC), and p_reset
+// proves that a reset always gives the state at_reset. ANY = 1: the counts are free constants, one per port and class, and the proof
 // starts in at_reset. Counts only enter the design through its reset value, so ANY = 1 covers every NUM_VC (a VC
 // that is not supported has count 0), every mix of pool and VC credits, and counts that differ per port and VC.
 module fv_upli_credit_err #(
@@ -57,14 +58,14 @@ module fv_upli_credit_err #(
   always @(posedge clk) any_q <= any_q;
 
   // ---------------------------------------------------------------- DUTs
-  logic [3:0]                 s_complete, s_err;
+  logic [3:0]                 s_complete, s_err, s_err_ev, r_err_ev;
   logic [3:0][CNT_W-1:0]      s_pool_cnt;
   logic [3:0][3:0][CNT_W-1:0] s_vc_cnt;
   upli_credit_sender #(.CNT_W(CNT_W), .INIT_HOLD(INIT_HOLD)) u_snd (
       .clk, .rst_n, .cr_vld(s_cr_vld), .cr_pool(s_cr_pool), .cr_vc(s_cr_vc), .cr_num(s_cr_num),
       .cr_init_done(s_init_done),
       .beat_vld(s_beat_vld), .beat_port(s_beat_port), .beat_vc(s_beat_vc), .beat_pool(s_beat_pool),
-      .init_complete(s_complete), .pool_cnt(s_pool_cnt), .vc_cnt(s_vc_cnt), .err(s_err)
+      .init_complete(s_complete), .pool_cnt(s_pool_cnt), .vc_cnt(s_vc_cnt), .err(s_err), .err_ev(s_err_ev)
   );
 
   logic [3:0]                 r_free_vld, r_cr_vld, r_cr_pool, r_init_done, r_err;
@@ -75,7 +76,7 @@ module fv_upli_credit_err #(
       .beat_vld(r_beat_vld), .beat_port(r_beat_port), .beat_vc(r_beat_vc), .beat_pool(r_beat_pool),
       .free_vld(r_free_vld), .free_pool(r_free_pool), .free_vc(r_free_vc),
       .cr_vld(r_cr_vld), .cr_pool(r_cr_pool), .cr_vc(r_cr_vc), .cr_num(r_cr_num), .cr_init_done(r_init_done),
-      .err(r_err), .dbg_pend(r_pend), .dbg_grant(r_grant)
+      .err(r_err), .err_ev(r_err_ev), .dbg_pend(r_pend), .dbg_grant(r_grant)
   );
 
   // ---------------------------------------------------------------- references, one per port
@@ -96,6 +97,7 @@ module fv_upli_credit_err #(
     assign sx_early[p] = s_use && !done_q;
 
     logic [4:0] s_c_nocred, s_c_ovf, r_c_bad, r_c_occ;
+    logic [4:0] s_c_lost;                // a beat without a credit was sent on the class
     assign sx_nocred[p]  = |s_c_nocred;
     assign sx_ovf[p]     = |s_c_ovf;
     assign rx_bad[p]     = |r_c_bad;
@@ -134,14 +136,14 @@ module fv_upli_credit_err #(
       assign r_c_occ[c] = r_occ_q != 10'd0;
       assign r_freed    = r_free_vld[p] && (c == 4 ? r_free_pool[p] : (!r_free_pool[p] && r_free_vc[p] == 2'(c)));
 
+      always @(posedge clk) s_c_lost[c] <= rst_n && (s_c_lost[c] || s_c_nocred[c]);
       always @(posedge clk) begin
         if (!rst_n) begin
           s_cnt_q <= '0;
           r_cnt_q <= '0;
           r_occ_q <= '0;
         end else begin
-          // frozen after the port's first error, where the count is no longer meaningful
-          if (!sx_err_q[p] && !s_c_nocred[c] && !s_c_ovf[c]) s_cnt_q <= s_avail - 10'(s_use && s_cls == 3'(c));
+          s_cnt_q <= (s_c_ovf[c] ? s_cnt_q : s_avail) - 10'(s_use && s_cls == 3'(c));     // excess return dropped
           r_cnt_q <= r_avail - 10'(r_take);
           r_occ_q <= r_occ_q + 10'(r_take) - 10'(r_freed);
         end
@@ -150,7 +152,7 @@ module fv_upli_credit_err #(
       // helper invariants: the design's counters equal the wire-level references
       always @(*) begin
         if (!init_q && rst_n) begin
-          p_snd_cnt : assert (sx_err_q[p] || 10'(c == 4 ? s_pool_cnt[p] : s_vc_cnt[p][c % 4]) == s_cnt_q);
+          p_snd_cnt : assert (s_c_lost[c] || 10'(c == 4 ? s_pool_cnt[p] : s_vc_cnt[p][c % 4]) == s_cnt_q);
           p_rcv_grant : assert (10'(r_grant[p][c]) == r_avail);
           p_rcv_conserve : assert (12'(r_avail) + 12'(r_pend[p][c]) + 12'(r_occ_q) == 12'(cap[p][c]));
           p_rcv_no_bufs : assert (!(r_use && r_cls == 3'(c) && cap[p][c] == '0) || rx_bad[p]);
@@ -163,8 +165,11 @@ module fv_upli_credit_err #(
       if (!init_q && rst_n) begin
         p_snd_init : assert (s_complete[p] == done_q);
         h_rr : assert (u_rcv.rr_q[p] < 3'd5);
-        p_snd_err : assert (s_err[p] == sx_err_q[p]);
+        p_snd_err : assert (s_c_lost != '0 ? s_err[p] : s_err[p] == sx_err_q[p]);
         p_rcv_err : assert (r_err[p] == rx_err_q[p]);
+        p_rcv_ev : assert (r_err_ev[p] == rx_bad[p]);
+        p_snd_ev : assert (s_c_lost != '0 || s_err_ev[p] == (sx_early[p] || sx_nocred[p] || sx_ovf[p]));
+        h_lost : assert (s_c_lost == '0 || sx_err_q[p]);
       end
     end
   end
@@ -176,7 +181,7 @@ module fv_upli_credit_err #(
     for (genvar c = 0; c < 5; c++) begin : g_zc
       assign z[c] = g_p[p].g_c[c].s_cnt_q == '0 && g_p[p].g_c[c].r_cnt_q == '0 && g_p[p].g_c[c].r_occ_q == '0;
     end
-    assign ref_zero[p] = &z && g_p[p].run_q == '0 && !g_p[p].done_q;
+    assign ref_zero[p] = &z && g_p[p].run_q == '0 && !g_p[p].done_q && g_p[p].s_c_lost == '0;
   end
   logic at_reset, was_rst_q;
   assign at_reset = u_rcv.pend_q == cap && u_rcv.grant_q == '0 && u_rcv.rr_q == '0 && r_err == '0

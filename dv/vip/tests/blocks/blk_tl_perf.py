@@ -27,7 +27,7 @@ from ualink_vip.block import BlockTest
 from ualink_vip.tlflit.stim import ALL_BE, bits
 
 AUTH = os.environ.get("AUTH", "0") == "1"
-N = int(os.environ.get("N_ITEMS", "240"))
+N = int(os.environ.get("N_ITEMS", "2000"))        # the window ends inside a control HF: an error of a few in 2/3 N
 PAGE = 0x7_0000_0000
 AHEAD = 20
 
@@ -118,7 +118,7 @@ async def measure(dut, name):
     for c, per_item, other in (("req", 1, "rsp"), ("orig", nb, "rsp"), ("rdrsp", nb, "req"), ("wrrsp", 1, "req")):
         if ch[c]:
             cocotb.start_soon(feed(c, ch[c], per_item, other))
-    grant = sum(((7 if c < 2 else 31) << (c * 25)) for c in range(4))          # pool credits of every class
+    step, given = (7, 7, 31, 31), [0] * 4                                      # pool credits, per class
     rx = RxDecoder(auth=AUTH, cache=AddrCache(rows=16))
     marks = []                                       # (cycle, flits, requests, responses) after each flit
     cyc = 0
@@ -127,7 +127,13 @@ async def measure(dut, name):
     while (len(rx.reqs), len(rx.rsps)) != want or not rx.drained():
         await FallingEdge(dut.clk)
         cyc += 1
-        dut.fc_add.value = grant if cyc % 2 and cyc < 60 or cyc % 12 == 0 else 0
+        used = (len(rx.reqs), len(rx.rsps), len(rx.reqs) * nb, len(rx.rsps) * nb)
+        add = 0
+        for c in range(4):                           # ample at any time, but bounded: tl_tx counts them
+            if given[c] - used[c] < (150, 150, 600, 600)[c]:
+                add |= step[c] << (c * 25)
+                given[c] += step[c]
+        dut.fc_add.value = add
         if bits(dut.flit_valid):
             rx.push(Flit(bits(dut.flit), bool(bits(dut.flit_m0)), bool(bits(dut.flit_m1))))
             seen["req"], seen["rsp"] = len(rx.reqs), len(rx.rsps)
@@ -154,7 +160,7 @@ async def packing(dut, chk):
     bad = []
     for name in CASES:
         eff, b = await measure(dut, name)
-        assert eff <= b * 1.03, f"{name}: {eff:.4f} above the bound {b:.4f}: the bound or the measurement is wrong"
+        assert eff <= b * 1.005, f"{name}: {eff:.4f} above the bound {b:.4f}: the bound or the measurement is wrong"
         if CASES[name][2] and eff < 0.97 * b:       # uncompressed: logged only, a greedy packer cannot reach the bound
             bad.append(f"{name}: {eff:.4f}, bound {b:.4f}")
         if (name, AUTH) in TABLES:

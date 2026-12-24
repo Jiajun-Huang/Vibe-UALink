@@ -103,7 +103,8 @@ Requester; VENDOR_SCATTER: M consecutive blocks from Requester at in_cur + 256 *
 order; all others: 1 block from every member, ascending ID), then copy/pack/reduction, then its BlockWriteFulls
 (REDUCE / VENDOR_GATHER: Requester; VENDOR_REDUCE_SCATTER: member at rank b mod M; BROADCAST / ALL-REDUCE /
 VENDOR_SCATTER / VENDOR_ALLGATHER: every member, ascending ID; VENDOR_SCATTER writes each member's unique block,
-others write out_blks blocks in address order), then the Responses. An error Response stops new Requests; the
+others write out_blks blocks in address order); a step ends when all its Responses are in. A Response is taken as
+soon as its Request was sent, also while the step's other Requests still wait for their egress. An error Response stops new Requests; the
 step's Requests already issued complete. Reduction order: ascending Physical Accelerator ID (I1).
 
 **B8 Addresses.** Base = Invoke ReqAddr with [21:0] = 0. With in_blks = M for VENDOR_SCATTER (else 1) and

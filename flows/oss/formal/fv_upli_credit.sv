@@ -14,8 +14,8 @@
 //   conservation alone also holds for a receiver that never returns anything)
 //   a class without buffers never gets a credit, a beat or a return
 //
-// Buffer counts. ANY = 0: the counts come from the table BUFS (default: POOL_BUFS, VC_BUFS and NUM_VC), and p_reset proves that a reset
-// always gives the state at_reset. ANY = 1: the counts are free constants, one per port and class, and the proof
+// Buffer counts. ANY = 0: the counts come from the table BUFS (default: POOL_BUFS, VC_BUFS and NUM_VC), and p_reset
+// proves that a reset always gives the state at_reset. ANY = 1: the counts are free constants, one per port and class, and the proof
 // starts in at_reset. Counts only enter the design through its reset value, so ANY = 1 covers every NUM_VC (a VC
 // that is not supported has count 0), every mix of pool and VC credits, and counts that differ per port and VC.
 module fv_upli_credit #(

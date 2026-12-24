@@ -7,8 +7,10 @@ import pytest
 
 from ualink.upli.credit import port_capacity, sv_bufs
 
-from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
+from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC,
+                  phy_src, rtl, station_rs_src, station_src, switch_src)
 from ualink_vip import sim
+from ualink_vip.known import known_failure
 
 R = sim.ROOT
 BLOCKS = sim.Path(__file__).resolve().parent / "blocks"
@@ -96,6 +98,54 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+@pytest.mark.parametrize("freed", [0, 3])
+def test_tl_init_order(freed):
+    """CS 5.8: initial credits, Initial Credit Release Complete, then Requests; also while later credits are freed."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_init", f"blk_tl_init_{freed}",
+        dict(INIT_REQ_CMD=32, INIT_RSP_CMD=32), env=dict(FREED=freed),
+        testcase=["InitOrderTest"])
+
+
+def test_tl_fc_starvation():
+    """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_starve", "blk_tl_fc_starve", testcase=["FcStarveTest"])
+
+
+@pytest.mark.parametrize("test", ["SharedBufferRx", "SharedBufferRxWrites"])
+def test_tl_shared_data_rx(test):
+    """CS 5.8: the receive buffers behind the credits of Shared Data Buffer mode."""
+    run("ualink_tl", TL_SRC, "blk_tl_shared_rx", f"blk_tl_{test}",
+        dict(REQ_Q=8, RSP_Q=8, REQ_DATA=16, RSP_DATA=16, SHARED_DATA_BUF=1),
+        testcase=[f"{test}Test"])
+
+
+@pytest.mark.parametrize("test", ["RxStopAfterError", "RspOverflow"])
+def test_tl_rx_stop_after_error(test):
+    """CS 5.3: tl_rx forwards nothing that it receives after an error."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", f"blk_tl_rx_err_{test}", testcase=[f"{test}Test"])
+
+
+TL_BIG_RX = dict(REQ_Q=32, RSP_Q=32, REQ_DATA=64, RSP_DATA=64, ROW_BITS=10)
+
+
+@pytest.mark.parametrize("auth", [0, 1])
+def test_tl_rx_spec_tables(auth):
+    """The packing examples of CS Tables 5-5 to 5-25 as receive traffic."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", f"blk_tl_rx_tables_auth{auth}", dict(TL_BIG_RX, AUTH=auth),
+        env=dict(AUTH=auth), testcase=["RxTablesTest"])
+
+
+def test_tl_rx_sectors():
+    """Every field type at every sector where it may start."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", "blk_tl_rx_sectors", TL_BIG_RX, testcase=["RxSectorsTest"])
+
+
+def test_tl_tx_compress():
+    """Every condition of CS Table 5-32 alone, every command and size of Table 5-33."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_pack", "blk_tl_tx_compress", dict(ROW_BITS=10),
+        testcase=["TxCompressTest"])
+
+
 TL_RX_SIZES = {
     "min": dict(REQ_Q=2, RSP_Q=2, REQ_DATA=4, RSP_DATA=4, ROW_BITS=1),
     "small": dict(REQ_Q=4, RSP_Q=4, REQ_DATA=4, RSP_DATA=4),
@@ -158,6 +208,13 @@ def test_dl_resil_spec():
         dict(R2V=3, FAULT_DELAY=64, FLIT_TIME=20, LF_HOLD=30), testcase=["DlResilSpecTest"])
 
 
+@pytest.mark.parametrize("case", ["PwrDnExit", "IdleOnce"])
+def test_dl_resil_states(case):
+    """DL 2.7.1.2, 2.7.1.5 with Link Resiliency; counterexamples of flows/oss/formal/dl_resil_sm.sby."""
+    run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_spec", f"blk_dl_resil_{case.lower()}",
+        dict(R2V=3, FAULT_DELAY=64, FLIT_TIME=20, LF_HOLD=30), testcase=[f"DlResil{case}Test"])
+
+
 def test_dl_pacing_spec():
     run("ualink_dl", DL_SRC, "blk_dl_spec", "blk_dl_pacing_spec",
         dict(REPLAY=64, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=64, FLIT_TIME=10, LF_HOLD=30),
@@ -196,9 +253,32 @@ def test_dl_resil_nop_exit():
         dict(R2V=3, FAULT_DELAY=100, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilNopExitTest"])
 
 
+def test_dl_resil_takeover():
+    run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_corner", "blk_dl_resil_takeover",
+        dict(R2V=3, FAULT_DELAY=800, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilTakeoverTest"])
+
+
+def test_dl_resil_replay_rate():
+    """DL 2.6.6.11: flits created at a folded width are replayed at half rate at full width (two stations, RS)."""
+    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "station_tests", "blk_dl_resil_replay_rate",
+            params=dict(STATION_PARAMS, NUM_PORTS=1, DL_RESIL=1, TL_REQ_Q=32, TL_RSP_Q=32, TL_REQ_DATA=64,
+                        UPLI_REQ_POOL=16, UPLI_ORIG_POOL=32, UPLI_WR_POOL=16), env=dict(TB="resil"),
+            testcase=["ResilReplayRateTest"], test_dir=BLOCKS.parent)
+
+
 @pytest.mark.parametrize("np", [1, 2, 4])
 def test_rs(np):
     run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs", f"blk_rs_np{np}", dict(NP=np, R2V=3))
+
+
+def test_rs_sparse_local_fault():
+    run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs_spec", "blk_rs_sparse_lf", dict(NP=2, R2V=3),
+        testcase=["SparseLocalFaultTest"])
+
+
+def test_rs_group_after_am_period():
+    run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs_spec", "blk_rs_group_am", dict(NP=2, R2V=3),
+        testcase=["GroupAfterAmPeriodTest"])
 
 
 @pytest.mark.parametrize("npl", [1, 2, 4])
@@ -246,7 +326,17 @@ def test_upli_in_chan_port_bufs(np):
 @pytest.mark.parametrize("bufs,params,error", [
     ([(1, 0)] * 4, {}, None),
     ([(4, 0), (0, (4, 4, 4, 4)), (2, 2), (3, (1, 2, 1, 1))], dict(MIN_BEATS=4), None),
-    ([(1, 0), (0, (1, 0, 1, 1)), (1, 0), (1, 0)], {}, "port 1 has fewer than MIN_BEATS credits for VC 1"),
+    ([(1, 0), (0, (1, 0, 1, 1)), (1, 0), (1, 0)], {}, None),                           # port 1 does not support VC1
+    ([(1, 0), (0, 0), (1, 0), (1, 0)], {}, "port 1 has no credits"),
+    ([(4, 0), (0, (4, 0, 0, 4)), (4, 0), (4, 0)], dict(MIN_BEATS=4), None),
+    ([(4, 0), (0, (4, 2, 4, 4)), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=1),
+     "port 1 has fewer than MIN_BEATS credits for VC 1"),                              # whatever NUM_VC says
+    ([(0, (4, 0, 0, 2)), (4, 0), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=1),
+     "port 0 has fewer than MIN_BEATS credits for VC 3"),
+    ([(0, (4, 4, 1, 0)), (4, 0), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=2),
+     "port 0 has fewer than MIN_BEATS credits for VC 2"),
+    ([(2, (2, 2, 2, 0))] * 4, dict(MIN_BEATS=4, NUM_VC=3), None),                      # VC3 is not in use
+    ([(2, (2, 2, 2, 0))] * 4, dict(MIN_BEATS=4), "port 0 has fewer than MIN_BEATS credits for VC 3"),
     ([(4, 0), (4, 0), (4, 0), (2, (2, 2, 1, 2))], dict(MIN_BEATS=4), "port 3 has fewer than MIN_BEATS credits for VC 2"),
     ([(1, 0), (1, 0), (0, 0), (0, 0)], dict(NUM_PORTS=2), None),                       # unused ports need none
     ([(1, 0), (1, 0), (256, 0), (1, 0)], {}, "CNT_W too small for BUFS of port 2 class 4"),
@@ -313,12 +403,12 @@ def test_csr_lw_nack_spec():
 
 def test_ras_clear_race():
     run("ualink_ras", [R / "rtl/top/ualink_ras.sv"], "blk_ras_spec", "blk_ras_clear_race", dict(NUM_PORTS=4),
-        testcase=["RasClearRaceTest"])
+        testcase=["RasClearRaceTest", "RasClearPoisonTest"])
 
 
 def test_station_ctl_err_again():
     sim.run("ualink_station", station_src(), "blk_ras_spec", "blk_station_ctl_err_again", params=dict(NUM_PORTS=2),
-            testcase=["StationCtlErrAgainTest"], test_dir=BLOCKS)
+            testcase=["StationCtlErrAgainTest", "StationCreditErrAgainTest"], test_dir=BLOCKS)
 
 
 def test_csr_irq_again():
@@ -331,9 +421,21 @@ def test_sw_bc_spec():
         dict(N=4, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcSpecTest"])
 
 
+def test_sw_bc_early_response():
+    run("sw_bc", INC_SRC + [R / "rtl/switch/sw_bc.sv"], "blk_switch_spec", "blk_sw_bc_early",
+        dict(N=4, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcEarlyResponseTest"])
+
+
 def test_sw_bc_vendor_ctype():
     run("sw_bc", INC_SRC + [R / "rtl/switch/sw_bc.sv"], "blk_switch_spec", "blk_sw_bc_vendor_ctype",
         dict(N=5, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcVendorCtypeTest"])
+
+
+def test_switch_single_beat():
+    """CS 2.7.8: single-beat Read Responses to different accelerators interleave on a port (whole switch, reads only)."""
+    sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_tests", "blk_switch_single_beat",
+            params=dict(STATION_PARAMS, NUM_PORTS=1, RT_ENTRIES=16), testcase=["SwitchSingleBeatTest"],
+            test_dir=BLOCKS.parent, sva_stop=True)
 
 
 def test_switch_devtype_drop_spec():
@@ -342,3 +444,20 @@ def test_switch_devtype_drop_spec():
                         TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3,
                         DL_FAULT_DELAY=128, DL_LF_HOLD=64),
             testcase=["SwitchDevTypeAndDropTest"], test_dir=BLOCKS)
+
+
+def link_down_recovery(test):
+    sim.run("tb_station_phy", phy_src() + [TB / "tb_station_phy.sv"], "recovery_tests", "blk_link_down_recovery",
+            params=dict(STATION_PARAMS, NUM_PORTS=1), env=dict(TB="phy", NUM_PORTS=1), testcase=[test],
+            test_dir=BLOCKS.parent)
+
+
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_recovery():
+    """CS 3.1.4.3: traffic runs again after a Link Down, without a reset (two stations with PHY)."""
+    link_down_recovery("RecoverBusyTest")
+
+
+def test_link_down_recovery_idle():
+    """The same with no traffic in flight when the link fails."""
+    link_down_recovery("RecoverIdleTest")

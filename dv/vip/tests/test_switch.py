@@ -9,15 +9,26 @@ from ualink_vip import sim
 HERE = sim.Path(__file__).resolve().parent
 
 
-def run(np, tests):
+def run(np, tests, **kw):
     sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_tests", f"vip_switch_np{np}",
-            params=dict(STATION_PARAMS, NUM_PORTS=np, RT_ENTRIES=16), testcase=tests, test_dir=HERE)
+            params=dict(STATION_PARAMS, NUM_PORTS=np, RT_ENTRIES=16), testcase=tests, test_dir=HERE, **kw)
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
 def test_switch(np):
-    """All-to-all traffic, mix/atomics, OOO/single-beat/poison stress, hot spot, impaired links, drop counters."""
-    run(np, ["SwitchCleanTest", "SwitchMixAtomicTest", "SwitchStressOooTest", "SwitchHotspotTest", "SwitchLossyTest"])
+    """All-to-all traffic, mix/atomics, OOO/poison stress, hot spot, impaired links, drop counters."""
+    run(np, ["SwitchCleanTest", "SwitchMixAtomicTest", "SwitchStressTest", "SwitchHotspotTest", "SwitchLossyTest"])
+
+
+def test_switch_stress_single_beat_np1():
+    """The stress with single-beat Read Responses mixed in, one port per station."""
+    run(1, ["SwitchStressOooTest"])
+
+
+@pytest.mark.parametrize("np", [2, 4])
+def test_switch_stress_single_beat(np):
+    """The same with more ports."""
+    run(np, ["SwitchStressOooTest"], sva_stop=True)
 
 
 @pytest.mark.parametrize("np", [1, 2])

@@ -193,16 +193,14 @@ module rs_rx
         seq = (k == C_LF) ? LF_LOCAL : (k == C_RF) ? LF_REMOTE : LF_OK;
         if (seq != LF_OK) begin
           if (fs_n != F_INIT && seq == lseq_n) begin
+            col_n = '0;                          // every sequence restarts the column count
             if (fs_n == F_COUNT) begin
               seq_cnt_n = seq_cnt_n + 2'd1;
               if (seq_cnt_n == 2'd3) begin
                 fs_n        = F_FAULT;
                 lf_n        = seq;
-                col_n       = '0;
                 plid_seen_n = 1'b0;
               end
-            end else begin
-              col_n = '0;
             end
           end else begin
             fs_n      = F_COUNT;

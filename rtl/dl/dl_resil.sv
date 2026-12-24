@@ -91,43 +91,67 @@ module dl_resil
 
   // ------------------------------------------------------------------ sub state machines
   logic [1:0]      le_flit, le_good, le_idle, le_rf, le_lf, le_ctrl, le_pwrdn, nop_sent, up_ready, up_start;
-  logic [1:0]      active, sflush, rs_fault, pwrdn, recover, auto_nop, pex_q, up_ok, pwr_rx_ok;
+  logic [1:0]      active, sflush, rs_fault, pwrdn, recover, auto_nop, pex_q, idle_q, up_ok, pwr_rx_ok;
   logic [1:0][2:0] st;
-  logic            any_up, any_nop, any_idle, skew_v, plid_err, contain_all;
+  logic            any_up, any_up_q, up_drop, any_nop, any_idle, skew_v, plid_err, contain_all;
 
   assign any_up      = st[0] == S_UP || st[1] == S_UP;
   assign any_nop     = st[0] == S_NOP || st[1] == S_NOP;
   assign any_idle    = st[0] == S_IDLE || st[1] == S_IDLE;
   assign contain_all = contain || plid_err;
+  // The last sub machine in DL Up has left it: one in DL NOP goes back to DL Idle (2.7.1.3), so the core is
+  // reset (2.7.1.1, 2.7.1.2). The partner has to see that, or it goes on with its old replay state: it leaves DL
+  // Up on four consecutive Idle control flits, but not within LF_HOLD of a local fault (2.7.1.4), which a PL
+  // just powered up by Folding Recovery has had. So each PL is held in DL Idle for longer, counted without a
+  // fault on it (dl_notes D20). That also outlasts the flit the FIFO producer is in (fifo_rst).
+  localparam int IDLE_HOLD = LF_HOLD + 10 * FLIT_TIME;
+  localparam int IHW = $clog2(IDLE_HOLD + 1);
+  logic [1:0]     idle_hold;
+  assign up_drop     = any_up_q && !any_up;
 
   for (genvar x = 0; x < 2; x++) begin : g_sub
     localparam int Y = 1 - x;
-    // Folding Recovery: the active PL faults or leaves DL Up (dl_notes D22)
-    assign recover[x]   = cfg_recover_en && (st[Y] != S_UP || rs_fault[Y]);
+    logic [IHW-1:0] ih_q;                     // cycles in DL Idle still to come
+    assign idle_hold[x] = up_drop || ih_q != '0;
+    always_ff @(posedge clk) begin
+      if (!rst_n) ih_q <= '0;
+      else if (up_drop || (ih_q != '0 && rs_fault[x])) ih_q <= IHW'(IDLE_HOLD);
+      else if (ih_q != '0 && st[x] == S_IDLE) ih_q <= ih_q - 1'b1;
+    end
+    // Folding Recovery: the active PL faults or leaves DL Up (2.7.1.5, dl_notes D22)
+    assign recover[x]   = st[Y] != S_UP || rs_fault[Y];
     assign auto_nop[x]  = pex_q[x] && st[Y] == S_UP;
     assign pwr_rx_ok[x] = st[Y] == S_UP;
-    // initial link up and unfold alignment both require fresh receive skew (DL 2.8, 2.8.4)
-    assign up_ok[x]     = (any_up && skew_v) || (up_ready[Y] && skew_v);
+    // Initial link up and unfold alignment both require fresh receive skew (DL 2.8, 2.8.4). Not while the PL in
+    // DL Up has a fault: it receives no DL flits to be ordered with and maybe no AM, and this PL must take over
+    // before the fault delay ends the link (2.9.4.1, dl_notes D27).
+    assign up_ok[x]     = any_up ? skew_v || rs_fault[Y] : up_ready[Y] && skew_v;
     dl_link #(.FAULT_DELAY(FAULT_DELAY), .FLIT_TIME(FLIT_TIME), .LF_HOLD(LF_HOLD)) u_link (
         .clk, .rst_n, .fw_enable(fw_enable[x]), .auto_nop(auto_nop[x]), .up_ok(up_ok[x]),
         .le_flit(le_flit[x]), .le_good(le_good[x]), .le_idle(le_idle[x]), .le_rf(le_rf[x]), .le_lf(le_lf[x]),
-        .le_ctrl(le_ctrl[x]), .le_pwrdn(le_pwrdn[x]), .nop_sent(nop_sent[x]), .timed_out, .contain(contain_all), .uerr,
+        .le_ctrl(le_ctrl[x]), .le_pwrdn(le_pwrdn[x]), .nop_sent(nop_sent[x]), .timed_out,
+        .contain(contain_all || up_drop), .uerr(uerr || idle_hold[x]),
         .pwr_go(pwr_go[x]), .pwr_rx_ok(pwr_rx_ok[x]), .unfold, .recover(recover[x]),
         .state(st[x]), .active(active[x]), .flush(sflush[x]), .up_ready(up_ready[x]), .up_start(up_start[x]),
         .rs_fault(rs_fault[x]), .pwrdn(pwrdn[x]), .pl_off(pl_off[x])
     );
-    // a PwrDn exit by unfold or recovery lets the next DL Idle go on to DL NOP by itself (dl_notes D21)
+    // a PwrDn exit by unfold, or by recovery if enabled, lets the first DL Idle after it (only that one) go on to
+    // DL NOP by itself (2.7.1.2, dl_notes D21)
     always_ff @(posedge clk) begin
-      if (!rst_n) pex_q[x] <= 1'b0;
-      else if (st[x] == S_PWR && (unfold || recover[x])) pex_q[x] <= 1'b1;
-      else if (st[x] == S_NOP) pex_q[x] <= 1'b0;
+      if (!rst_n) begin
+        pex_q[x]  <= 1'b0;
+        idle_q[x] <= 1'b0;
+      end else begin
+        idle_q[x] <= st[x] == S_IDLE;
+        if (st[x] == S_PWR && (unfold || recover[x])) pex_q[x] <= unfold || cfg_recover_en;
+        else if (idle_q[x] && st[x] != S_IDLE) pex_q[x] <= 1'b0;
+      end
     end
   end
   assign sub_state    = st;
   assign tx_dp_active = active;
   assign tx_dp_pwrdn  = pwrdn;
 
-  logic any_up_q;
   always_ff @(posedge clk) begin
     if (!rst_n) any_up_q <= 1'b0;
     else any_up_q <= any_up;

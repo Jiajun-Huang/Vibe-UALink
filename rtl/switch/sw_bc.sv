@@ -478,11 +478,11 @@ module sw_bc
   logic [3:0]    est_q;
   logic [9:0]    eacc_q;
   logic [56:0]   eaddr_q;
-  logic [N-1:0]  pend_q;
+  logic [N-1:0]  pend_q;            // reads sent and not answered yet
   logic [GW-1:0] wj_q;
   logic [1:0]    wk_q;
   logic [2:0]    wb_q;              // 0 header, 1..4 data beats
-  logic [8:0]    wn_q;              // write Responses received
+  logic [N-1:0][3:0] wpend_q;       // writes sent and not answered yet, {member, k}
   // status write
   sk_e           sk_q;
   logic [56:0]   sa_q;
@@ -555,7 +555,6 @@ module sw_bc
   logic [GW:0]   fm_nx;
   logic          fm_last, rd_last, wr_last;
   logic [GW-1:0] fm;
-  logic [8:0]    wexp;              // write Responses of a block
   logic [1:0]    bo;                // data beat of a write
   always_comb begin
     rd_nx   = next_bit(rd_set, int'(wj_q));
@@ -565,12 +564,10 @@ module sw_bc
     fm_last = 1'b1;
     rd_last = 1'b1;
     wr_last = 1'b1;
-    wexp    = '0;
     for (int j = 0; j < N; j++) begin
       if (rd_set[j] && j > int'(fm)) fm_last = 1'b0;
       if (rd_set[j] && j > int'(rd_nx[GW-1:0])) rd_last = 1'b0;
       if (wr_set[j] && j > int'(wr_nx[GW-1:0])) wr_last = 1'b0;
-      if (wr_set[j]) wexp = wexp + {6'd0, x_out_blks};
     end
     bo = wb_q[1:0] - 2'd1;
   end
@@ -604,7 +601,7 @@ module sw_bc
   logic x_pop;                      // Control Block taken
   assign x_pop = x_q == X_IDLE && !dq_rdy && sjn_q == '0 && cb_v;
 
-  // response matching
+  // response matching: a Response belongs to a Request that was sent and is not answered yet
   logic          rd_hit, wr_hit, st_hit;
   logic [GW-1:0] rj, wj, rd_src_exp;
   logic [1:0]    wk;
@@ -612,10 +609,10 @@ module sw_bc
   assign wj         = wr_in.tag[GW+1:2];
   assign wk         = wr_in.tag[1:0];
   assign rd_src_exp = x_desc.rd_from_req ? c_q.ports[x_rj] : c_q.ports[rj];
-  assign rd_hit     = rd_in_valid && x_q == X_RW && rd_in.tag[10:9] == 2'd1 && int'(rd_in.tag[8:0]) < N &&
+  assign rd_hit     = rd_in_valid && rd_in.tag[10:9] == 2'd1 && int'(rd_in.tag[8:0]) < N &&
                       pend_q[rj] && rd_in_src == rd_src_exp;
-  assign wr_hit     = wr_in_valid && x_q == X_WW && wr_in.tag[10:9] == 2'd2 && int'(wr_in.tag[8:2]) < N &&
-                      wr_set[wj] && wr_in_src == c_q.ports[wj] && {1'b0, wk} < x_out_blks;
+  assign wr_hit     = wr_in_valid && wr_in.tag[10:9] == 2'd2 && int'(wr_in.tag[8:2]) < N &&
+                      wpend_q[wj][wk] && wr_in_src == c_q.ports[wj];
   assign st_hit     = wr_in_valid && x_q == X_SW && wr_in.tag[10:9] == 2'd3 && wr_in_src == sp_q;
   assign rd_in_ready = 1'b1;
   assign wr_in_ready = 1'b1;
@@ -801,7 +798,7 @@ module sw_bc
       wj_q      <= '0;
       wk_q      <= '0;
       wb_q      <= '0;
-      wn_q      <= '0;
+      wpend_q   <= '0;
       sk_q      <= K_SJ;
       sa_q      <= '0;
       sd16_q    <= '0;
@@ -828,6 +825,27 @@ module sw_bc
       else if ((i_sj && a_code != 4'd0) || x_fail_ev) fail_cnt <= sat_inc(fail_cnt);
       if ((rd_in_valid && !rd_hit && rd_in.last) || (wr_in_valid && !wr_hit && !st_hit))
         stray_cnt <= sat_inc(stray_cnt);
+      // Responses are taken as they come: a member can answer while the engine still sends to the others
+      if (rd_hit) begin
+        if (rd_in.status != 4'd0 && !ev_q) begin
+          ev_q    <= 1'b1;
+          ew_q    <= 1'b0;
+          est_q   <= rd_in.status;
+          eacc_q  <= x_desc.rd_from_req ? x_req : 10'(rj);
+          eaddr_q <= rj_a;
+        end
+        if (rd_in.last) pend_q[rj] <= 1'b0;
+      end
+      if (wr_hit) begin
+        wpend_q[wj][wk] <= 1'b0;
+        if (wr_in.status != 4'd0 && !ev_q) begin
+          ev_q    <= 1'b1;
+          ew_q    <= 1'b1;
+          est_q   <= wr_in.status;
+          eacc_q  <= 10'(wj);
+          eaddr_q <= amask(out_cur_q + {47'd0, wk, 8'd0}, x_base, am);
+        end
+      end
       case (x_q)
         X_IDLE: begin
           wb_q <= '0;
@@ -874,27 +892,17 @@ module sw_bc
           in_row_q  <= x_base + {1'b0, c_q.ioff, 8'd0};
           out_cur_q <= x_base + {1'b0, c_q.ooff, 8'd0};
           out_row_q <= x_base + {1'b0, c_q.ooff, 8'd0};
-          pend_q    <= rd_set;
           wj_q      <= '0;
           x_q       <= sq_de_q[cp_q][c_q.sq] ? X_FIN : X_RD;
         end
         X_RD: begin
           if (rq_out_ready) begin
+            pend_q[rd_nx[GW-1:0]] <= 1'b1;
             wj_q <= rd_nx[GW-1:0] + GW'(1);
             if (rd_last) x_q <= X_RW;
           end
         end
         X_RW: begin
-          if (rd_hit) begin
-            if (rd_in.status != 4'd0 && !ev_q) begin
-              ev_q    <= 1'b1;
-              ew_q    <= 1'b0;
-              est_q   <= rd_in.status;
-              eacc_q  <= x_desc.rd_from_req ? x_req : 10'(rj);
-              eaddr_q <= rj_a;
-            end
-            if (rd_in.last) pend_q[rj] <= 1'b0;
-          end
           if (pend_q == '0) begin
             fe_q     <= '0;
             fj_q     <= '0;
@@ -943,31 +951,19 @@ module sw_bc
               wb_q <= wb_q + 3'd1;
             end else begin
               wb_q <= '0;
+              wpend_q[wr_nx[GW-1:0]][wk_q] <= 1'b1;
               if ({1'b0, wk_q} != x_out_blks - 3'd1) begin
                 wk_q <= wk_q + 2'd1;
               end else begin
                 wk_q <= '0;
                 wj_q <= wr_nx[GW-1:0] + GW'(1);
-                if (wr_last) begin
-                  wn_q <= '0;
-                  x_q  <= X_WW;
-                end
+                if (wr_last) x_q <= X_WW;
               end
             end
           end
         end
         X_WW: begin
-          if (wr_hit) begin
-            wn_q <= wn_q + 9'd1;
-            if (wr_in.status != 4'd0 && !ev_q) begin
-              ev_q    <= 1'b1;
-              ew_q    <= 1'b1;
-              est_q   <= wr_in.status;
-              eacc_q  <= 10'(wj);
-              eaddr_q <= amask(out_cur_q + {47'd0, wk, 8'd0}, x_base, am);
-            end
-          end
-          if (wn_q == wexp) x_q <= X_NB;
+          if (wpend_q == '0) x_q <= X_NB;
         end
         X_NB: begin
           if (ev_q || (xx_q == x_n && yy_q == y_n)) begin
@@ -978,7 +974,6 @@ module sw_bc
           end else begin
             b_q     <= b_q + 32'd1;
             rs_rk_q <= ({1'b0, rs_rk_q} + (GW+1)'(1) == x_nmem) ? '0 : rs_rk_q + GW'(1);
-            pend_q  <= rd_set;
             wj_q    <= '0;
             x_q     <= X_RD;
             if (xx_q == x_n) begin

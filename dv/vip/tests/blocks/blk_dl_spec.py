@@ -168,8 +168,8 @@ async def dl_link_lf_hold(dut):
 
 
 # ====================================================================== 3. dl_resil PL-ID & unfold skew
-async def dl_resil_spec(dut):
-    """DL 2.7.4.2 & 2.8.4: duplicate PL-ID containment and fresh skew requirement after unfold."""
+async def _resil_up(dut, recover_en=1):
+    """Reset, then bring both PLs of dl_resil to DL Up. Returns the beats of a good NOP flit."""
     await _init_clk_rst(dut, (
         "tx_slot", "tx_pd_ready", "tx_pd_flit_start", "tx_pd_group_start",
         "rx_slot", "rx_pd_valid", "rx_pd_flit_start", "rx_pd_data", "rx_pd_data_err", "rx_pd_link_event",
@@ -177,7 +177,7 @@ async def dl_resil_spec(dut):
         "timed_out", "contain", "uerr", "fw_enable", "pwr_go", "unfold", "cfg_recover_en",
     ))
     dut.c_ev_rdy.value = 1
-    dut.cfg_recover_en.value = 1
+    dut.cfg_recover_en.value = recover_en
 
     # Bring both PLs from S_FAULT -> S_IDLE -> S_NOP -> S_UP with EV_AM0 on PL0 and EV_AM1 on PL1
     await ClockCycles(dut.clk, 50)
@@ -218,6 +218,12 @@ async def dl_resil_spec(dut):
     await ClockCycles(dut.clk, 6)
     await FallingEdge(dut.clk)
     assert int(dut.c_state.value) == 3, f"expected both PLs S_UP, sub_state={int(dut.sub_state.value):#x}"
+    return nop_b
+
+
+async def dl_resil_spec(dut):
+    """DL 2.7.4.2 & 2.8.4: duplicate PL-ID containment and fresh skew requirement after unfold."""
+    nop_b = await _resil_up(dut)
 
     # Part A (DL 2.8.4): Fold PL1 -> S_PWR, then unfold PL1 -> S_FAULT -> S_IDLE -> S_NOP.
     # Without a fresh AM/RAM pair, PL1 must NOT jump back to S_UP using stale pre-fold skew!
@@ -286,6 +292,74 @@ async def dl_resil_spec(dut):
     await FallingEdge(dut.clk)
     assert int(dut.c_state.value) == 1, \
         f"DL 2.7.4.2: duplicate PL-ID did not trigger containment to DL Idle (c_state={int(dut.c_state.value)})"
+
+
+def _sub(dut, x):
+    return (int(dut.sub_state.value) >> (3 * x)) & 7
+
+
+async def _local_fault(dut, pl, cycles):
+    """Hold a Local Fault on one PL, in its receive slots."""
+    for c in range(cycles):
+        dut.rx_slot.value = 1 << (c % 2)
+        dut.rx_pd_link_event.value = 0xF if c % 2 == pl else 0
+        await FallingEdge(dut.clk)
+    dut.rx_slot.value = 1 << pl          # the PL's next slot reports no fault
+    dut.rx_pd_link_event.value = 0
+    await FallingEdge(dut.clk)
+    dut.rx_slot.value = 0
+
+
+async def dl_resil_idle_once(dut):
+    """DL 2.7.1.2: without firmware, DL Idle -> DL NOP is allowed only the first time DL Idle is entered after
+    DL PwrDn. PL1 faults in its first DL Idle cycle; the second time it must wait for the firmware."""
+    await _resil_up(dut)
+    dut.pwr_go.value = 0b10
+    await FallingEdge(dut.clk)
+    dut.pwr_go.value = 0
+    dut.unfold.value = 1
+    await FallingEdge(dut.clk)
+    dut.unfold.value = 0
+    for _ in range(100):
+        if _sub(dut, 1) == 1:
+            break
+        await FallingEdge(dut.clk)
+    assert (_sub(dut, 0), _sub(dut, 1)) == (3, 1), f"setup: sub_state={int(dut.sub_state.value):#o}"
+    dut.rx_slot.value = 0b10
+    dut.rx_pd_link_event.value = 0xF     # Local Fault on PL1
+    await FallingEdge(dut.clk)
+    assert _sub(dut, 1) == 0, "setup: PL1 did not go to DL Fault"
+    dut.rx_pd_link_event.value = 0
+    await FallingEdge(dut.clk)
+    dut.rx_slot.value = 0
+    await ClockCycles(dut.clk, 60)
+    await FallingEdge(dut.clk)
+    assert _sub(dut, 0) == 3, "setup: PL0 left DL Up"
+    assert _sub(dut, 1) == 1, \
+        f"DL 2.7.1.2: second DL Idle since DL PwrDn, no firmware enable, but PL1 went on to state {_sub(dut, 1)}"
+
+
+async def dl_resil_pwrdn_exit(dut):
+    """DL 2.7.1.5, 2.9.4: PL1 leaves DL PwrDn when the active PL0 indicates a fault, whatever cfg_recover_en is.
+    2.7.1.2: that bit only allows the DL Idle -> DL NOP step without firmware."""
+    await _resil_up(dut, recover_en=0)
+    dut.pwr_go.value = 0b10
+    await FallingEdge(dut.clk)
+    dut.pwr_go.value = 0
+    await ClockCycles(dut.clk, 4)
+    await FallingEdge(dut.clk)
+    assert (_sub(dut, 0), _sub(dut, 1)) == (3, 4), f"setup: sub_state={int(dut.sub_state.value):#o}"
+    await _local_fault(dut, 0, 10)       # shorter than FAULT_DELAY: PL0 stays in DL Up
+    assert _sub(dut, 0) == 3, "setup: PL0 left DL Up"
+    assert _sub(dut, 1) != 4, "DL 2.7.1.5: PL1 stayed in DL PwrDn although the active PL indicated a fault"
+    await ClockCycles(dut.clk, 60)
+    await FallingEdge(dut.clk)
+    assert _sub(dut, 1) == 1, f"DL 2.7.1.2: PL1 in state {_sub(dut, 1)}, expected DL Idle: recovery is not enabled"
+    dut.fw_enable.value = 0b10
+    await FallingEdge(dut.clk)
+    dut.fw_enable.value = 0
+    await FallingEdge(dut.clk)
+    assert _sub(dut, 1) == 2, "firmware could not take PL1 from DL Idle to DL NOP"
 
 
 # ====================================================================== 4. ualink_dl transmitter pacing (DL 2.5)
@@ -371,6 +445,16 @@ class DlLinkLfHoldTest(BlockTest):
 @pyuvm.test()
 class DlResilSpecTest(BlockTest):
     BODY = staticmethod(dl_resil_spec)
+
+
+@pyuvm.test()
+class DlResilIdleOnceTest(BlockTest):
+    BODY = staticmethod(dl_resil_idle_once)
+
+
+@pyuvm.test()
+class DlResilPwrDnExitTest(BlockTest):
+    BODY = staticmethod(dl_resil_pwrdn_exit)
 
 
 @pyuvm.test()
