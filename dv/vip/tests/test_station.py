@@ -9,6 +9,7 @@ from ualink.upli.credit import port_capacity, sv_bufs
 from port_bufs import NEED, tables
 from srcs import STATION_PARAMS, TB, accel_src, phy_src, station_rs_src, station_src
 from ualink_vip import sim
+from ualink_vip.known import known_failure
 
 HERE = sim.Path(__file__).resolve().parent
 TRAFFIC = ["StationCleanTest", "StationMixTest", "StationAtomicTest", "StationLossyTest", "StationLocalFaultTest"]
@@ -130,6 +131,27 @@ def test_accel(np):
     """ualink_accel managed by register-level firmware only: registers, parity poison, Drop Mode."""
     run("tb_accel", accel_src(), "accel_tests", f"vip_accel_np{np}", "accel",
         ["AccelTrafficTest", "AccelPoisonTest", "AccelCtlErrTest"], NUM_PORTS=np)
+
+
+def run_lost(name, test):
+    run("tb_accel", accel_src(), "lost_beat_tests", f"vip_accel_{name}", "accel", [test], NUM_PORTS=1)
+
+
+@pytest.mark.parametrize("name, test", [("clear", "LostReqClearTest"), ("reset", "LostReqResetTest")], ids=["clear", "reset"])
+@known_failure(78, r"UPLI-WBE-1|UPLI-ORD-1|SYS-LINK-2")
+def test_accel_lost_req(name, test):
+    """CS 3.1.4: after a write Request lost to a parity error no later write arrives with its data."""
+    run_lost(f"lost_req_{name}", test)
+
+
+def test_accel_lost_req_drop():
+    """The same up to Drop Mode: nothing arrives with wrong data."""
+    run_lost("lost_req_drop", "LostReqDropTest")
+
+
+def test_accel_no_loss_reset():
+    """Control: link reset and recovery by firmware without a lost Request."""
+    run_lost("no_loss_reset", "NoLossResetTest")
 
 
 def test_accel_sec():
