@@ -1,24 +1,87 @@
 # UPLI receive channel (spec 2.6): unbounded proof (k-induction) and reachability covers.
+# any: free buffer counts per port and class, so every NUM_VC and every mix that fits the FIFO: pN = N ports with a
+#      FIFO of 8, dN = a FIFO of N (d16 with the station's 8-bit counters).
+# ill: the same with illegal beats.
+# vcN: NUM_VC = N with pool and VC credits; _vconly / _poolonly: without the other kind. They also prove the reset
+#      state that the any and ill tasks start from.
 # Run from the repo root ([files] paths are repo-relative): make formal
 
 [tasks]
-prove_p1 prove p1
-cover_p1 cover p1
-prove_p4 prove p4
+prove_any_p1 prove
+prove_any_p2 prove
+prove_any_p4 prove
+prove_any_d2 prove
+prove_any_d4 prove
+prove_any_d16 prove
+prove_ill_p1 prove
+prove_ill_p2 prove
+prove_ill_p4 prove
+cover_any_p1 cover
+cover_ill_p2 cover
+prove_vc0 prove
+prove_vc1 prove
+prove_vc2 prove
+prove_vc3 prove
+prove_vc4 prove
+prove_vc1_vconly prove
+prove_vc2_vconly prove
+prove_vc3_vconly prove
+prove_vc4_vconly prove
+prove_vc4_poolonly prove
+cover_vc0 cover
+cover_vc1 cover
+cover_vc2 cover
+cover_vc3 cover
+cover_vc4 cover
+cover_vc1_vconly cover
+cover_vc2_vconly cover
+cover_vc3_vconly cover
+cover_vc4_vconly cover
+cover_vc4_poolonly cover
 
 [options]
 prove: mode prove
-prove: depth 6
+prove: depth 2
 cover: mode cover
 cover: depth 24
+cover: vcd off
 
 [engines]
 smtbmc bitwuzla
 
 [script]
 plugin -i slang
-p1: read_slang -G NUM_PORTS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
-p4: read_slang -G NUM_PORTS=4 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_any_p1: read_slang -G NUM_PORTS=1 -G ANY=1 -G POOL_BUFS=8 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_any_p2: read_slang -G NUM_PORTS=2 -G ANY=1 -G POOL_BUFS=8 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_any_p4: read_slang -G NUM_PORTS=4 -G ANY=1 -G POOL_BUFS=8 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_any_d2: read_slang -G NUM_PORTS=2 -G ANY=1 -G POOL_BUFS=2 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_any_d4: read_slang -G NUM_PORTS=2 -G ANY=1 -G POOL_BUFS=4 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_any_d16: read_slang -G NUM_PORTS=1 -G ANY=1 -G POOL_BUFS=16 -G VC_BUFS=0 -G CNT_W=8 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_ill_p1: read_slang -G NUM_PORTS=1 -G ANY=1 -G ILLEGAL=1 -G POOL_BUFS=8 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_ill_p2: read_slang -G NUM_PORTS=2 -G ANY=1 -G ILLEGAL=1 -G POOL_BUFS=8 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_ill_p4: read_slang -G NUM_PORTS=4 -G ANY=1 -G ILLEGAL=1 -G POOL_BUFS=8 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_any_p1: read_slang -G NUM_PORTS=1 -G ANY=1 -G POOL_BUFS=8 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_ill_p2: read_slang -G NUM_PORTS=2 -G ANY=1 -G ILLEGAL=1 -G POOL_BUFS=8 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc0: read_slang -G NUM_PORTS=2 -G NUM_VC=0 -G POOL_BUFS=4 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc1: read_slang -G NUM_PORTS=2 -G NUM_VC=1 -G POOL_BUFS=3 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc2: read_slang -G NUM_PORTS=2 -G NUM_VC=2 -G POOL_BUFS=2 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc3: read_slang -G NUM_PORTS=2 -G NUM_VC=3 -G POOL_BUFS=2 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc4: read_slang -G NUM_PORTS=2 -G NUM_VC=4 -G POOL_BUFS=2 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc1_vconly: read_slang -G NUM_PORTS=2 -G NUM_VC=1 -G POOL_BUFS=0 -G VC_BUFS=4 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc2_vconly: read_slang -G NUM_PORTS=2 -G NUM_VC=2 -G POOL_BUFS=0 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc3_vconly: read_slang -G NUM_PORTS=2 -G NUM_VC=3 -G POOL_BUFS=0 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc4_vconly: read_slang -G NUM_PORTS=2 -G NUM_VC=4 -G POOL_BUFS=0 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_vc4_poolonly: read_slang -G NUM_PORTS=2 -G NUM_VC=4 -G POOL_BUFS=5 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc0: read_slang -G NUM_PORTS=1 -G NUM_VC=0 -G POOL_BUFS=4 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc1: read_slang -G NUM_PORTS=1 -G NUM_VC=1 -G POOL_BUFS=3 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc2: read_slang -G NUM_PORTS=1 -G NUM_VC=2 -G POOL_BUFS=2 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc3: read_slang -G NUM_PORTS=1 -G NUM_VC=3 -G POOL_BUFS=2 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc4: read_slang -G NUM_PORTS=1 -G NUM_VC=4 -G POOL_BUFS=2 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc1_vconly: read_slang -G NUM_PORTS=1 -G NUM_VC=1 -G POOL_BUFS=0 -G VC_BUFS=4 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc2_vconly: read_slang -G NUM_PORTS=1 -G NUM_VC=2 -G POOL_BUFS=0 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc3_vconly: read_slang -G NUM_PORTS=1 -G NUM_VC=3 -G POOL_BUFS=0 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc4_vconly: read_slang -G NUM_PORTS=1 -G NUM_VC=4 -G POOL_BUFS=0 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_vc4_poolonly: read_slang -G NUM_PORTS=1 -G NUM_VC=4 -G POOL_BUFS=5 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
 prep -top fv_upli_in_chan
 
 [files]
