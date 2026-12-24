@@ -34,7 +34,7 @@ Synthesizable SystemVerilog RTL implementation and full-stack `pyuvm` verificati
 
 - **Known bugs** are tracked as [issues labelled `bug`](https://github.com/Jiajun-Huang/Vibe-UALink/issues?q=is%3Aissue+is%3Aopen+label%3Abug). The tests that show them are on `main`, marked as known failures.
 - **Vendor-defined Block Collective types** other than `0x70-0x73` / `0xF0-0xF3` are refused as invalid.
-- **UALinkSec**: two peer accelerators per port, at most two transactions inside a GCM engine. The switch's INC security configuration (CS 8.6) is a port of `ualink_switch`; the switch has no register space. The IV / KDF port field of accelerator-switch links is an interpretation (`docs/spec_notes/sec_notes.md` S12).
+- **UALinkSec**: two peer accelerators per port, at most two transactions inside a GCM engine. The switch's INC security configuration (CS 8.6) is a port of `ualink_switch`; the switch has no register space. The IV / KDF port field of accelerator-switch links is an interpretation, confirmed by the project owner (`docs/spec_notes/sec_notes.md` S12).
 - **Switch**: one receive queue per link (no virtual output queues), strict ordering only.
 - **Switch RAS**: `ualink_switch` has no TL Drop Mode yet.
 - **SerDes & multi-lane PCS**: Single PCS lane per PL with a 544-bit PMA channel model (no analog SerDes or multi-lane distribution).
