@@ -88,7 +88,8 @@ def run(top, sources, module, name, params=None, env=None, testcase=None, test_d
         if log:
             text = log.read_text(errors="replace")
             print(text)
-            failed += [("assertion", line) for line in re.findall(r"%Error:.*Assertion failed.*", text)]
+            if stop := re.search(r"%Error:.*Assertion failed.*", text):      # name it instead of "ended prematurely"
+                failed = [(name, stop[0] if "ended prematurely" in msg else msg) for name, msg in failed]
         if failed:
             raise SimFailure(failed) from e
         raise
