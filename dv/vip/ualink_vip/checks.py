@@ -69,6 +69,7 @@ RULES = {
     "TL-FLIT-1": ("5.1-5.9, 8.5", "every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules"),
     "TL-INIT-1": ("5.8, Table 5-4", "every TL message has a defined type and INIT_CREDIT_DONE precedes transactions"),
     "TL-FC-1": ("5.8", "every TL flow-control field grants a positive count to a legal credit class and VC"),
+    "TL-SHARED-1": ("5.8", "a TL that advertises Shared Data Buffer mode holds its pool data credits as either kind"),
     "TL-RXERR-1": ("5.3", "after an error on the TL Rx interface no received TL flit is forwarded"),
     "TL-DRAIN-1": ("5.1-5.3", "at end of test no partial multi-half-flit TL request or response remains open"),
     # UALinkSec wire protocol (CS 8.5)

@@ -94,6 +94,15 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+@pytest.mark.parametrize("test", ["SharedBufferRx", "SharedBufferRxWrites"])
+@known_failure(26, r"TL-SHARED-1.*32 beats sent")
+def test_tl_shared_data_rx(test):
+    """CS 5.8: the receive buffers behind the credits of Shared Data Buffer mode."""
+    run("ualink_tl", TL_SRC, "blk_tl_shared_rx", f"blk_tl_{test}",
+        dict(REQ_Q=8, RSP_Q=8, REQ_DATA=16, RSP_DATA=16, SHARED_DATA_BUF=1),
+        testcase=[f"{test}Test"])
+
+
 @pytest.mark.parametrize("test", ["RxStopAfterError", "RspOverflow"])
 @known_failure(15, r"TL-RXERR-1.*forwarded after the error")
 def test_tl_rx_stop_after_error(test):
