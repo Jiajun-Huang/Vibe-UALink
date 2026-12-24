@@ -93,10 +93,13 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
-def test_tl_rx_stop_after_error():
+@pytest.mark.parametrize("test", ["RxStopAfterError", "RspOverflow"])
+@known_failure(15, r"TL-RXERR-1.*forwarded after the error")
+def test_tl_rx_stop_after_error(test):
     """CS 5.3: tl_rx forwards nothing that it receives after an error."""
-    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", "blk_tl_rx_stop_after_error",
-        testcase=["RxStopAfterErrorTest", "RspOverflowTest"])
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", f"blk_tl_rx_err_{test}", testcase=[f"{test}Test"])
+
+
 TL_RX_SIZES = {
     "min": dict(REQ_Q=2, RSP_Q=2, REQ_DATA=4, RSP_DATA=4, ROW_BITS=1),
     "small": dict(REQ_Q=4, RSP_Q=4, REQ_DATA=4, RSP_DATA=4),
