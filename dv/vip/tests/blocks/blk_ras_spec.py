@@ -14,6 +14,12 @@ from ualink_vip.block import BlockTest
 
 EN, CLR, AS_CTL, CTL_ERR = 32, 16, 8, 4                         # ras_pkg::ras_ctl_t
 IRQ_SEC, IRQ_TL, IRQ_RS = 1 << 6, 1 << 7, 1 << 8
+STATION_INS = ["o_orig_clk_req", "o_orig_clk_ack", "o_req_vld", "o_req", "o_orig_vld", "o_orig", "o_rd_cr", "o_wr_cr",
+               "c_comp_clk_req", "c_comp_clk_ack", "c_req_cr", "c_orig_cr", "c_rd_vld", "c_rd", "c_wr_vld", "c_wr",
+               "tx_pd_ready", "tx_pd_port_id", "tx_pd_flit_start", "tx_pd_group_start", "rx_pd_valid",
+               "rx_pd_port_id", "rx_pd_flit_start", "rx_pd_data", "rx_pd_data_err", "rx_pd_link_event",
+               "dl_fw_enable", "dl_err_inject", "lw_req", "lw_tgt", "lw_prio", "lw_lock_clr", "cfg_recover_en",
+               "cfg_dev_id", "ras_ctl", "sec_cfg"]
 
 
 async def reset(dut, zero):
@@ -100,13 +106,7 @@ async def station_ctl_err_again(dut, chk):
     """ras_notes A4, A7: the station's own UPLI checks are Control Errors that enter Drop Mode; firmware leaves
     it with ras_clr. The next Control Error must enter Drop Mode again (CS 3.1.4.2), also of the same kind:
     here a response beat outside its port's TDM slot (NUM_PORTS = 2)."""
-    ins = ["o_orig_clk_req", "o_orig_clk_ack", "o_req_vld", "o_req", "o_orig_vld", "o_orig", "o_rd_cr", "o_wr_cr",
-           "c_comp_clk_req", "c_comp_clk_ack", "c_req_cr", "c_orig_cr", "c_rd_vld", "c_rd", "c_wr_vld", "c_wr",
-           "tx_pd_ready", "tx_pd_port_id", "tx_pd_flit_start", "tx_pd_group_start", "rx_pd_valid",
-           "rx_pd_port_id", "rx_pd_flit_start", "rx_pd_data", "rx_pd_data_err", "rx_pd_link_event",
-           "dl_fw_enable", "dl_err_inject", "lw_req", "lw_tgt", "lw_prio", "lw_lock_clr", "cfg_recover_en",
-           "cfg_dev_id", "ras_ctl", "sec_cfg"]
-    await reset(dut, ins)
+    await reset(dut, STATION_INS)
     dut.ras_ctl.value = EN
     await ClockCycles(dut.clk, 10)
     await FallingEdge(dut.clk)
@@ -134,6 +134,60 @@ async def station_ctl_err_again(dut, chk):
             await FallingEdge(dut.clk)
             if stat(dut, "ras_stat")["drop"]:
                 chk.fail("RAS-DROP-1", f"Drop Mode not left with ras_clr after violation {i} on {vld}")
+
+
+async def station_credit_err_again(dut, chk):
+    """CS 2.6, 3.1.2, 3.1.4: a beat without a credit and a credit return beyond the counter are UPLI Protocol
+    Errors, handled as Control Errors: Drop Mode every time. The bad beat is dropped and used no credit, so none is
+    returned for it: VC 0 of port 0 keeps its one write response credit (UPLI_WR_VC = 1, NUM_PORTS = 2)."""
+    await reset(dut, STATION_INS)
+    dut.ras_ctl.value = EN
+    dut.c_comp_clk_req.value = dut.c_comp_clk_ack.value = 1
+    vc0 = 0
+
+    async def step(wr=0, ret=0):
+        """One cycle; counts the credits returned for write responses on VC 0 of port 0 (upli_credit_t)."""
+        nonlocal vc0
+        dut.c_wr_vld.value, dut.c_req_cr.value = wr, ret
+        await FallingEdge(dut.clk)
+        c = int(dut.c_wr_cr.value)
+        if c >> 20 & 1 and not c >> 16 & 1 and c >> 8 & 3 == 0:
+            vc0 += (c & 3) + 1
+
+    async def clear():
+        for _ in range(10):
+            await step()
+        dut.ras_ctl.value = EN | CLR
+        await step()
+        dut.ras_ctl.value = EN
+        await step()
+        if stat(dut, "ras_stat")["drop"]:
+            chk.fail("RAS-DROP-1", "Drop Mode not left with ras_clr")
+
+    for _ in range(40):
+        await step()
+    assert vc0 == 1 and not stat(dut, "ras_stat")["drop"]
+    for i in range(1, 4):                            # every loop is an even number of cycles: port 0 keeps its slot
+        await step(wr=1)                             # c_wr = 0: port 0, VC 0, on its VC credit
+        await step()
+        await step(wr=1)                             # the credit is not back yet
+        s = stat(dut, "ras_stat")
+        dut._log.info(f"beat without a credit {i}: {s}, upli_err {int(dut.upli_err.value):#04x}")
+        if s["drop"] != 0b11 or not s["ctl_err"]:
+            chk.fail("RAS-DROP-1", f"beat without a credit, number {i}, did not enter Drop Mode: {s}")
+        await step()
+        await clear()
+        if vc0 != 1 + i:
+            chk.fail("UPLI-CR-1", f"{vc0 - 1} credits returned for {i} credited beats")
+    ret = 1 << 20 | 1 << 16 | 3                      # 4 pool credits to port 0
+    for i in range(1, 4):
+        for _ in range(70 if i == 1 else 1):         # the 8-bit counter is full after 63 returns
+            await step(ret=ret)
+        s = stat(dut, "ras_stat")
+        dut._log.info(f"excess credit return {i}: {s}, upli_err {int(dut.upli_err.value):#04x}")
+        if s["drop"] != 0b11 or not s["ctl_err"]:
+            chk.fail("RAS-DROP-1", f"excess credit return {i} did not enter Drop Mode: {s}")
+        await clear()
 
 
 async def csr_irq_again(dut, chk):
@@ -189,6 +243,11 @@ class RasClearPoisonTest(BlockTest):
 @pyuvm.test()
 class StationCtlErrAgainTest(BlockTest):
     BODY = staticmethod(station_ctl_err_again)
+
+
+@pyuvm.test()
+class StationCreditErrAgainTest(BlockTest):
+    BODY = staticmethod(station_credit_err_again)
 
 
 @pyuvm.test()
