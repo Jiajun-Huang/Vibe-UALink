@@ -92,6 +92,48 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+TL_RX_SIZES = {
+    "min": dict(REQ_Q=2, RSP_Q=2, REQ_DATA=4, RSP_DATA=4, ROW_BITS=1),
+    "small": dict(REQ_Q=4, RSP_Q=4, REQ_DATA=4, RSP_DATA=4),
+    "default": dict(),
+    "big_auth_src": dict(REQ_Q=16, RSP_Q=32, REQ_DATA=64, RSP_DATA=64, ROW_BITS=10, AUTH=1, CACHE_BY_SRC=1),
+}
+TL_TX_CFG = {
+    "default": dict(),
+    "auth_src": dict(AUTH=1, ROW_BITS=10, CACHE_BY_SRC=1),
+    "backoff": dict(MAX_UNC_REQ=1, MAX_CMP_REQ=2, MAX_UNC_RSP=1, MAX_CMP_RSP=3, MAX_FC=2),
+    "no_cache": dict(USE_ADDR_CACHE=0),
+}
+CREDIT_KINDS = ["pool", "vc", "thin", ""]     # pool only, VC only, VCs short of data credits, random per class
+
+
+@pytest.mark.parametrize("seed,kind", list(enumerate(CREDIT_KINDS, 1)))
+@pytest.mark.parametrize("cfg", TL_TX_CFG)
+def test_tl_tx_random_credits(cfg, seed, kind):
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_rand", f"blk_tl_tx_rand_{cfg}", TL_TX_CFG[cfg],
+        dict(SEED=str(seed), CREDIT_KIND=kind), testcase=["TxRandTest"])
+
+
+@pytest.mark.parametrize("seed,kind", list(enumerate(CREDIT_KINDS, 1)))
+@pytest.mark.parametrize("size", ["small", "default", "big_auth_src"])
+def test_tl_rx_random_credits(size, seed, kind):
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rand", f"blk_tl_rx_rand_{size}", TL_RX_SIZES[size],
+        dict(SEED=str(seed), CREDIT_KIND=kind), testcase=["RxRandTest"])
+
+
+@pytest.mark.parametrize("auth", [0, 1])
+def test_tl_packing_efficiency(auth):
+    """Tables 5-18 to 5-21, and 64 to 256 byte reads / writes against the best packing the spec allows."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_perf", f"blk_tl_perf_auth{auth}",
+        dict(REQ_DEPTH=32, ORIG_DEPTH=64, RSP_DEPTH=32, RD_DEPTH=64, AUTH=auth), testcase=["PackingTest"])
+
+
+@pytest.mark.parametrize("size", TL_RX_SIZES)
+def test_tl_rx_queues_full(size):
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rand", f"blk_tl_rx_full_{size}", TL_RX_SIZES[size],
+        testcase=["RxFullTest"])
+
+
 def test_dl_pair():
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))
@@ -192,6 +234,29 @@ def test_upli_credit(name, params, tests):
     """UPLI credit sender / receiver, connection handshake and TDM (formal: flows/oss/formal fv_upli_credit)."""
     run("tb_upli_credit", UPLI_CREDIT_SRC + [TB / "tb_upli_credit.sv"], "blk_upli_credit", f"blk_upli_credit_{name}",
         params, testcase=tests)
+
+
+@pytest.mark.parametrize("seed,kind", list(enumerate(("pool", "vc", "mixed", ""), 1)))
+@pytest.mark.parametrize("np", [1, 2, 4])
+def test_upli_out_random_credits(np, seed, kind):
+    """The station as UPLI sender: the peer's credits differ per channel, port and VC."""
+    env = dict(SEED=str(seed), CREDIT_KIND=kind)
+    run("upli_out_req", rtl("upli", "upli_credit_sender", "upli_out_req"), "blk_upli_rand", f"blk_upli_out_req_np{np}",
+        dict(NUM_PORTS=np), env, testcase=["OutReqRandTest"])
+    run("upli_out_rsp", rtl("upli", "upli_credit_sender", "upli_out_rsp"), "blk_upli_rand", f"blk_upli_out_rsp_np{np}",
+        dict(NUM_PORTS=np), env, testcase=["OutRspRandTest"])
+
+
+UPLI_IN_BUFS = [(1, 0, 4), (9, 0, 1), (0, 1, 1), (0, 1, 4), (0, 5, 2), (3, 1, 3), (1, 4, 4), (6, 2, 2)]
+
+
+@pytest.mark.parametrize("pool,vc,num_vc", UPLI_IN_BUFS)
+def test_upli_in_random_credits(pool, vc, num_vc):
+    """The station as UPLI receiver: pool only, VC only and mixed buffers for 1 to 4 VCs."""
+    np = 1 << (pool + vc + num_vc) % 3
+    run("upli_in_chan", rtl("upli", "upli_credit_receiver", "upli_in_chan"), "blk_upli_rand",
+        f"blk_upli_in_{pool}_{vc}_{num_vc}", dict(W=32, NUM_PORTS=np, POOL_BUFS=pool, VC_BUFS=vc, NUM_VC=num_vc),
+        testcase=["InChanRandTest"])
 
 
 def test_upli_in_chan_spec():
