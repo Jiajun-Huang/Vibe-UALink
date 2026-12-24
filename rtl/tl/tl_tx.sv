@@ -329,6 +329,17 @@ module tl_tx
     return t;
   endfunction
   localparam cr_low_t FC_LOW = fc_low();
+  // control HFs that carry the initial credits: one field each, at most 7 CMD and 31 data credits per class
+  function automatic int init_hfs();
+    int n;
+    n = (INIT_REQ_CMD + 6) / 7;
+    if ((INIT_RSP_CMD + 6) / 7 > n) n = (INIT_RSP_CMD + 6) / 7;
+    if ((INIT_REQ_DATA + 30) / 31 > n) n = (INIT_REQ_DATA + 30) / 31;
+    if ((INIT_RSP_DATA + 30) / 31 > n) n = (INIT_RSP_DATA + 30) / 31;
+    return n;
+  endfunction
+  localparam int INIT_HFS = init_hfs();
+  logic [CNT_W-1:0] init_hf_q;   // control HFs of the initial credits still to send
   logic fc_left;             // this control HF has no room for the field of some waiting key
 
   // flit sequencing decisions (driven below)
@@ -452,13 +463,14 @@ module tl_tx
     if (int'(fc_age_q) >= FC_WAIT) fc_rsv = nf;
     fc_full = nf;
 
-    // ---- requests: in order, ascending sectors, stop at the first that cannot go
+    // ---- requests: in order, ascending sectors, stop at the first that cannot go; no item before the
+    // Initial Credit Release Complete message (CS 5.8)
     reserve = (int'(rsp_cnt) >= RSP_BACKLOG) ? 3 : 2;     // sectors kept for waiting responses
     if (int'(rsp_cnt) < reserve) reserve = int'(rsp_cnt);
     if (int'(allow_rsp) < reserve) reserve = int'(allow_rsp);
     stop = 1'b0;
     for (int i = 0; i < 4; i++) begin
-      if (!stop && i < int'(req_cnt) && i < int'(allow_req)) begin
+      if (!stop && !init_q && i < int'(req_cnt) && i < int'(allow_req)) begin
         // Tx cache lookup; loads by earlier requests of this control HF are visible
         hitv = 1'b0;
         hitw = '0;
@@ -543,7 +555,7 @@ module tl_tx
     // ---- responses: arrival order, first free legal position, stop at the first misfit
     stop = 1'b0;
     for (int i = 0; i < 8; i++) begin
-      if (!stop && i < int'(rsp_cnt) && i < int'(allow_rsp)) begin
+      if (!stop && !init_q && i < int'(rsp_cnt) && i < int'(allow_rsp)) begin
         n    = rspw[i].cmp_ok ? 1 : 2;
         k    = 1 + int'(rspw[i].vc);
         pool = !(cr[CR_RSP_CMD][k] >= 1 && cr[CR_RSP_DATA][k] >= CNT_W'(rspw[i].nbeats));
@@ -650,7 +662,7 @@ module tl_tx
     end
     c_items  = {1'b0, c_nreq} + c_nrsp;
     ctrl_any = (used != '0);
-    msg_due  = SEND_INIT && init_q && (ret_q == '0);
+    msg_due  = SEND_INIT && init_q && init_hf_q == '0;
   end
 
   // ------------------------------------------------------------------ data HFs, prepared ahead
@@ -818,6 +830,7 @@ module tl_tx
       ret_q[CR_RSP_DATA][0] <= CNT_W'(INIT_RSP_DATA);
       init_q    <= SEND_INIT;
       fc_age_q  <= '0;
+      init_hf_q <= CNT_W'(INIT_HFS);
       val_q     <= '0;
       ptr_q     <= '0;
       req_out_q <= '0;
@@ -871,6 +884,7 @@ module tl_tx
       end
 
       if (decide_ctrl) begin
+        if (init_hf_q != '0) init_hf_q <= init_hf_q - CNT_W'(1);
         if (!fc_left) fc_age_q <= '0;
         else if (int'(fc_age_q) < FC_WAIT) fc_age_q <= fc_age_q + 4'd1;
         req_out_q <= cur_req + {1'b0, c_nreq};

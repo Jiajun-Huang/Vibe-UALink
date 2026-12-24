@@ -46,7 +46,8 @@ class PackerConfig:
     fc_wait: int = 4                # credits still waiting after this many control HFs get their sectors first
     # class -> pool credits waiting from which one sector is kept for them (tl_tx: half of its INIT_* parameters)
     fc_low: dict = field(default_factory=lambda: {"req_cmd": 4, "rsp_cmd": 4, "req_data": 8, "rsp_data": 8})
-    send_init: bool = False         # send Initial Credit Release Complete once the credit queue first drains
+    send_init: bool = False         # send Initial Credit Release Complete after the initial credits, before any item
+    init_hfs: int = 2               # control HFs the initial credits take (tl_tx INIT_* defaults: 8 CMD, 7 per HF)
 
 
 class _Sectors:
@@ -71,6 +72,7 @@ class TlTxPacker:
         self.cache = cache or AddrCache()
         self.tx_credits = tx_credits      # None: unlimited, items keep their POOL bit
         self.init_pending = self.cfg.send_init
+        self.init_left = self.cfg.init_hfs
         self.reqs: deque[TlReq] = deque()
         self.rsps: deque[TlRsp] = deque()
         self.credits = CreditReturnQueue()
@@ -93,7 +95,7 @@ class TlTxPacker:
 
     def take_message(self) -> TlMessage | None:
         """A TL message for this control slot (the sequencer asks before next_control)."""
-        if self.init_pending and not self.credits:
+        if self.init_pending and (not self.credits or self.init_left == 0):    # not held up by credits freed since
             self.init_pending = False
             return TlMessage(TlMsg.INIT_CREDIT_DONE)   # payload bit 0 = 0: no Shared Data Buffer mode
         return None
@@ -137,7 +139,7 @@ class TlTxPacker:
         allow_req = self.lim_req.allow(flit)
         allow_rsp = self.lim_rsp.allow(flit)
         item_cap = AUTH_MAX_ITEMS if cfg.auth else 99
-        if cfg.auth and swap:
+        if (cfg.auth and swap) or self.init_pending:     # no item before Initial Credit Release Complete (5.8)
             allow_req = allow_rsp = 0
         sec = _Sectors()
         slots: list[Slot] = []
@@ -205,6 +207,8 @@ class TlTxPacker:
         self.rsps.extendleft(reversed(skipped))
 
         # flow control into whatever is left
+        if self.init_pending and self.credits:
+            self.init_left = max(0, self.init_left - 1)
         nf = min(sec.free(), fc_full)
         if slots or nf:
             self.fc_age = 0 if nf == fc_full else min(self.fc_age + 1, cfg.fc_wait)
