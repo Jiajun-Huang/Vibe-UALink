@@ -365,7 +365,6 @@ def test_sw_bc_vendor_ctype():
         dict(N=5, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcVendorCtypeTest"])
 
 
-@known_failure(20, r"a_lock_dst")
 def test_switch_single_beat():
     """CS 2.7.8: single-beat Read Responses to different accelerators interleave on a port (whole switch, reads only)."""
     sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_tests", "blk_switch_single_beat",
