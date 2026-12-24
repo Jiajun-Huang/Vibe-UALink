@@ -109,6 +109,11 @@ def test_tl_init_order(freed):
         testcase=["InitOrderTest"])
 
 
+def test_tl_fc_vc_fairness():
+    """CS 2.7.8 / 9.5: freed credits of every VC are returned while the other VCs' credits keep coming."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_vc", "blk_tl_fc_vc", testcase=["FcVcTest"])
+
+
 def test_tl_fc_starvation():
     """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
     run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_starve", "blk_tl_fc_starve", testcase=["FcStarveTest"])
