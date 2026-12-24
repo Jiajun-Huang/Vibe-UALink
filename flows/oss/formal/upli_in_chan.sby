@@ -4,6 +4,7 @@
 # ill: the same with illegal beats.
 # vcN: NUM_VC = N with pool and VC credits; _vconly / _poolonly: without the other kind. They also prove the reset
 #      state that the any and ill tasks start from.
+# tabN: a table with different counts on every port and VC, for the reset state and the elaborated sizes.
 # Run from the repo root ([files] paths are repo-relative): make formal
 
 [tasks]
@@ -38,12 +39,16 @@ cover_vc2_vconly cover
 cover_vc3_vconly cover
 cover_vc4_vconly cover
 cover_vc4_poolonly cover
+prove_tab1 prove
+prove_tab2 prove
+cover_tab1 cover
+cover_tab2 cover
 
 [options]
 prove: mode prove
 prove: depth 2
 cover: mode cover
-cover: depth 24
+cover: depth 40
 cover: vcd off
 
 [engines]
@@ -82,6 +87,10 @@ cover_vc2_vconly: read_slang -G NUM_PORTS=1 -G NUM_VC=2 -G POOL_BUFS=0 -G VC_BUF
 cover_vc3_vconly: read_slang -G NUM_PORTS=1 -G NUM_VC=3 -G POOL_BUFS=0 -G VC_BUFS=2 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
 cover_vc4_vconly: read_slang -G NUM_PORTS=1 -G NUM_VC=4 -G POOL_BUFS=0 -G VC_BUFS=1 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
 cover_vc4_poolonly: read_slang -G NUM_PORTS=1 -G NUM_VC=4 -G POOL_BUFS=5 -G VC_BUFS=0 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_tab1: read_slang -G NUM_PORTS=4 -G CNT_W=5 -G BUFS=320'h00000002000000010000000000040004000400040002000000000000000000040001000000020001 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+prove_tab2: read_slang -G NUM_PORTS=4 -G CNT_W=5 -G BUFS=320'h00030001000100010002000300000000000000010008000200020002000200000001000000000000 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_tab1: read_slang -G NUM_PORTS=4 -G CNT_W=5 -G BUFS=320'h00000002000000010000000000040004000400040002000000000000000000040001000000020001 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
+cover_tab2: read_slang -G NUM_PORTS=4 -G CNT_W=5 -G BUFS=320'h00030001000100010002000300000000000000010008000200020002000200000001000000000000 ualink_fifo.sv upli_credit_receiver.sv upli_credit_chk.sv upli_in_chan.sv fv_upli_in_chan.sv --top fv_upli_in_chan -DFORMAL -DSYNTHESIS
 prep -top fv_upli_in_chan
 
 [files]

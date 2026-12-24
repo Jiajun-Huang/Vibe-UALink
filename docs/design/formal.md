@@ -63,10 +63,12 @@ The buffer counts enter the receive side only as reset values. The `any` tasks t
 a free constant count for each of the 4 ports and 5 classes (VC 0..3, pool). A VC that `NUM_VC` leaves out is a VC with
 count 0, so one proof covers `NUM_VC` 0..4, pool only, VC only, mixed, and counts that differ per port and per VC. The
 `vcN` tasks prove, per fixed configuration, that a reset gives exactly that state (`p_reset`).
+The `tabN` tasks do so for two `BUFS` tables with different counts on every port and VC. They switch off the
+`MIN_BEATS` check of `upli_in_chan`, which only rejects tables at elaboration.
 
 | Block | Free counts (`any`) | Fixed configurations |
 |---|---|---|
-| `upli_credit` (sender + receiver) | every count 0..15 (4-bit counters) and 0..255 (8-bit, as in the station), per port and class | `NUM_VC` 0..4 with pool + VC; 1..4 VC only; 4 pool only |
+| `upli_credit` (sender + receiver) | every count 0..15 (4-bit counters) and 0..255 (8-bit, as in the station), per port and class | `NUM_VC` 0..4 with pool + VC; 1..4 VC only; 4 pool only; 2 uneven tables |
 | `upli_credit_err` (illegal traffic) | the same | the same |
 | `upli_in_chan` | every mix that fits a FIFO of 2, 4, 8 (2 ports), 8 (1, 2, 4 ports) or 16 (1 port, 8-bit counters); with illegal beats: FIFO of 8, 1, 2 and 4 ports | the same |
 | `upli_out_req`, `upli_out_rsp` | every VC on every beat; the peer returns any credits up to 15 per port and class, or none for some VC | 1, 2 and 4 ports |
