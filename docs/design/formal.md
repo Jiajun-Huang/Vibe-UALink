@@ -43,7 +43,7 @@ Rules for a new proof:
 | DL 2.7.1 | Every transition of one link state machine | `dl_link`: `p_next` | proven, with the interpretations in `dl_notes.md` |
 | DL 3.2.4, 3.2.10 | What each codeword carries (PwrDn, Idle, Fault, data) and its control blocks | `rs_tx`: `p_kind`, `p_block`, `p_data` | proven, one and two ports |
 | DL 3.3.7 | AM grid; power up through RAMs: 7 counted RAMs, the AM where `am_next_count` says, no data before | `rs_tx`: `p_am`, `p_hold`, `p_count`, `p_target` | proven, one and two ports |
-| DL App. B | `tx_pd_group_start` on the first DL flit of each codeword group | `rs_tx`: `p_group` | proven |
+| DL App. B | `tx_pd_group_start` on the first DL flit of each codeword group | `rs_tx`: `p_group` | proven on a small configuration (AM period 4, groups of 2) |
 | DL 3.2.8 | Data flits reach the DL whole, in order, unchanged; `rx_pd_data_err` exactly on bad ones | `rs_rx`: `p_beat`, `p_err` | proven |
 | DL 3.2.6, 802.3 81.3.4 | `link_fault` state diagram | `rs_rx`: `p_link_fault` | **known failure, #29**: the column count does not restart at each sequence |
 
