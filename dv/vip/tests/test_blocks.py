@@ -233,6 +233,18 @@ def test_rs(np):
     run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs", f"blk_rs_np{np}", dict(NP=np, R2V=3))
 
 
+@known_failure(29, r"4 Local Fault sequences, \d+ columns apart: link_fault 0")
+def test_rs_sparse_local_fault():
+    run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs_spec", "blk_rs_sparse_lf", dict(NP=2, R2V=3),
+        testcase=["SparseLocalFaultTest"])
+
+
+@known_failure(30, r"first DL flit of group \d+ without tx_pd_group_start")
+def test_rs_group_after_am_period():
+    run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs_spec", "blk_rs_group_am", dict(NP=2, R2V=3),
+        testcase=["GroupAfterAmPeriodTest"])
+
+
 @pytest.mark.parametrize("npl", [1, 2, 4])
 def test_pcs(npl):
     """PCS / RS-FEC below the RS, looped back through the PMA channel model."""
