@@ -298,6 +298,19 @@ def test_sec_port():
     run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_port", "blk_sec_port", {"NPEER": 2})
 
 
+def test_sec_swap_new_key():
+    """CS 8.5.7.1.1: two master key swaps, with a new key written in between."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_new", {"NPEER": 2},
+        testcase=["SwapToNewKeyTest"])
+
+
+@known_failure(65, r"SEC-STALE-1")
+def test_sec_swap_stale_key():
+    """CS 8.5.7.1.1: a second swap without a new key must not make the stale key active again."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_stale", {"NPEER": 2},
+        testcase=["SwapToStaleKeyTest"])
+
+
 def test_inc_alu():
     run("tb_inc_alu", INC_SRC + [TB / "tb_inc_alu.sv"], "blk_inc_alu", "blk_inc_alu")
 
