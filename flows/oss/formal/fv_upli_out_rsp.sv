@@ -14,6 +14,9 @@
 //   2.7.8  write responses are never blocked by read responses, nor the reverse: each channel uses the slot
 //          whenever it has a beat and credits
 //   no beat is lost, duplicated, reordered or changed (except PortID and Pool)
+//   2.6    a pool credit is only spent on a VC that has no credit of its own (except by such ISOLATE responses)
+//   VCs and credit returns are free: this holds for every VC and every mix of pool and VC credits up to
+//   2**CNT_W - 1 per port and class, also VCs that never get a credit
 //   an ISOLATE response that carries Pool = 1 (ras_notes A3) only ever uses a pool credit
 module fv_upli_out_rsp
   import ualink_pkg::*;
@@ -196,6 +199,8 @@ module fv_upli_out_rsp
               wr.rsp_type, wr.vc} == {in_wr[p].auth_tag, in_wr[p].src_phys_acc_id, in_wr[p].dst_phys_acc_id,
               in_wr[p].tag, in_wr[p].status, in_wr[p].rsp_type, in_wr[p].vc});
         end
+        p_pool_last : assert ((!rd_vld || !slot || !rd.pool || rd_cnt[p][{1'b0, rd.vc}] == '0)
+                              && (!wr_vld || !slot || !wr.pool || wr_iso || wr_cnt[p][{1'b0, wr.vc}] == '0));
         p_wr_pop : assert (in_wr_ready[p] == (slot && wr_vld));
 
         // helper invariants: the DUT's bookkeeping and buffer contents
@@ -239,6 +244,27 @@ module fv_upli_out_rsp
       c_rd4 : cover (rd_vld && rd.last && rd.num_beats == 2'd3 && rd.pool && wr_vld);
       c_single_gap : cover (rd_vld && rd.num_beats == 2'd0 && rd.offset == 2'd2 && !rd.last);
       c_iso : cover (wr_vld && wr.status == WRRSP_STATUS_ISOLATE && wr.pool && wr_cnt[0][0] != '0 && phase_q == 2'd0);
+    end
+  end
+  // a 4-beat read response and a write response on every VC, on VC credits only and on pool credits only
+  for (genvar v = 0; v < 4; v++) begin : g_cv
+    logic vconly_q, poolonly_q;            // the port never got a credit of the other kind (or of another VC)
+    always @(posedge clk) begin
+      if (!rst_n) begin
+        vconly_q   <= 1'b1;
+        poolonly_q <= 1'b1;
+      end else begin
+        if (cr_rd.vld[0] && (cr_rd.pool[0] || cr_rd.vc[0] != 2'(v))) vconly_q <= 1'b0;
+        if (cr_wr.vld[0] && (cr_wr.pool[0] || cr_wr.vc[0] != 2'(v))) vconly_q <= 1'b0;
+        if ((cr_rd.vld[0] && !cr_rd.pool[0]) || (cr_wr.vld[0] && !cr_wr.pool[0])) poolonly_q <= 1'b0;
+      end
+    end
+    always @(*) begin
+      if (!init_q && rst_n && rd_vld && rd.last && rd.num_beats == 2'd3 && rd.vc == 2'(v) && rd.port_id == '0
+          && wr_vld && wr.vc == 2'(v)) begin
+        c_rd4_vc : cover (vconly_q);
+        c_rd4_pool : cover (poolonly_q);
+      end
     end
   end
 endmodule
