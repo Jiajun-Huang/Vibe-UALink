@@ -9,8 +9,8 @@
 // class is freed and returned through upli_credit_receiver. Ports >= NUM_PORTS release no credits;
 // a beat for one of them is an error.
 //
-// A port supports the VCs its credits can carry (2.6): those with VC entries, and all four if it has pool
-// entries. A multi-beat transfer needs credits for all its beats before it starts (2.7.8), so pool + VC
+// A port supports the VCs its credits can carry (2.6): those with VC entries, and all of VCs 0..NUM_VC-1
+// if it has pool entries. A multi-beat transfer needs credits for all its beats before it starts (2.7.8), so pool + VC
 // entries of every supported VC must reach MIN_BEATS, or that VC would hang.
 module upli_in_chan #(
     parameter int W         = 64,     // beat payload width
@@ -58,7 +58,8 @@ module upli_in_chan #(
       $error("upli_in_chan: port %0d has no credits", p);
     end
     for (genvar v = 0; v < 4; v++) begin : g_chk_vc
-      if ((BUFS[p][4] != '0 || BUFS[p][v] != '0) && int'(BUFS[p][4]) + int'(BUFS[p][v]) < MIN_BEATS) begin : g_bad_bufs
+      if (((BUFS[p][4] != '0 && v < NUM_VC) || BUFS[p][v] != '0) &&
+          int'(BUFS[p][4]) + int'(BUFS[p][v]) < MIN_BEATS) begin : g_bad_bufs
         $error("upli_in_chan: port %0d has fewer than MIN_BEATS credits for VC %0d", p, v);
       end
     end
