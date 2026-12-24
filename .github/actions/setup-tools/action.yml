@@ -1,0 +1,19 @@
+name: Set up the toolchain
+description: Installs pinned OSS CAD Suite, Verible and Python packages into tools/ and .venv/, as env.sh expects.
+runs:
+  using: composite
+  steps:
+    - id: cache
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: |
+          tools
+          .venv
+        key: tools-${{ runner.os }}-${{ hashFiles('.github/actions/setup-tools/*', 'requirements.txt') }}
+    - if: steps.cache.outputs.cache-hit != 'true'
+      shell: bash
+      run: bash .github/actions/setup-tools/install.sh
+    - shell: bash
+      run: |
+        sudo apt-get update -q && sudo apt-get install -yq libpython3.12-dev
+        source env.sh && make check-env

@@ -1,0 +1,94 @@
+# Runs on every PR to main: lint, model tests and all block tests, which include the test of every
+# fixed bug. The station, accelerator, PHY, switch and formal runs are too long for this: see nightly.yml.
+# Branch protection requires only the job "pr-tests".
+name: PR tests
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: pr-tests-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+env:
+  SHARDS: 6
+
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: diff
+        name: Does the PR change more than documents?
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          code=true
+          if [ -n "$BASE" ]; then
+            files="$(git diff --name-only "$BASE...HEAD")"
+            echo "$files"
+            grep -q -v -E '^docs/|\.md$' <<<"$files" || code=false
+          fi
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/setup-tools
+
+  lint:
+    needs: tools
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+      - run: source env.sh && make gen-check
+      - run: source env.sh && make lint
+      - run: source env.sh && python -m pytest -q dv/model dv/vip/selftest
+
+  blocks:
+    needs: tools
+    if: needs.tools.outputs.code == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup-tools
+      - name: Block tests, shard ${{ matrix.shard }}
+        run: |
+          source env.sh
+          python -m pytest --collect-only -q dv/vip/tests/test_blocks.py dv/vip/tests/test_apb_csr.py > collected.txt
+          grep '::' collected.txt | awk -v n="$SHARDS" -v s="${{ matrix.shard }}" 'NR % n == s' > shard.txt
+          test -s shard.txt
+          python -m pytest -q --durations=10 @shard.txt
+
+  pr-tests:
+    needs: [tools, lint, blocks]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: All jobs passed
+        env:
+          TOOLS: ${{ needs.tools.result }}
+          LINT: ${{ needs.lint.result }}
+          BLOCKS: ${{ needs.blocks.result }}
+          CODE: ${{ needs.tools.outputs.code }}
+        run: |
+          echo "tools=$TOOLS lint=$LINT blocks=$BLOCKS code=$CODE"
+          [ "$TOOLS" = success ] && [ "$LINT" = success ]
+          [ "$BLOCKS" = success ] || { [ "$BLOCKS" = skipped ] && [ "$CODE" = false ]; }

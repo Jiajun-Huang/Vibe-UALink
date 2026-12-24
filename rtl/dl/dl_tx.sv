@@ -6,7 +6,8 @@
 // payload bytes. Beat k = flit bytes 64k..64k+63, byte 64k in beat[511:504] (DL App. B). The flit
 // header (bytes 624..626) and CRC (bytes 636..639) are written into beat 9 on the way out
 // (dl_notes D1); stored flits keep them zero. A flit in progress is always finished, also across a
-// flush: the PL only stops asking for beats at a flit boundary (App. B.2).
+// flush: the PL only stops asking for beats at a flit boundary (App. B.2), and dl_pack keeps a built flit
+// that is going out (stage_busy).
 module dl_tx
   import ualink_pkg::*;
 #(
@@ -27,6 +28,7 @@ module dl_tx
     input  logic [4:0][31:0][31:0]  stage_sec,
     input  logic [4:0][7:0]         stage_sh,
     output logic                    stage_take,
+    output logic                    stage_busy,   // a built flit is going out: the stage must hold it
     input  logic                    crc_inv,      // error containment: invert this flit's CRC (2.7.4.2)
     output logic                    flit_end,     // last beat of a flit goes out
     output logic                    err           // pop without a flit start where one was due
@@ -87,6 +89,7 @@ module dl_tx
   end
 
   assign stage_take = pop && b == 4'd9 && src == 2'(SRC_NEW);
+  assign stage_busy = in_q && src_q == 2'(SRC_NEW);
   assign flit_end   = pop && b == 4'd9;
   assign err        = pop && !pop_first && !in_q;
 

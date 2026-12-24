@@ -9,7 +9,8 @@
 // single return (Num+1); each port returns one class per cycle, round-robin.
 //
 // The receiver also tracks granted-but-unused credits per class and flags a beat
-// that arrives without one (err, sticky).
+// that arrives without one: err_ev in the cycle of every such beat, err sticky. The beat used no
+// credit, so the counts stay right; the owner must not store it.
 //
 // Class index: 0..3 = VC credit for that VC, 4 = pool credit.
 module upli_credit_receiver #(
@@ -39,6 +40,7 @@ module upli_credit_receiver #(
     output logic [3:0][1:0]            cr_num,
     output logic [3:0]                 cr_init_done,
     output logic [3:0]                 err,
+    output logic [3:0]                 err_ev,
     // visibility for checkers and formal
     output logic [3:0][4:0][CNT_W-1:0] dbg_pend,
     output logic [3:0][4:0][CNT_W-1:0] dbg_grant
@@ -133,6 +135,8 @@ module upli_credit_receiver #(
         else bad_beat = (grant_q[p][beat_vc] == '0);
       end
     end
+
+    assign err_ev[p] = bad_beat;
 
     always_ff @(posedge clk) begin
       if (!rst_n) begin
