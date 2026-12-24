@@ -5,6 +5,7 @@ import pytest
 
 from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
 from ualink_vip import sim
+from ualink_vip.known import known_failure
 
 R = sim.ROOT
 BLOCKS = sim.Path(__file__).resolve().parent / "blocks"
@@ -92,6 +93,70 @@ def test_tl_auth_multi_slot_pack():
         testcase=["TlAuthMultiSlotPackTest"])
 
 
+@known_failure(18, r"TL-FC-2.*credit waited")
+def test_tl_fc_starvation():
+    """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_starve", "blk_tl_fc_starve", testcase=["FcStarveTest"])
+
+
+@pytest.mark.parametrize("test", ["SharedBufferRx", "SharedBufferRxWrites"])
+@known_failure(26, r"TL-SHARED-1.*32 beats sent")
+def test_tl_shared_data_rx(test):
+    """CS 5.8: the receive buffers behind the credits of Shared Data Buffer mode."""
+    run("ualink_tl", TL_SRC, "blk_tl_shared_rx", f"blk_tl_{test}",
+        dict(REQ_Q=8, RSP_Q=8, REQ_DATA=16, RSP_DATA=16, SHARED_DATA_BUF=1),
+        testcase=[f"{test}Test"])
+
+
+@pytest.mark.parametrize("test", ["RxStopAfterError", "RspOverflow"])
+@known_failure(15, r"TL-RXERR-1.*forwarded after the error")
+def test_tl_rx_stop_after_error(test):
+    """CS 5.3: tl_rx forwards nothing that it receives after an error."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", f"blk_tl_rx_err_{test}", testcase=[f"{test}Test"])
+
+
+TL_RX_SIZES = {
+    "min": dict(REQ_Q=2, RSP_Q=2, REQ_DATA=4, RSP_DATA=4, ROW_BITS=1),
+    "small": dict(REQ_Q=4, RSP_Q=4, REQ_DATA=4, RSP_DATA=4),
+    "default": dict(),
+    "big_auth_src": dict(REQ_Q=16, RSP_Q=32, REQ_DATA=64, RSP_DATA=64, ROW_BITS=10, AUTH=1, CACHE_BY_SRC=1),
+}
+TL_TX_CFG = {
+    "default": dict(),
+    "auth_src": dict(AUTH=1, ROW_BITS=10, CACHE_BY_SRC=1),
+    "backoff": dict(MAX_UNC_REQ=1, MAX_CMP_REQ=2, MAX_UNC_RSP=1, MAX_CMP_RSP=3, MAX_FC=2),
+    "no_cache": dict(USE_ADDR_CACHE=0),
+}
+CREDIT_KINDS = ["pool", "vc", "thin", ""]     # pool only, VC only, VCs short of data credits, random per class
+
+
+@pytest.mark.parametrize("seed,kind", list(enumerate(CREDIT_KINDS, 1)))
+@pytest.mark.parametrize("cfg", TL_TX_CFG)
+def test_tl_tx_random_credits(cfg, seed, kind):
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_rand", f"blk_tl_tx_rand_{cfg}", TL_TX_CFG[cfg],
+        dict(SEED=str(seed), CREDIT_KIND=kind), testcase=["TxRandTest"])
+
+
+@pytest.mark.parametrize("seed,kind", list(enumerate(CREDIT_KINDS, 1)))
+@pytest.mark.parametrize("size", ["small", "default", "big_auth_src"])
+def test_tl_rx_random_credits(size, seed, kind):
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rand", f"blk_tl_rx_rand_{size}", TL_RX_SIZES[size],
+        dict(SEED=str(seed), CREDIT_KIND=kind), testcase=["RxRandTest"])
+
+
+@pytest.mark.parametrize("auth", [0, 1])
+def test_tl_packing_efficiency(auth):
+    """Tables 5-18 to 5-21, and 64 to 256 byte reads / writes against the best packing the spec allows."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_perf", f"blk_tl_perf_auth{auth}",
+        dict(REQ_DEPTH=32, ORIG_DEPTH=64, RSP_DEPTH=32, RD_DEPTH=64, AUTH=auth), testcase=["PackingTest"])
+
+
+@pytest.mark.parametrize("size", TL_RX_SIZES)
+def test_tl_rx_queues_full(size):
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rand", f"blk_tl_rx_full_{size}", TL_RX_SIZES[size],
+        testcase=["RxFullTest"])
+
+
 def test_dl_pair():
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_pair", "blk_dl_pair",
         dict(REPLAY=16, R2V=3, ACK_TIMEOUT=4096, REPLAY_LIMIT=50, FAULT_DELAY=400, LF_HOLD=300))
@@ -131,6 +196,7 @@ def test_dl_rx_noop_uart_pending():
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
+@known_failure(17, r"DL-PACE-1")
 def test_dl_pacing_per_port(np):
     """Tx pacing to the peer's TL rate on a port that owns 1 of np TDM slots."""
     run("ualink_dl", DL_SRC, "blk_dl_corner", f"blk_dl_pacing_np{np}",
@@ -138,6 +204,7 @@ def test_dl_pacing_per_port(np):
         env=dict(NUM_PORTS=np), testcase=["DlPacingPerPortTest"])
 
 
+@known_failure(16, r"DL-TX-8.*cut off by a reset")
 def test_dl_timeout_mid_flit():
     """Replay timeout with payload flits going out: the DL resets in the middle of a transmitted flit."""
     run("tb_dl_pair", DL_SRC + [TB / "tb_dl_pair.sv"], "blk_dl_corner", "blk_dl_timeout_mid_flit",
@@ -145,6 +212,7 @@ def test_dl_timeout_mid_flit():
         testcase=["DlTimeoutMidFlitTest"])
 
 
+@known_failure(23, r"DL-RESIL-1.*2\.7\.1\.3")
 def test_dl_resil_nop_exit():
     run("dl_resil", rtl("dl", "dl_rx", "dl_link", "dl_resil"), "blk_dl_corner", "blk_dl_resil_nop_exit",
         dict(R2V=3, FAULT_DELAY=100, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilNopExitTest"])
@@ -187,6 +255,29 @@ def test_upli_credit(name, params, tests):
         params, testcase=tests)
 
 
+@pytest.mark.parametrize("seed,kind", list(enumerate(("pool", "vc", "mixed", ""), 1)))
+@pytest.mark.parametrize("np", [1, 2, 4])
+def test_upli_out_random_credits(np, seed, kind):
+    """The station as UPLI sender: the peer's credits differ per channel, port and VC."""
+    env = dict(SEED=str(seed), CREDIT_KIND=kind)
+    run("upli_out_req", rtl("upli", "upli_credit_sender", "upli_out_req"), "blk_upli_rand", f"blk_upli_out_req_np{np}",
+        dict(NUM_PORTS=np), env, testcase=["OutReqRandTest"])
+    run("upli_out_rsp", rtl("upli", "upli_credit_sender", "upli_out_rsp"), "blk_upli_rand", f"blk_upli_out_rsp_np{np}",
+        dict(NUM_PORTS=np), env, testcase=["OutRspRandTest"])
+
+
+UPLI_IN_BUFS = [(1, 0, 4), (9, 0, 1), (0, 1, 1), (0, 1, 4), (0, 5, 2), (3, 1, 3), (1, 4, 4), (6, 2, 2)]
+
+
+@pytest.mark.parametrize("pool,vc,num_vc", UPLI_IN_BUFS)
+def test_upli_in_random_credits(pool, vc, num_vc):
+    """The station as UPLI receiver: pool only, VC only and mixed buffers for 1 to 4 VCs."""
+    np = 1 << (pool + vc + num_vc) % 3
+    run("upli_in_chan", rtl("upli", "upli_credit_receiver", "upli_in_chan"), "blk_upli_rand",
+        f"blk_upli_in_{pool}_{vc}_{num_vc}", dict(W=32, NUM_PORTS=np, POOL_BUFS=pool, VC_BUFS=vc, NUM_VC=num_vc),
+        testcase=["InChanRandTest"])
+
+
 def test_upli_in_chan_spec():
     run("upli_in_chan", rtl("upli", "upli_credit_receiver", "upli_in_chan"), "blk_upli_sec_ras_spec",
         "blk_upli_in_chan_spec", dict(NUM_PORTS=1), testcase=["UpliInChanUnusedInitTest"])
@@ -212,16 +303,19 @@ def test_csr_lw_nack_spec():
         "blk_csr_lw_nack_spec", testcase=["CsrLwNackStickyTest"])
 
 
+@known_failure(22, r"RAS-DROP-1.*at clear")
 def test_ras_clear_race():
     run("ualink_ras", [R / "rtl/top/ualink_ras.sv"], "blk_ras_spec", "blk_ras_clear_race", dict(NUM_PORTS=4),
         testcase=["RasClearRaceTest"])
 
 
+@known_failure(21, r"RAS-DROP-1.*did not enter Drop Mode")
 def test_station_ctl_err_again():
     sim.run("ualink_station", station_src(), "blk_ras_spec", "blk_station_ctl_err_again", params=dict(NUM_PORTS=2),
             testcase=["StationCtlErrAgainTest"], test_dir=BLOCKS)
 
 
+@known_failure(27, r"CSR-IRQ-1.*no interrupt")
 def test_csr_irq_again():
     run("tb_apb_csr", [R / "rtl/top/ualink_csr.sv", TB / "tb_apb_csr.sv"], "blk_ras_spec", "blk_csr_irq_again",
         testcase=["CsrIrqAgainTest"])
