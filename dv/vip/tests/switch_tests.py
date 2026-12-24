@@ -76,7 +76,7 @@ class SwitchTest(uvm_test):
         cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
         await ClockCycles(dut.clk, 5)
         dut.rst_n.value = 1
-        while not env.ctl.configured:
+        while not (env.ctl.configured and env.ctl.links_up()):       # the switch drops Requests to a down link (3.1.3)
             await FallingEdge(dut.clk)
         ids = sc.ids
         dst = [ids[self.HOT]] if self.HOT is not None else list(ids) * 4 + sc.dead
