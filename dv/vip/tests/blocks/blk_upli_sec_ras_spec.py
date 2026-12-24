@@ -73,7 +73,7 @@ async def upli_out_rsp_isolate_pool(dut):
 async def sec_port_spec(dut):
     """CS 8.5.1.1 / 8.5.7.8: unconfigured-peer response bypasses R_GCM; reserved tag >=0x7C0 is blocked."""
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "cfg_link_mode", "start", "swap_req",
+    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "cfg_inc_en", "cfg_inc_id", "cfg_inc_port", "cfg_inc_master", "a_rd_inc", "a_wr_inc", "start", "swap_req",
               "cfg_swap_delay", "cfg_swap_timeout",
               "cfg_acc_id", "cfg_port_num", "cfg_peer_id", "cfg_peer_port", "cfg_peer_en",
               "cfg_threshold", "cfg_master",
@@ -242,7 +242,7 @@ class CsrLwNackStickyTest(BlockTest):
 async def sec_swap_timers(dut):
     """CS 8.5.7.4.2: Timer 1 (cfg_swap_delay) delays swap KeyDerive; Timer 2 (cfg_swap_timeout) flags stalled peer."""
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
-    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "cfg_link_mode", "start", "swap_req",
+    for s in ("en", "cfg_enc", "cfg_auth", "cfg_pcrc", "cfg_inc_en", "cfg_inc_id", "cfg_inc_port", "cfg_inc_master", "a_rd_inc", "a_wr_inc", "start", "swap_req",
               "cfg_swap_delay", "cfg_swap_timeout",
               "cfg_acc_id", "cfg_port_num", "cfg_peer_id", "cfg_peer_port", "cfg_peer_en",
               "cfg_threshold", "cfg_master",

@@ -13,6 +13,7 @@ ualink_switch #(NUM_STATIONS, NUM_PORTS, RT_ENTRIES, TL_*, DL_*)       rtl/switc
  │   └─ ingress       request packets: header from the TL's Req queue, then num_beats + 1 data beats from
  │                    its OrigData queue for data commands; RdRsp beats and WrRsps route one by one
  ├─ u_xq, u_xr, u_xw  sw_xbar: request, read-response and write-response crossbars
+ ├─ g_sec[g]          with SEC = 1: sec_port (IS_SWITCH = 1) between the TL and the core of every port
  └─ g_eg[g]           egress: PortID = port number of g; header -> TL Req queue, beats -> OrigData queue
 ```
 
@@ -36,8 +37,10 @@ per port (2.4). A single-beat-mode beat (NumBeats = 0, 2.7.8) is a packet of its
 | 9.7.2 | Every egress reachable from every ingress, U-turn included | Full crossbars |
 | 9.8 | Configuration | Route Table write port; DL device ID |
 
-Not yet: Accelerator ID register per port and Group Tables (INC, M8), Drop Mode for UPLI Control Errors (3.1.3, M10; a Link Down is handled per port, ras_notes A11),
-authentication (M11), non-strict ordering (optional).
+Collectives: [inc.md](inc.md). INC security (8.6, `SEC` = 1): collective traffic is decrypted at the ingress
+port and encrypted again at the egress port, unicast traffic passes still encrypted; see [sec.md](sec.md).
+Not implemented: Drop Mode for UPLI Control Errors (3.1.3; a Link Down is handled per port, ras_notes A11), non-strict
+ordering (optional).
 
 ## 3. Verification
 
@@ -51,6 +54,7 @@ wrong first, then rewritten).
 | `clean` | All-to-all random reads / writes (1-4 beats) from every accelerator port, U-turn included, ~10 % to IDs with no entry or beyond the table | Read data against reference memories; request headers and data unchanged; responses reach the right originator; drops equal the requests with no route, no response dropped; every DL flit rule-checked; all UPLI credits home; no error flag; no link down |
 | `hotspot` | Every accelerator sends only to one accelerator | Same; arbitration, packet locking and TL back-pressure through the switch |
 | `lossy` | `clean` with CRC errors, FEC failures and lost flits on all links | Same |
+| `inc_sec`, `bc_sec` | Collective Primitives / Block Collectives with UALinkSec on, next to protected and clear unicast | See `docs/design/sec.md` |
 | `inc`, `inc_lossy` | Collective Primitives mixed with ordinary traffic (IDs 3 / 0 / 2 / 1, Group Tables on every port) | See `docs/design/inc.md` |
 
 Each originator uses address regions of its own in every destination memory, so its reference model of each

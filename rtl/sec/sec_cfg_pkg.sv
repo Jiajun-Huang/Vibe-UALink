@@ -7,7 +7,7 @@ package sec_cfg_pkg;
     logic                          enc;             // encryption
     logic                          auth;            // authentication
     logic                          pcrc;            // PCRC (with authentication)
-    logic                          link_mode;       // CS 8.6 hop-by-hop switch link mode (all traffic -> peer 0)
+    logic                          inc_en;          // CS 8.6: protect collective traffic on the accelerator-switch link
     logic                          start;           // pulse: derive the initial keys
     logic                          swap;            // pulse: SW key swap
     logic [15:0]                   swap_delay;      // CS 8.5.7.4.2 swap window delay in cycles (0 = immediate)
@@ -18,9 +18,14 @@ package sec_cfg_pkg;
     logic [SEC_NPEER-1:0][9:0]     peer_port_base;  // port p reaches the peer's port peer_port_base + p
     logic [SEC_NPEER-1:0]          peer_en;         // security resource (peer) in use
     logic [1:0][255:0]             master;          // master keys 0 / 1 (byte 0 in [255:248])
+    logic [9:0]                    inc_id;          // the link's neighbour: Switch ID (switch side: Accelerator ID)
+    logic [9:0]                    inc_port_base;   // port p's neighbour port is inc_port_base + p
+    logic [1:0][255:0]             inc_master;      // INC master keys 0 / 1 (8.6.4), never equal to master
   } sec_cfg_t;
 
   typedef struct packed {
+    logic [3:0]                    inc_err;         // per port: an INC KeyRoll reached an accelerator port (8.7)
+    logic [3:0]                    inc_failed;      // per port: neighbour isolated, integrity failure (8.6.7)
     logic [3:0]                    swap_timeout;    // per port: sticky swap completion timeout (CS 8.5.7.4.2)
     logic [3:0]                    swap_active;     // per port: swap in progress (delay window or pending)
     logic [3:0]                    ready;           // per port: initial keys derived

@@ -40,7 +40,7 @@ module ualink_csr (
     output logic [0:0] sec_enc,
     output logic [0:0] sec_auth,
     output logic [0:0] sec_pcrc,
-    output logic [0:0] sec_link_mode,
+    output logic [0:0] sec_inc_en,
     output logic [0:0] sec_start,
     output logic [0:0] sec_swap,
     output logic [31:0] sec_threshold,
@@ -68,6 +68,24 @@ module ualink_csr (
     output logic [31:0] sec_mk13,
     output logic [31:0] sec_mk14,
     output logic [31:0] sec_mk15,
+    output logic [9:0] sec_inc_id,
+    output logic [9:0] sec_inc_port,
+    output logic [31:0] sec_inc_mk0,
+    output logic [31:0] sec_inc_mk1,
+    output logic [31:0] sec_inc_mk2,
+    output logic [31:0] sec_inc_mk3,
+    output logic [31:0] sec_inc_mk4,
+    output logic [31:0] sec_inc_mk5,
+    output logic [31:0] sec_inc_mk6,
+    output logic [31:0] sec_inc_mk7,
+    output logic [31:0] sec_inc_mk8,
+    output logic [31:0] sec_inc_mk9,
+    output logic [31:0] sec_inc_mk10,
+    output logic [31:0] sec_inc_mk11,
+    output logic [31:0] sec_inc_mk12,
+    output logic [31:0] sec_inc_mk13,
+    output logic [31:0] sec_inc_mk14,
+    output logic [31:0] sec_inc_mk15,
     // status
     input  logic [3:0][1:0] link_state,
     input  logic [3:0] link_up,
@@ -177,6 +195,24 @@ module ualink_csr (
   localparam logic [11:0] A_SEC_MK13 = 12'h474;
   localparam logic [11:0] A_SEC_MK14 = 12'h478;
   localparam logic [11:0] A_SEC_MK15 = 12'h47c;
+  localparam logic [11:0] A_SEC_INC_PEER = 12'h480;
+  localparam logic [11:0] A_SEC_INC_STATUS = 12'h484;
+  localparam logic [11:0] A_SEC_INC_MK0 = 12'h4c0;
+  localparam logic [11:0] A_SEC_INC_MK1 = 12'h4c4;
+  localparam logic [11:0] A_SEC_INC_MK2 = 12'h4c8;
+  localparam logic [11:0] A_SEC_INC_MK3 = 12'h4cc;
+  localparam logic [11:0] A_SEC_INC_MK4 = 12'h4d0;
+  localparam logic [11:0] A_SEC_INC_MK5 = 12'h4d4;
+  localparam logic [11:0] A_SEC_INC_MK6 = 12'h4d8;
+  localparam logic [11:0] A_SEC_INC_MK7 = 12'h4dc;
+  localparam logic [11:0] A_SEC_INC_MK8 = 12'h4e0;
+  localparam logic [11:0] A_SEC_INC_MK9 = 12'h4e4;
+  localparam logic [11:0] A_SEC_INC_MK10 = 12'h4e8;
+  localparam logic [11:0] A_SEC_INC_MK11 = 12'h4ec;
+  localparam logic [11:0] A_SEC_INC_MK12 = 12'h4f0;
+  localparam logic [11:0] A_SEC_INC_MK13 = 12'h4f4;
+  localparam logic [11:0] A_SEC_INC_MK14 = 12'h4f8;
+  localparam logic [11:0] A_SEC_INC_MK15 = 12'h4fc;
 
   // [8:7]: the sources are sticky per port and kind, the first error of each interrupts;
   // [6]: auth_fail counts failures per port and wraps; it is also cleared when UALinkSec is disabled
@@ -477,8 +513,8 @@ module ualink_csr (
     else if (wr && paddr == A_SEC_CTRL) sec_pcrc <= pwdata[3:3];
   end
   always_ff @(posedge clk) begin
-    if (!rst_n) sec_link_mode <= 1'd0;
-    else if (wr && paddr == A_SEC_CTRL) sec_link_mode <= pwdata[4:4];
+    if (!rst_n) sec_inc_en <= 1'd0;
+    else if (wr && paddr == A_SEC_CTRL) sec_inc_en <= pwdata[4:4];
   end
   always_ff @(posedge clk) begin
     if (!rst_n) sec_start <= '0;
@@ -587,6 +623,78 @@ module ualink_csr (
   always_ff @(posedge clk) begin
     if (!rst_n) sec_mk15 <= 32'd0;
     else if (wr && paddr == A_SEC_MK15) sec_mk15 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_id <= 10'd0;
+    else if (wr && paddr == A_SEC_INC_PEER) sec_inc_id <= pwdata[9:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_port <= 10'd0;
+    else if (wr && paddr == A_SEC_INC_PEER) sec_inc_port <= pwdata[25:16];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk0 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK0) sec_inc_mk0 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk1 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK1) sec_inc_mk1 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk2 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK2) sec_inc_mk2 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk3 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK3) sec_inc_mk3 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk4 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK4) sec_inc_mk4 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk5 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK5) sec_inc_mk5 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk6 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK6) sec_inc_mk6 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk7 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK7) sec_inc_mk7 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk8 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK8) sec_inc_mk8 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk9 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK9) sec_inc_mk9 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk10 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK10) sec_inc_mk10 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk11 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK11) sec_inc_mk11 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk12 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK12) sec_inc_mk12 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk13 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK13) sec_inc_mk13 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk14 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK14) sec_inc_mk14 <= pwdata[31:0];
+  end
+  always_ff @(posedge clk) begin
+    if (!rst_n) sec_inc_mk15 <= 32'd0;
+    else if (wr && paddr == A_SEC_INC_MK15) sec_inc_mk15 <= pwdata[31:0];
   end
 
   assign irq = |(irq_status & irq_en);
@@ -832,7 +940,7 @@ module ualink_csr (
         prdata[1:1] = sec_enc;
         prdata[2:2] = sec_auth;
         prdata[3:3] = sec_pcrc;
-        prdata[4:4] = sec_link_mode;
+        prdata[4:4] = sec_inc_en;
       end
       A_SEC_THRESHOLD: begin
         prdata[31:0] = sec_threshold;
@@ -913,6 +1021,46 @@ module ualink_csr (
       A_SEC_MK14: begin
       end
       A_SEC_MK15: begin
+      end
+      A_SEC_INC_PEER: begin
+        prdata[9:0] = sec_inc_id;
+        prdata[25:16] = sec_inc_port;
+      end
+      A_SEC_INC_STATUS: begin
+        prdata[3:0] = sec_stat.inc_failed;
+        prdata[7:4] = sec_stat.inc_err;
+      end
+      A_SEC_INC_MK0: begin
+      end
+      A_SEC_INC_MK1: begin
+      end
+      A_SEC_INC_MK2: begin
+      end
+      A_SEC_INC_MK3: begin
+      end
+      A_SEC_INC_MK4: begin
+      end
+      A_SEC_INC_MK5: begin
+      end
+      A_SEC_INC_MK6: begin
+      end
+      A_SEC_INC_MK7: begin
+      end
+      A_SEC_INC_MK8: begin
+      end
+      A_SEC_INC_MK9: begin
+      end
+      A_SEC_INC_MK10: begin
+      end
+      A_SEC_INC_MK11: begin
+      end
+      A_SEC_INC_MK12: begin
+      end
+      A_SEC_INC_MK13: begin
+      end
+      A_SEC_INC_MK14: begin
+      end
+      A_SEC_INC_MK15: begin
       end
       default: pslverr = psel && penable;
     endcase

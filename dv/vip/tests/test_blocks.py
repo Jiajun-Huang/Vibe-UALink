@@ -144,15 +144,18 @@ def test_tl_rx_spec_tables(auth):
         env=dict(AUTH=auth), testcase=["RxTablesTest"])
 
 
-def test_tl_rx_sectors():
-    """Every field type at every sector where it may start."""
-    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", "blk_tl_rx_sectors", TL_BIG_RX, testcase=["RxSectorsTest"])
+@pytest.mark.parametrize("auth,index", [(0, "dst"), (1, "dst"), (0, "src"), (1, "src")])
+def test_tl_rx_sectors(auth, index):
+    """Every field type at every sector where it may start; with AuthTags, and with either cache index (CS 5.5)."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", f"blk_tl_rx_sectors_{index}{auth}",
+        dict(TL_BIG_RX, AUTH=auth, CACHE_BY_SRC=int(index == "src")), dict(AUTH=auth, INDEX=index), testcase=["RxSectorsTest"])
 
 
-def test_tl_tx_compress():
+@pytest.mark.parametrize("index", ["dst", "src"])
+def test_tl_tx_compress(index):
     """Every condition of CS Table 5-32 alone, every command and size of Table 5-33."""
-    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_pack", "blk_tl_tx_compress", dict(ROW_BITS=10),
-        testcase=["TxCompressTest"])
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_pack", f"blk_tl_tx_compress_{index}",
+        dict(ROW_BITS=10, CACHE_BY_SRC=int(index == "src")), dict(INDEX=index), testcase=["TxCompressTest"])
 
 
 TL_RX_SIZES = {
@@ -302,6 +305,13 @@ def test_sec_core():
 
 def test_sec_port():
     run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_port", "blk_sec_port", {"NPEER": 2})
+
+
+@pytest.mark.parametrize("role", ["acc", "switch"])
+def test_sec_inc(role):
+    """INC security (CS 8.6) of an accelerator port and of a switch port against the model."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_inc", f"blk_sec_inc_{role}",
+        dict(NPEER=2 if role == "acc" else 1, IS_SWITCH=int(role == "switch")), env={"ROLE": role})
 
 
 def test_sec_swap_new_key():

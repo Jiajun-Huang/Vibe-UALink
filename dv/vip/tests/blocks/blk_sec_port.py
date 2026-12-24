@@ -49,12 +49,12 @@ def orig_upli(b: f.Beat) -> int:
 def rd_upli(r: f.Rsp, b: f.Beat) -> int:
     return UpliRdrsp(port_id=0, auth_tag=r.auth_tag, src_phys_acc_id=r.src, dst_phys_acc_id=r.dst, tag=r.tag,
                      num_beats=r.num_beats, data=b.data, status=r.status, offset=b.offset, last=b.last,
-                     data_error=b.poison, rsp_type=0, vc=r.vc, pool=0).pack()
+                     data_error=b.poison, rsp_type=r.rsp_type, vc=r.vc, pool=0).pack()
 
 
 def wr_upli(r: f.Rsp) -> int:
     return UpliWrrsp(port_id=0, auth_tag=r.auth_tag, src_phys_acc_id=r.src, dst_phys_acc_id=r.dst, tag=r.tag,
-                     status=r.status, rsp_type=0, vc=r.vc, pool=0).pack()
+                     status=r.status, rsp_type=r.rsp_type, vc=r.vc, pool=0).pack()
 
 
 def req_model(v: int) -> f.Req:
@@ -72,14 +72,14 @@ def rd_model(beats: list[int]) -> f.Rsp:
     us = [UpliRdrsp.unpack(v) for v in beats]
     u = us[0]
     return f.Rsp(src=u.src_phys_acc_id, dst=u.dst_phys_acc_id, tag=u.tag, num_beats=u.num_beats, status=u.status,
-                 vc=u.vc, auth_tag=u.auth_tag,
+                 vc=u.vc, auth_tag=u.auth_tag, rsp_type=u.rsp_type,
                  beats=[f.Beat(data=b.data, offset=b.offset, last=b.last, poison=b.data_error) for b in us])
 
 
 def wr_model(v: int) -> f.Rsp:
     u = UpliWrrsp.unpack(v)
     return f.Rsp(src=u.src_phys_acc_id, dst=u.dst_phys_acc_id, tag=u.tag, status=u.status, vc=u.vc,
-                 auth_tag=u.auth_tag)
+                 auth_tag=u.auth_tag, rsp_type=u.rsp_type)
 
 
 def n_req_beats(r: f.Req) -> int:
@@ -217,7 +217,8 @@ async def run(dut, cfg: SecCfg, n: int, swap_at: int | None = None, tamper_at: i
     dut.en.value = 0
     dut.start.value = 0
     dut.swap_req.value = 0
-    dut.cfg_link_mode.value = 0
+    for s in ("cfg_inc_en", "cfg_inc_id", "cfg_inc_port", "cfg_inc_master", "a_rd_inc", "a_wr_inc"):
+        getattr(dut, s).value = 0
     dut.cfg_swap_delay.value = 0
     dut.cfg_swap_timeout.value = 0
     dut.cfg_enc.value = int(cfg.enc)
@@ -336,7 +337,7 @@ async def run(dut, cfg: SecCfg, n: int, swap_at: int | None = None, tamper_at: i
             if all(k[0] == X and k[2] == "rsp" and k[1] in x_to_c for k in expected):
                 break
     else:
-        dbg = {n: hex(bits(getattr(dut, n))) for n in ("rs_q", "ts_q", "rx_stage", "tx_stage", "rx_nxt_v", "tx_nxt_v",
+        dbg = {n: hex(bits(getattr(dut, n))) for n in ("ri_s_q", "ti_s_q", "rx_stage", "tx_stage", "rx_nxt_v", "tx_nxt_v",
                                                       "rx_nxt_swap", "tx_nxt_swap", "jf", "kj_v_q", "swap_pend",
                                                       "r_req_v", "r_req_r", "rq_ok", "ra_sel")}
         mdl = {pid: ({k: (d.stage, d.epoch, d.ctr, len(d.held)) for k, d in p.rx.items()},

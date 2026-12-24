@@ -8,7 +8,7 @@ address. A transfer of n bytes at address a occupies ceil((a mod 64 + n) / 64) b
 """
 from __future__ import annotations
 
-from ualink._gen import REQ_CMD_INFO, REQ_CMD_VDC_RANGES, ReqCmd, RdrspStatus, WrrspStatus
+from ualink._gen import REQ_CMD_INFO, REQ_CMD_VDC_RANGES, ReqCmd, RdrspStatus, RspTypeInfo, WrrspStatus
 
 ALL_BE = (1 << 64) - 1
 FULL_CMDS = {ReqCmd.WRITE_FULL, ReqCmd.WRITE_FULL_MULTICAST, ReqCmd.BLOCK_WRITE_FULL}
@@ -55,6 +55,13 @@ def rsp_channel(cmd):
         return REQ_CMD_INFO[int(cmd)][1]
     v = vdc(cmd)
     return v[2] if v else "read"
+
+
+def rsp_type(cmd):
+    """RspTypeInfo of a Request's Response (2.7.5, 2.7.6)."""
+    if int(cmd) in (ReqCmd.READ_REDUCE, ReqCmd.WRITE_MULTICAST, ReqCmd.WRITE_FULL_MULTICAST, ReqCmd.ATOMIC_NR_MULTICAST):
+        return int(RspTypeInfo.COLLECTIVE)
+    return int(RspTypeInfo.BLOCK if int(cmd) in (ReqCmd.BLOCK_READ, ReqCmd.BLOCK_WRITE_FULL) else RspTypeInfo.UNICAST)
 
 
 def has_data(cmd):

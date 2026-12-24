@@ -33,16 +33,17 @@ class CollChecker(uvm_component):
     """Create in a build phase, then (still in it) watch(cfg) for every accelerator interface; in the
     connect phase connect the monitors to export(prefix)."""
 
-    def __init__(self, name, parent, world):
+    def __init__(self, name, parent, world, sec: bool = False):
         super().__init__(name, parent)
         self.w = world
+        self.sec = bool(sec)
         self.taps = {}
         self.n_rsp = self.n_rep = self.n_blk = 0
         self.stats = {}
 
     def build_phase(self):
         self.chk = Checker(self.logger, "collectives")
-        self.cov = CollCoverage("sw")
+        self.cov = CollCoverage("sw", sec=self.sec)
 
     def watch(self, cfg):
         me = cfg.my_id

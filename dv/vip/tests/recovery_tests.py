@@ -159,9 +159,12 @@ class RecoverAgainTest(RecoverTest):
             for t in tasks:
                 await t
         self.logger.info(f"link resets {dict(link.resets)}")
+        assert {link.resets[(s, 0)] for s in "ab"} == {5}, f"link resets {dict(link.resets)}, 5 expected"
 
     def fault(self, side, delay):
-        self.ctl.link.cfg.lf.append((side, 0, self.ctl.cyc // NP + delay, 1200))
+        """A Local Fault at the receiver of side, delay slots from now."""
+        lk = self.ctl.link.link[(self.env.peer(side), 0)]
+        lk.lf.append((lk.t + delay, 1200))
 
     async def wait_resets(self, n):
         for _ in range(LIMIT):

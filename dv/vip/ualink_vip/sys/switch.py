@@ -29,7 +29,9 @@ from ..env import UpliEnv
 from ..env.ordering import UpliOrderChecker
 from ..pl import PlCfg, StationPl
 from .common import step_dl_port
-from .station import EV_NAMES, bits
+from .station import EV_NAMES, bits, sec_cfg, sec_stat
+
+SW_DEV_ID = 900
 
 NA = 4
 PERM = [2, 0, 3, 1]
@@ -53,6 +55,9 @@ class SwitchCfg:
     pl: PlCfg = field(default_factory=PlCfg)
     coll: bool = False              # Accelerator IDs within the radix, Group Tables, collective-capable memories
     bc: bool = False                # Address Mask Register for Block Collectives
+    sec: bool = False               # UALinkSec: end to end between neighbours in a ring of the accelerators
+                                    # (8.5), collectives on every accelerator-switch link (8.6); other pairs in clear
+    sec_swap: bool = False          # trigger live master key swaps (MK0 -> MK1) during traffic
     cbq: int = 8
     gap: float = 0.2
     max_delay: int = 6
@@ -92,12 +97,29 @@ class SwitchCtl(uvm_component):
         dut, sc = cocotb.top, self.sc
         rng = random.Random(sc.seed * 7919 + zlib.crc32(self.get_full_name().encode()) + sc.np)
         self.link = StationPl(dut, sc.np, sc.r2v, sc.pl, rng, self.chk,
-                              pairs=[(self.acc[k], f"s{PERM[k]}") for k in range(NA)])
+                              pairs=[(self.acc[k], f"s{PERM[k]}") for k in range(NA)], auth=sc.sec,
+                              to_switch=self.acc)
         for s in self.sides:
-            for n in self.link.in_pins + ("dl_fw_enable",):
+            for n in self.link.in_pins + ("dl_fw_enable", "sec_cfg"):
                 getattr(dut, f"{s}_{n}").value = 0
         dut.cfg_rt_we.value = dut.cfg_gt_we.value = dut.cfg_acc_we.value = 0
         dut.cfg_bc_amask.value = AMASK if sc.bc else 0
+
+    def drive_sec(self, start: int = 0, swap_sides=()):
+        dut, ids = cocotb.top, self.sc.ids
+        sw_set = set(swap_sides)
+        for k in range(NA):
+            ak, sk, aid = self.acc[k], f"s{PERM[k]}", ids[k]
+            kw = dict(pcrc=1, swap_delay=16, swap_timeout=40000)
+            getattr(dut, f"{ak}_sec_cfg").value = sec_cfg(
+                1, start, aid, [ids[k - 1], ids[(k + 1) % NA]], swap=int(ak in sw_set),
+                inc=(SW_DEV_ID, PERM[k] * self.sc.np), **kw)
+            getattr(dut, f"{sk}_sec_cfg").value = sec_cfg(     # a switch port holds INC keys only
+                1, start, SW_DEV_ID, [], swap=int(sk in sw_set), inc=(aid, 0), **kw)
+
+    def sec_ready(self) -> bool:
+        dut, np = cocotb.top, self.sc.np
+        return all(sec_stat(dut, s)["ready"][:np] == [1] * np for s in self.sides)
 
     def sig(self, s, n):
         return int(getattr(cocotb.top, f"{s}_{n}").value)
@@ -107,9 +129,20 @@ class SwitchCtl(uvm_component):
         await FallingEdge(dut.clk)
         while not int(dut.rst_n.value):
             await FallingEdge(dut.clk)
+        if self.sc.sec:
+            self.drive_sec(start=1)
+            await FallingEdge(dut.clk)
+            self.drive_sec(start=0)
         await self.program_routes()
         if self.sc.coll or self.sc.bc:
             await self.program_inc()
+        if self.sc.sec:
+            for _ in range(3000):          # three key resources per accelerator port
+                if self.sec_ready():
+                    break
+                await FallingEdge(dut.clk)
+            if not self.sec_ready():
+                self.chk.fail("SYS-SEC-1", "switch UALinkSec initial key derivation timed out")
         self.configured = True
         while True:
             self.step()
@@ -157,6 +190,16 @@ class SwitchCtl(uvm_component):
         self.link.step(ls)
         if self.up_at is None and all(self.sig(s, "link_up") == (1 << np) - 1 for s in self.sides):
             self.up_at = self.cyc
+        if self.sc.sec and self.sc.sec_swap and self.up_at is not None:
+            dt = self.cyc - self.up_at
+            if dt == 120:
+                self.drive_sec(swap_sides=self.acc)
+            elif dt == 121:
+                self.drive_sec()
+            elif dt == 520:
+                self.drive_sec(swap_sides=[f"s{k}" for k in range(4)])
+            elif dt == 521:
+                self.drive_sec()
         self.cyc += 1
 
     def links_up(self):
@@ -201,6 +244,17 @@ class SwitchCtl(uvm_component):
         for s in self.acc:
             if self.sig(s, "upli_err") or self.sig(s, "tl_err"):
                 self.chk.fail("SYS-ERR-1", f"{s}: upli_err {self.sig(s, 'upli_err'):#x} tl_err {self.sig(s, 'tl_err'):#x}")
+        if self.sc.sec:
+            for s in self.sides:
+                st = sec_stat(dut, s)
+                self.logger.info(f"{s}: UALinkSec {st}")
+                for p in range(np):
+                    # accelerators: err bit 0 records the pairs left in clear
+                    if not (st["ready"][p] and not st["failed"][p] and st["err"][p] == int(s in self.acc)
+                            and not st["auth_fail"][p] and not st["inc_failed"][p] and not st["inc_err"][p]
+                            and not st["swap_timeout"][p] and st["rolls"][p] >= 2
+                            and (not self.sc.sec_swap or st["swaps"][p] >= 1)):
+                        self.chk.fail("SYS-SEC-1", f"{s} port {p}: {st}")
 
     def check_phase(self):
         assert self.checked, "the test never called end_check()"
@@ -248,7 +302,7 @@ class SwitchEnv(UpliEnv):
         self.ctl = SwitchCtl("ctl", self)
         dead = set(sc.dead)             # requests to IDs with no route never arrive (the drop counters check them)
         self.order = UpliOrderChecker("order", self, skip=lambda it: int(it.cmd) in SWITCH_CMDS or it.dst_id in dead)
-        self.coll = CollChecker("coll", self, self.world) if self.world else None
+        self.coll = CollChecker("coll", self, self.world, sec=sc.sec) if self.world else None
         if self.coll:
             for c in cfgs:
                 self.coll.watch(c)

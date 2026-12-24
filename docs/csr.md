@@ -143,13 +143,13 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x304 | RAS_DROP_CNT | 31:0 | ras_drop_cnt | ro |  | Beats dropped in TL Drop Mode. `ras_stat.drop_cnt` |
 | 0x308 | RAS_POISON_CNT | 31:0 | ras_poison_cnt | ro |  | Beats poisoned for UPLI Data Errors. `ras_stat.poison_cnt` |
 | 0x30C | PAR_ERR | 21:0 | par_err_log | w1c | 0 | UPLI parity errors found (CS 3.1.1), per check. control: [0] ReqVld [1] Req [2] ReqAddr [3] OrigDataVld [4] OrigDataFields [5] RdRspVld [6] RdRsp [7] WrRspVld [8] WrRsp, [12:9] CreditVld of ReqCredit OrigDataCredit RdRspCredit WrRspCredit, [16:13] their Credit fields; data: [17] OrigData / ByteEn [18] RdRspData; auth tag control: [19] ReqAuthTag [20] RdRspAuthTag [21] WrRspAuthTag |
-| 0x400 | SEC_CTRL | 0 | sec_en | rw | 0 | UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start. After a Link Down install new master keys first (sec_notes S12). UALinkSec on (all ports); 0 resets the engines |
+| 0x400 | SEC_CTRL | 0 | sec_en | rw | 0 | UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start. After a Link Down install new master keys first (sec_notes S17). UALinkSec on (all ports); 0 resets the engines |
 |  |  | 1 | sec_enc | rw | 1 | encryption |
 |  |  | 2 | sec_auth | rw | 1 | authentication |
 |  |  | 3 | sec_pcrc | rw | 0 | PCRC (8.5.13), with authentication |
-|  |  | 4 | sec_link_mode | rw | 0 | hop-by-hop link security mode for switch/INC links (CS 8.6) |
-|  |  | 8 | sec_start | wp | 0 | derive the initial keys from master key 0 (8.5.8) |
-|  |  | 9 | sec_swap | wp | 0 | SW key swap (8.5.7.4.2): every pair moves to the other master key |
+|  |  | 4 | sec_inc_en | rw | 0 | protect collective traffic on the link to the switch with the INC keys (CS 8.6); 0: collectives go in clear |
+|  |  | 8 | sec_start | wp | 0 | derive the initial keys from master keys 0 (8.5.8, 8.6.6) |
+|  |  | 9 | sec_swap | wp | 0 | SW key swap (8.5.7.4.2): every pair, the switch link included, moves to the other master key |
 | 0x404 | SEC_THRESHOLD | 31:0 | sec_threshold | rw | 4294967295 | Transactions per derived key before a KeyDerive flow (8.5.7.4) |
 | 0x408 | SEC_PEER0 | 9:0 | sec_peer_id0 | rw | 0 | UALinkSec peer accelerator 0 (security resource 0 of every port). its accelerator ID |
 |  |  | 25:16 | sec_peer_port0 | rw | 0 | its port number linked to our port 0 (port p: + p) |
@@ -192,3 +192,23 @@ APB3 slave with 32-bit registers at byte addresses (12-bit `paddr`), no wait sta
 | 0x474 | SEC_MK13 | 31:0 | sec_mk13 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
 | 0x478 | SEC_MK14 | 31:0 | sec_mk14 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
 | 0x47C | SEC_MK15 | 31:0 | sec_mk15 | wo | 0 | Master keys, write-only: SEC_MK0-7 key 0, SEC_MK8-15 key 1; word w of a key is its bits [32w+31:32w] (key byte 0 in word 7 bits 31:24) |
+| 0x480 | SEC_INC_PEER | 9:0 | sec_inc_id | rw | 0 | The switch at the other end of the links (CS 8.6.1.3). its Switch ID |
+|  |  | 25:16 | sec_inc_port | rw | 0 | its port number linked to our port 0 (port p: + p) |
+| 0x484 | SEC_INC_STATUS | 3:0 | sec_inc_failed | ro |  | INC security status (CS 8.6.7, 8.7). per port: integrity failure on collective traffic, the switch is isolated |
+|  |  | 7:4 | sec_inc_err | ro |  | per port: sticky, a KeyRoll for an INC switch reached this port and was dropped |
+| 0x4C0 | SEC_INC_MK0 | 31:0 | sec_inc_mk0 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4C4 | SEC_INC_MK1 | 31:0 | sec_inc_mk1 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4C8 | SEC_INC_MK2 | 31:0 | sec_inc_mk2 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4CC | SEC_INC_MK3 | 31:0 | sec_inc_mk3 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4D0 | SEC_INC_MK4 | 31:0 | sec_inc_mk4 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4D4 | SEC_INC_MK5 | 31:0 | sec_inc_mk5 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4D8 | SEC_INC_MK6 | 31:0 | sec_inc_mk6 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4DC | SEC_INC_MK7 | 31:0 | sec_inc_mk7 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4E0 | SEC_INC_MK8 | 31:0 | sec_inc_mk8 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4E4 | SEC_INC_MK9 | 31:0 | sec_inc_mk9 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4E8 | SEC_INC_MK10 | 31:0 | sec_inc_mk10 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4EC | SEC_INC_MK11 | 31:0 | sec_inc_mk11 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4F0 | SEC_INC_MK12 | 31:0 | sec_inc_mk12 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4F4 | SEC_INC_MK13 | 31:0 | sec_inc_mk13 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4F8 | SEC_INC_MK14 | 31:0 | sec_inc_mk14 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |
+| 0x4FC | SEC_INC_MK15 | 31:0 | sec_inc_mk15 | wo | 0 | INC master keys (CS 8.6.4), write-only, laid out as SEC_MK; they must differ from SEC_MK |

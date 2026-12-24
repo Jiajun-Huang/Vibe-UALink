@@ -122,6 +122,7 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | UPLI-RSP-1 | 2.7.5.1, 2.7.6.1 | status is defined; INC-MixedResponses only for Collective / Block requests (Table 6-1); ISOLATE only where allowed |
 | UPLI-RSP-2 | 2.7.5, 2.7.6 | response VC matches the request VC |
 | UPLI-RSP-3 | 2.7.8 | a WrRsp no earlier than the cycle after the request's last OrigData beat |
+| UPLI-RSP-4 | 2.7.5, 2.7.6 | RspTypeInfo names the type of the request (unicast / collective / block) |
 | UPLI-TO-1 | 3.1.3 | every request gets its response within the timeout |
 | UPLI-ISO-1 | 3.1.3 | no new request after the Originator received ISOLATE |
 | UPLI-PAR-1 | 3.1.1, 3.1.2 | control parity: *Vld, Req / ReqAddr / OrigData fields / RdRsp / WrRsp, CreditVld and Credit fields |
@@ -222,7 +223,7 @@ python -m pytest -q dv/vip/selftest -k "inject and par_ctl"   # one injection by
 | UpliIsolateTest | the Completer sends ISOLATE mid-traffic: the Originator stops issuing, CMPTOs what is outstanding, the rest drains with all credits back |
 | UpliNoCreditTest | negative: an Originator that ignores credits is caught as UPLI-CR-2 (and, with the SVA on, by `a_beat_has_credit`) |
 | UpliBadDataTest | negative: a Completer that corrupts read data is caught as SB-DATA-1 |
-| UpliInjectTest | negative, `INJECT=<name>` (28 of them): one violation, the rule it targets must be reported |
+| UpliInjectTest | negative, `INJECT=<name>` (29 of them): one violation, the rule it targets must be reported |
 | test_rules.py | unit tests of `rules.py` and the ordering checker |
 | test_known_failure.py | the known-failure marker accepts the known failure only: not a pass, a build error, a crash or another failure |
 

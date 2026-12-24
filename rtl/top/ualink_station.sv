@@ -305,7 +305,8 @@ module ualink_station
   logic [NP-1:0]                  sec_ready;
   logic [NP-1:0][15:0]            sec_rolls, sec_swaps, sec_afail;
   logic [NP-1:0][NPEER-1:0]       sec_failed;
-  logic [NP-1:0][1:0]             sec_err;
+  logic [NP-1:0][2:0]             sec_err;
+  logic [NP-1:0]                  sec_inc_failed;
   logic [NP-1:0]                  sec_swap_act, sec_swap_to;
   function automatic logic [NPEER-1:0][9:0] peer_port(logic [NPEER-1:0][9:0] base, logic [9:0] p);
     logic [NPEER-1:0][9:0] r;
@@ -319,7 +320,9 @@ module ualink_station
       sec_stat.swap_active[p]  = sec_swap_act[p];
       sec_stat.ready[p]        = sec_ready[p];
       sec_stat.failed[p]       = sec_failed[p];
-      sec_stat.err[p]          = sec_err[p];
+      sec_stat.err[p]          = sec_err[p][1:0];
+      sec_stat.inc_err[p]      = sec_err[p][2];
+      sec_stat.inc_failed[p]   = sec_inc_failed[p];
       sec_stat.rolls[p]        = sec_rolls[p];
       sec_stat.swaps[p]        = sec_swaps[p];
       sec_stat.auth_fail[p]    = sec_afail[p];
@@ -333,19 +336,21 @@ module ualink_station
     if (SEC) begin : g_on
       sec_port #(.NPEER(sec_cfg_pkg::SEC_NPEER)) u_sec (
           .clk, .rst_n, .en(sec_cfg.en), .cfg_enc(sec_cfg.enc), .cfg_auth(sec_cfg.auth), .cfg_pcrc(sec_cfg.pcrc),
-          .cfg_link_mode(sec_cfg.link_mode),
+          .cfg_inc_en(sec_cfg.inc_en), .cfg_inc_id(sec_cfg.inc_id), .cfg_inc_port(sec_cfg.inc_port_base + 10'(p)),
+          .cfg_inc_master(sec_cfg.inc_master),
           .cfg_threshold(sec_cfg.threshold), .cfg_acc_id(sec_cfg.acc_id), .cfg_port_num(10'(p)),
           .cfg_peer_en(sec_cfg.peer_en), .cfg_peer_id(sec_cfg.peer_id),
           .cfg_peer_port(peer_port(sec_cfg.peer_port_base, 10'(p))),
           .cfg_master(sec_cfg.master), .start(sec_cfg.start), .swap_req(sec_cfg.swap),
           .cfg_swap_delay(sec_cfg.swap_delay), .cfg_swap_timeout(sec_cfg.swap_timeout),
           .ready(sec_ready[p]), .st_rolls(sec_rolls[p]), .st_swaps(sec_swaps[p]), .st_auth_fail(sec_afail[p]),
-          .st_failed(sec_failed[p]), .st_err(sec_err[p]),
+          .st_failed(sec_failed[p]), .st_inc_failed(sec_inc_failed[p]), .st_err(sec_err[p]),
           .st_swap_active(sec_swap_act[p]), .st_swap_timeout(sec_swap_to[p]),
           .a_req_v(tl_req_v[p]), .a_req_r(tl_req_r[p]), .a_req(tl_req_d[p]),
           .a_orig_v(tl_orig_v[p]), .a_orig_r(tl_orig_r[p]), .a_orig(tl_orig_d[p]),
           .a_rd_v(tl_rd_v[p]), .a_rd_r(tl_rd_r[p]), .a_rd(tl_rd_d[p]),
           .a_wr_v(tl_wr_v[p]), .a_wr_r(tl_wr_r[p]), .a_wr(tl_wr_d[p]),
+          .a_rd_inc(1'b0), .a_wr_inc(1'b0),
           .t_req_v(s_req_v[p]), .t_req_r(s_req_r[p]), .t_req(s_req[p]),
           .t_orig_v(s_orig_v[p]), .t_orig_r(s_orig_r[p]), .t_orig(s_orig[p]),
           .t_rd_v(s_rd_v[p]), .t_rd_r(s_rd_r[p]), .t_rd(s_rd[p]),
@@ -367,6 +372,7 @@ module ualink_station
       assign sec_swaps[p]  = '0;
       assign sec_afail[p]  = '0;
       assign sec_failed[p] = '0;
+      assign sec_inc_failed[p] = 1'b0;
       assign sec_err[p]    = '0;
       assign s_req_v[p]  = tl_req_v[p];
       assign s_req[p]    = tl_req_d[p];

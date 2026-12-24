@@ -112,6 +112,15 @@ def test_tl_flit_checker():
         tc.flit(f.raw, int(f.m0) | (int(f.m1) << 1))
     assert any("[SEC-WIRE-1]" in e for e in chk.errors)
 
+    # SEC-WIRE-1: INC KeyRoll (Attr[1]) exactly on the link KeyRolls an accelerator sends to a switch (8.7)
+    for to_sw, idx, attr, ok in ((True, 20, 2, True), (True, 20, 0, False), (True, 0, 2, False), (True, 0, 1, True),
+                                 (False, 20, 2, False), (False, 20, 1, True), (True, 20, 3, True), (False, 0, 4, False)):
+        chk = Checker(logging.getLogger("test_sec1b"), "tl")
+        tc = TlFlitChecker("a0", chk, auth=True, rows=16, expect_init=False, to_switch=to_sw)
+        tc._check_sec_req(NS(tag=sec_tag(idx, KEYROLL_REQ), cmd=ReqCmd.UPLI_WRITE_MSG, metadata=KEYROLL_REQ,
+                             numbeats=0, data=[0], attr=attr))
+        assert (not chk.errors) == ok, (to_sw, idx, attr)
+
     # SEC-WIRE-2: KEYROLL_RDRSP answered on WrRsp instead of RdRsp
     chk = Checker(logging.getLogger("test_sec2"), "tl")
     tc = TlFlitChecker("a0", chk, auth=True, rows=16, expect_init=False)
