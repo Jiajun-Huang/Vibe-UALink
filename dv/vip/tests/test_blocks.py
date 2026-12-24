@@ -314,6 +314,13 @@ def test_sec_inc(role):
         dict(NPEER=2 if role == "acc" else 1, IS_SWITCH=int(role == "switch")), env={"ROLE": role})
 
 
+@pytest.mark.parametrize("role", ["acc", "switch"])
+def test_sec_inc_attack(role):
+    """CS 8.6.7: altered, replayed, lost and wrongly protected collectives are all refused; no IV is used twice."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_inc_attack", f"blk_sec_inc_attack_{role}",
+        dict(NPEER=2 if role == "acc" else 1, IS_SWITCH=int(role == "switch")), env={"ROLE": role})
+
+
 def test_sec_swap_new_key():
     """CS 8.5.7.1.1: two master key swaps, with a new key written in between."""
     run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_new", {"NPEER": 2},
