@@ -124,6 +124,27 @@ def test_tl_rx_stop_after_error(test):
     run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", f"blk_tl_rx_err_{test}", testcase=[f"{test}Test"])
 
 
+TL_BIG_RX = dict(REQ_Q=32, RSP_Q=32, REQ_DATA=64, RSP_DATA=64, ROW_BITS=10)
+
+
+@pytest.mark.parametrize("auth", [0, 1])
+def test_tl_rx_spec_tables(auth):
+    """The packing examples of CS Tables 5-5 to 5-25 as receive traffic."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", f"blk_tl_rx_tables_auth{auth}", dict(TL_BIG_RX, AUTH=auth),
+        env=dict(AUTH=auth), testcase=["RxTablesTest"])
+
+
+def test_tl_rx_sectors():
+    """Every field type at every sector where it may start."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", "blk_tl_rx_sectors", TL_BIG_RX, testcase=["RxSectorsTest"])
+
+
+def test_tl_tx_compress():
+    """Every condition of CS Table 5-32 alone, every command and size of Table 5-33."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_pack", "blk_tl_tx_compress", dict(ROW_BITS=10),
+        testcase=["TxCompressTest"])
+
+
 TL_RX_SIZES = {
     "min": dict(REQ_Q=2, RSP_Q=2, REQ_DATA=4, RSP_DATA=4, ROW_BITS=1),
     "small": dict(REQ_Q=4, RSP_Q=4, REQ_DATA=4, RSP_DATA=4),
