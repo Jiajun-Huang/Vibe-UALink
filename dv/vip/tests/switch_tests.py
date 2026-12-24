@@ -141,10 +141,11 @@ class SwitchStressOooTest(SwitchTest):
 
 @pyuvm.test()
 class SwitchSingleBeatTest(SwitchTest):
-    """Reads only, every Read Response in single-beat mode (CS 2.7.8): beats of different Responses interleave."""
+    """Reads only, every Read Response in single-beat mode (CS 2.7.8), out of order: beats of Responses to different
+    accelerators interleave on one port."""
     N = 10
     CMDS = ((ReqCmd.READ, 1),)
-    SC = dict(comp_kw=dict(rd_single_beat=1.0))
+    SC = dict(comp_kw=dict(rsp_latency=(0, 60), rsp_in_order=False, rd_single_beat=1.0))
 
 
 @pyuvm.test()
