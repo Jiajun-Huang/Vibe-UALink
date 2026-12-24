@@ -205,42 +205,23 @@ module ualink_station
       .cr_init_done(c_wr_cr.init_done), .err(in_err[3]), .err_ev(in_err_ev[3])
   );
 
-  // Keep already-admitted write/read-response data beats flowing while the link is up so tl_tx
-  // never leaves an open multi-HF transaction wedged on the TL wire when Control-Error Drop Mode fires.
-  logic signed [NP-1:0][6:0] orig_bal_q;
-  logic        [NP-1:0][2:0] rd_rem_q;
-  logic        [NP-1:0]      drop_orig, drop_rd;
-  for (genvar p = 0; p < NP; p++) begin : g_drop_fin
-    logic req_has_data;
-    logic signed [6:0] o_add, o_sub;
-    assign req_has_data = req_cmd_data_kind(tl_req_d[p].cmd) != REQ_DATA_NONE;
-    assign drop_orig[p] = drop[p] && !(link_up[p] && ($signed(orig_bal_q[p]) > 7'sd0));
-    assign drop_rd[p]   = drop[p] && !(link_up[p] && (rd_rem_q[p] != '0));
-    assign o_add        = (tl_req_v[p] && tl_req_r[p] && req_has_data)
-                        ? $signed({4'b0, tl_req_d[p].num_beats} + 7'd1) : 7'sd0;
-    assign o_sub        = (tl_orig_v[p] && tl_orig_r[p]) ? 7'sd1 : 7'sd0;
-    always_ff @(posedge clk) begin
-      if (!rst_n) begin
-        orig_bal_q[p] <= '0;
-        rd_rem_q[p]   <= '0;
-      end else begin
-        orig_bal_q[p] <= $signed(orig_bal_q[p]) + o_add - o_sub;
-        if (tl_rd_v[p] && tl_rd_r[p]) begin
-          if (rd_rem_q[p] == '0) rd_rem_q[p] <= {1'b0, tl_rd_d[p].num_beats};
-          else                   rd_rem_q[p] <= rd_rem_q[p] - 3'd1;
-        end
-      end
-    end
+  // TL Drop Mode, accelerator -> TL. Transactions partly through are finished, so nothing behind is left with half of one
+  logic [NP-1:0][2:0] tx_dropped, rx_dropped;
+  for (genvar p = 0; p < NP; p++) begin : g_txd
+    logic [2:0] nb;
+    assign nb = req_cmd_data_kind(tl_req_d[p].cmd) inside {REQ_DATA_WRITE, REQ_DATA_ATOMIC}
+              ? {1'b0, tl_req_d[p].num_beats} + 3'd1 : 3'd0;
+    upli_drop_gate u_gate (
+        .clk, .rst_n, .close(drop[p]), .kill(1'b0),
+        .in_req_v(up_req_v[p]), .in_req_r(up_req_r[p]), .in_req_nb(nb),
+        .in_orig_v(up_orig_v[p]), .in_orig_r(up_orig_r[p]),
+        .in_rd_v(up_rd_v[p]), .in_rd_r(up_rd_r[p]), .in_rd_nb(tl_rd_d[p].num_beats),
+        .in_wr_v(up_wr_v[p]), .in_wr_r(up_wr_r[p]),
+        .out_req_v(tl_req_v[p]), .out_req_r(tl_req_r[p]), .out_orig_v(tl_orig_v[p]), .out_orig_r(tl_orig_r[p]),
+        .out_rd_v(tl_rd_v[p]), .out_rd_r(tl_rd_r[p]), .out_wr_v(tl_wr_v[p]), .out_wr_r(tl_wr_r[p]),
+        .dropped(tx_dropped[p])
+    );
   end
-
-  assign tl_req_v  = up_req_v & ~drop;
-  assign tl_orig_v = up_orig_v & ~drop_orig;
-  assign tl_rd_v   = up_rd_v & ~drop_rd;
-  assign tl_wr_v   = up_wr_v & ~drop;
-  assign up_req_r  = tl_req_r | drop;
-  assign up_orig_r = tl_orig_r | drop_orig;
-  assign up_rd_r   = tl_rd_r | drop_rd;
-  assign up_wr_r   = tl_wr_r | drop;
 
   // TDM checks on the inbound channels (Req locks, OrigData is checked against it; responses each)
   logic [2:0] tdm_err, tdm_err_ev;
@@ -291,16 +272,24 @@ module ualink_station
       .cr_rd(o_rd_cr), .cr_wr(o_wr_cr), .err(out_err[1]), .err_ev(out_err_ev[1])
   );
 
-  // dropped TL output is consumed here; in Drop Mode the write-response path carries only ISOLATE
-  assign dn_req_v  = rx_req_v & ~drop;
-  assign dn_orig_v = rx_orig_v & ~drop;
-  assign dn_rd_v   = rx_rd_v & ~drop;
-  assign rx_req_r  = dn_req_r | drop;
-  assign rx_orig_r = dn_orig_r | drop;
-  assign rx_rd_r   = dn_rd_r | drop;
-  assign rx_wr_r   = dn_wr_r | drop;
-  for (genvar p = 0; p < NP; p++) begin : g_dn_wr
-    assign dn_wr_v[p] = drop[p] ? iso_v[p] : rx_wr_v[p];
+  // TL -> accelerator: dropped the same way; in Drop Mode the write-response path carries only ISOLATE
+  logic [NP-1:0] fw_wr_v, fw_wr_r;
+  for (genvar p = 0; p < NP; p++) begin : g_rxd
+    logic [2:0] nb;
+    assign nb = req_cmd_data_kind(rx_req[p].cmd) inside {REQ_DATA_WRITE, REQ_DATA_ATOMIC}
+              ? {1'b0, rx_req[p].num_beats} + 3'd1 : 3'd0;
+    upli_drop_gate u_gate (
+        .clk, .rst_n, .close(drop[p]), .kill(1'b0),
+        .in_req_v(rx_req_v[p]), .in_req_r(rx_req_r[p]), .in_req_nb(nb),
+        .in_orig_v(rx_orig_v[p]), .in_orig_r(rx_orig_r[p]),
+        .in_rd_v(rx_rd_v[p]), .in_rd_r(rx_rd_r[p]), .in_rd_nb(rx_rd[p].num_beats),
+        .in_wr_v(rx_wr_v[p]), .in_wr_r(rx_wr_r[p]),
+        .out_req_v(dn_req_v[p]), .out_req_r(dn_req_r[p]), .out_orig_v(dn_orig_v[p]), .out_orig_r(dn_orig_r[p]),
+        .out_rd_v(dn_rd_v[p]), .out_rd_r(dn_rd_r[p]), .out_wr_v(fw_wr_v[p]), .out_wr_r(fw_wr_r[p]),
+        .dropped(rx_dropped[p])
+    );
+    assign fw_wr_r[p] = !drop[p] && dn_wr_r[p];
+    assign dn_wr_v[p] = drop[p] ? iso_v[p] : fw_wr_v[p];
     assign dn_wr[p]   = drop[p] ? iso_wr[p] : rx_wr[p];
     assign iso_r[p]   = drop[p] && dn_wr_r[p];
   end
@@ -458,10 +447,7 @@ module ualink_station
   always_comb begin
     drop_beats = '0;
     for (int p = 0; p < NP; p++) begin
-      drop_beats = drop_beats + 6'(drop[p] && up_req_v[p]) + 6'(drop_orig[p] && up_orig_v[p])
-                 + 6'(drop_rd[p] && up_rd_v[p]) + 6'(drop[p] && up_wr_v[p])
-                 + 6'(drop[p] && rx_req_v[p]) + 6'(drop[p] && rx_orig_v[p])
-                 + 6'(drop[p] && rx_rd_v[p]) + 6'(drop[p] && rx_wr_v[p]);
+      drop_beats = drop_beats + 6'(tx_dropped[p]) + 6'(rx_dropped[p]);
     end
   end
 

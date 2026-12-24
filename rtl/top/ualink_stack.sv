@@ -6,6 +6,12 @@
 //   tx_*  beats to send on link p:     Req, OrigData (from an Originator), RdRsp, WrRsp (from a Completer)
 //   rx_*  beats received on link p:    Req, OrigData (for a Completer), RdRsp, WrRsp (for an Originator)
 //
+// Link reset (CS 3.1.4.3, ras_notes A11): while a port's DL is in DL Fault or DL Idle its replay logic is reset, and the
+// port's TL with it, so a TL session is one DL session on both sides. Beats for the port are dropped meanwhile, in
+// whole transactions (upli_drop_gate); received bursts that were cut off are completed with beats marked as errors
+// (tl_rx_gate). Until the link has been up once nothing is dropped, beats wait. IS_SWITCH: beats are also dropped whenever
+// link_up is low, so a dead port never blocks the crossbars.
+//
 // DL_RESIL = 1 (Link Resiliency, DL 2.8): port d's DL owns PL 2d (A) and PL 2d+1 (B); the *_port_id of the
 // DL-PL interface number PLs (NUM_PORTS <= 2, App. B.1 calendar 0, 2, 1, 3 from the RS).
 module ualink_stack
@@ -118,18 +124,60 @@ module ualink_stack
     logic          f_tx_v, f_tx_r, f_tx_m0, f_tx_m1, f_rx_v;
     logic [511:0]  f_tx, f_rx;
     logic [1:0]    f_rx_m;
+    logic          link_rst, ran_q, kill, hold, t_rst_n;   // ran_q: the link has been up since reset
+    assign link_rst = link_state[p] <= 2'd1;        // DL Fault, DL Idle
+    assign kill    = link_rst && ran_q;
+    assign hold    = !link_up[p] && !ran_q;          // in DL NOP too: from there it can go back to DL Fault
+    assign t_rst_n = rst_n && !link_rst;
+    always_ff @(posedge clk) begin
+      if (!rst_n) ran_q <= 1'b0;
+      else if (link_up[p]) ran_q <= 1'b1;
+    end
+
+    // ---------------- to the TL
+    logic       g_req_v, g_req_r, g_orig_v, g_orig_r, g_rd_v, g_rd_r, g_wr_v, g_wr_r;
+    logic [2:0] tx_nb;
+    assign tx_nb = req_cmd_data_kind(tx_req[p].cmd) inside {REQ_DATA_WRITE, REQ_DATA_ATOMIC}
+                 ? {1'b0, tx_req[p].num_beats} + 3'd1 : 3'd0;
+    /* verilator lint_off PINCONNECTEMPTY */
+    upli_drop_gate u_txg (
+        .clk, .rst_n, .close(IS_SWITCH && !link_up[p]), .kill,
+        .in_req_v(tx_req_valid[p]), .in_req_r(tx_req_ready[p]), .in_req_nb(tx_nb),
+        .in_orig_v(tx_orig_valid[p]), .in_orig_r(tx_orig_ready[p]),
+        .in_rd_v(tx_rd_valid[p]), .in_rd_r(tx_rd_ready[p]), .in_rd_nb(tx_rd[p].num_beats),
+        .in_wr_v(tx_wr_valid[p]), .in_wr_r(tx_wr_ready[p]),
+        .out_req_v(g_req_v), .out_req_r(g_req_r && !hold), .out_orig_v(g_orig_v), .out_orig_r(g_orig_r && !hold),
+        .out_rd_v(g_rd_v), .out_rd_r(g_rd_r && !hold), .out_wr_v(g_wr_v), .out_wr_r(g_wr_r && !hold), .dropped()
+    );
+    /* verilator lint_on PINCONNECTEMPTY */
+
+    // ---------------- from the TL
+    logic           l_req_v, l_req_r, l_orig_v, l_orig_r, l_rd_v, l_rd_r, l_wr_v, l_wr_r;
+    upli_req_t      l_req;
+    upli_origdata_t l_orig;
+    upli_rdrsp_t    l_rd;
+    tl_rx_gate u_rxg (
+        .clk, .rst_n, .kill(link_rst),
+        .in_req_v(l_req_v), .in_req_r(l_req_r), .in_req(l_req),
+        .in_orig_v(l_orig_v), .in_orig_r(l_orig_r), .in_orig(l_orig),
+        .in_rd_v(l_rd_v), .in_rd_r(l_rd_r), .in_rd(l_rd), .in_wr_v(l_wr_v), .in_wr_r(l_wr_r),
+        .out_req_v(rx_req_valid[p]), .out_req_r(rx_req_ready[p]), .out_req(rx_req[p]),
+        .out_orig_v(rx_orig_valid[p]), .out_orig_r(rx_orig_ready[p]), .out_orig(rx_orig[p]),
+        .out_rd_v(rx_rd_valid[p]), .out_rd_r(rx_rd_ready[p]), .out_rd(rx_rd[p]),
+        .out_wr_v(rx_wr_valid[p]), .out_wr_r(rx_wr_ready[p])
+    );
     /* verilator lint_off PINCONNECTEMPTY */
     ualink_tl #(.ROW_BITS(TL_ROW_BITS), .AUTH(TL_AUTH), .REQ_Q(TL_REQ_Q), .RSP_Q(TL_RSP_Q), .REQ_DATA(TL_REQ_DATA),
                 .RSP_DATA(TL_RSP_DATA), .TX_CACHE_BY_SRC(TX_CACHE_BY_SRC), .RX_CACHE_BY_SRC(RX_CACHE_BY_SRC)) u_tl (
-        .clk, .rst_n,
-        .tx_req_valid(tx_req_valid[p]), .tx_req_ready(tx_req_ready[p]), .tx_req(tx_req[p]),
-        .tx_orig_valid(tx_orig_valid[p]), .tx_orig_ready(tx_orig_ready[p]), .tx_orig(tx_orig[p]),
-        .tx_rdrsp_valid(tx_rd_valid[p]), .tx_rdrsp_ready(tx_rd_ready[p]), .tx_rdrsp(tx_rd[p]),
-        .tx_wrrsp_valid(tx_wr_valid[p]), .tx_wrrsp_ready(tx_wr_ready[p]), .tx_wrrsp(tx_wr[p]),
-        .rx_req_valid(rx_req_valid[p]), .rx_req_ready(rx_req_ready[p]), .rx_req(rx_req[p]),
-        .rx_orig_valid(rx_orig_valid[p]), .rx_orig_ready(rx_orig_ready[p]), .rx_orig(rx_orig[p]),
-        .rx_rdrsp_valid(rx_rd_valid[p]), .rx_rdrsp_ready(rx_rd_ready[p]), .rx_rdrsp(rx_rd[p]),
-        .rx_wrrsp_valid(rx_wr_valid[p]), .rx_wrrsp_ready(rx_wr_ready[p]), .rx_wrrsp(rx_wr[p]),
+        .clk, .rst_n(t_rst_n),
+        .tx_req_valid(g_req_v && !hold), .tx_req_ready(g_req_r), .tx_req(tx_req[p]),
+        .tx_orig_valid(g_orig_v && !hold), .tx_orig_ready(g_orig_r), .tx_orig(tx_orig[p]),
+        .tx_rdrsp_valid(g_rd_v && !hold), .tx_rdrsp_ready(g_rd_r), .tx_rdrsp(tx_rd[p]),
+        .tx_wrrsp_valid(g_wr_v && !hold), .tx_wrrsp_ready(g_wr_r), .tx_wrrsp(tx_wr[p]),
+        .rx_req_valid(l_req_v), .rx_req_ready(l_req_r), .rx_req(l_req),
+        .rx_orig_valid(l_orig_v), .rx_orig_ready(l_orig_r), .rx_orig(l_orig),
+        .rx_rdrsp_valid(l_rd_v), .rx_rdrsp_ready(l_rd_r), .rx_rdrsp(l_rd),
+        .rx_wrrsp_valid(l_wr_v), .rx_wrrsp_ready(l_wr_r), .rx_wrrsp(rx_wr[p]),
         .tx_flit_valid(f_tx_v), .tx_flit_ready(f_tx_r), .tx_flit(f_tx), .tx_flit_m0(f_tx_m0), .tx_flit_m1(f_tx_m1),
         .rx_flit_valid(f_rx_v), .rx_flit(f_rx), .rx_flit_m0(f_rx_m[0]), .rx_flit_m1(f_rx_m[1]),
         .msg_valid(), .msg_hf(), .peer_init_done(tl_peer_init_done[p]), .err(tl_err[p])

@@ -16,6 +16,7 @@ Rules for a new proof:
 | Spec | Rule (short) | Property | Status |
 |---|---|---|---|
 | 4.1 | No `*ClkReq` in the first cycle after reset | `upli_conn`: `a_req_after_reset` | proven |
+| 3.1.3, 3.1.4.3 | Drop Mode and a link reset cut no write and no Read Response burst | `tl_link_reset`: `p_pair`, `p_whole`, `p_rd_*`, `p_whole_wr`, `p_beats`, `p_burst` | proven for the gates around the TL only; a data beat the source never sends is assumed away |
 | 4.3 | `*ClkReq` / `*ClkAck` stay up until reset; an Ack answers a Req | `a_conn_hold`, `a_*_ack_needs_req` | proven |
 | 4.3 | Ready to latch before raising Ack | `p_orig_ack_ready`, `p_comp_ack_ready` | proven for `ready_i`; the station ties it to 1 |
 | 4.3 | The Originator does not wait for the Completer | `p_orig_no_wait` | proven |

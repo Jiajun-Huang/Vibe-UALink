@@ -109,6 +109,7 @@ RULES = {
     "SYS-LINK-5": ("3.1.4.3", "a Link Down does not stop the Collectives of accelerators that do not use the link"),
     "SYS-LINK-3": ("DL 2.7.1", "a link reset happens on both sides, and what the old session still sends is no LLR error"),
     "SYS-SEC-1": ("-", "UALinkSec: every port ready, no failure, no authentication failure, keys rolled"),
+    "SYS-SEC-2": ("8.5.7, 3.1.4.3", "after a Link Down UALinkSec reports the old keys and runs with new ones"),
 }
 
 

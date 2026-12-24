@@ -35,7 +35,7 @@ The goal is a complete, parameterised accelerator-side station that works end to
 | UART messages (channel 4 stays offline; received UART messages are discarded) | Firmware channel, optional for data transfer |
 | Rx rate adaptation | Single clock: UPLI clock = DL clock, so this end never asks for a lower rate |
 | RS / PCS / FEC / SerDes | Replaced by a cycle-level PL model in the testbench (section 6) |
-| TL error containment and recovery after link down | RAS milestone |
+| TL error containment and recovery after link down | done: ras_notes A10, A11 |
 
 ## 2. Conventions
 

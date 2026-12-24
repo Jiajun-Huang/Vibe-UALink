@@ -171,10 +171,12 @@ module tb_switch_sys
   logic [NUM_PORTS-1:0][1:0] P``_link_state; \
   logic [NUM_PORTS-1:0][7:0] P``_dl_ev; \
   sec_cfg_pkg::sec_cfg_t P``_sec_cfg; \
+  sec_cfg_pkg::sec_cfg_t P``_sec_cfg1;                  /* for the ports in sec_sel: one port on its own */ \
+  logic [NUM_PORTS-1:0] P``_sec_sel = '0; \
   sec_cfg_pkg::sec_stat_t P``_sec_stat; \
   for (genvar p = 0; p < NUM_PORTS; p++) begin : g_``P``_sec \
     always_comb begin \
-      sw_sec_cfg[I*NUM_PORTS+p] = P``_sec_cfg; \
+      sw_sec_cfg[I*NUM_PORTS+p] = P``_sec_sel[p] ? P``_sec_cfg1 : P``_sec_cfg; \
       sw_sec_cfg[I*NUM_PORTS+p].inc_port_base = P``_sec_cfg.inc_port_base + 10'(p); \
     end \
   end \

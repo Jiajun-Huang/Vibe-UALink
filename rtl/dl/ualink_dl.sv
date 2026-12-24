@@ -296,13 +296,29 @@ module ualink_dl
     end
 
     logic [2:0] st;
+    // The partner must see this side in DL Idle before the link comes up again, or it goes on with its old replay
+    // and TL state: as dl_resil does it (dl_notes D20)
+    localparam int IDLE_HOLD = LF_HOLD + 10 * FLIT_TIME;
+    localparam int IHW = $clog2(IDLE_HOLD + 1);
+    logic [IHW-1:0] ih_q;
+    logic           fl_q, rs_fault;
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        ih_q <= '0;
+        fl_q <= 1'b1;
+      end else begin
+        fl_q <= flush;
+        if ((flush && !fl_q) || (ih_q != '0 && rs_fault)) ih_q <= IHW'(IDLE_HOLD);
+        else if (ih_q != '0 && st == 3'd1) ih_q <= ih_q - 1'b1;
+      end
+    end
     /* verilator lint_off PINCONNECTEMPTY */
     dl_link #(.FAULT_DELAY(FAULT_DELAY), .FLIT_TIME(FLIT_TIME), .LF_HOLD(LF_HOLD)) u_link (
         .clk, .rst_n, .fw_enable, .auto_nop(1'b0), .up_ok(1'b1),
         .le_flit, .le_good, .le_idle, .le_rf, .le_lf, .le_ctrl, .le_pwrdn(1'b0),
-        .nop_sent(dec && state == 2'd2), .timed_out, .contain, .uerr(uerr_q),
+        .nop_sent(dec && state == 2'd2), .timed_out, .contain, .uerr(uerr_q || (flush && !fl_q) || ih_q != '0),
         .pwr_go(1'b0), .pwr_rx_ok(1'b0), .unfold(1'b0), .recover(1'b0),
-        .state(st), .active(tx_dp_active), .flush, .up_ready(), .up_start, .rs_fault(),
+        .state(st), .active(tx_dp_active), .flush, .up_ready(), .up_start, .rs_fault,
         .pwrdn(), .pl_off()
     );
     /* verilator lint_on PINCONNECTEMPTY */
@@ -324,10 +340,11 @@ module ualink_dl
   assign link_up    = state == 2'd3 && tl_tx_open;
   // events: 0 bad flit received, 1 replay started, 2 replay request sent, 3 LLR error,
   //         4 unpack rule error, 5 message error, 6 framing error (rx or tx), 7 unpack overflow
-  // (registered: one cycle after the event)
+  // (registered: one cycle after the event). In DL Fault / DL Idle the partner may still send flits of the session that
+  // is over here: their sequence numbers mean nothing, so they are no LLR error
   always_ff @(posedge clk) begin
     if (!rst_n) ev <= '0;
-    else ev <= {un_ovf, err_frame || tx_err, msg_err, un_err, ev_err, ev_req, ev_replay, rx_take && ev_bad};
+    else ev <= {un_ovf, err_frame || tx_err, msg_err, un_err, ev_err && !flush, ev_req, ev_replay, rx_take && ev_bad};
   end
 
   logic unused;

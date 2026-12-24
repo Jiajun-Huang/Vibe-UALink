@@ -164,6 +164,23 @@ module ualink_switch
     for (genvar p = 0; p < NP; p++) begin : g_sec
       localparam int G = s * NP + p;
       if (SEC) begin : g_on
+        // While the port's link is down nothing enters its sec_port, so that one without keys never blocks the
+        // crossbars, and firmware can reset it (en = 0) without cutting a transaction (sec_notes S17)
+        logic       s_req_v, s_req_r, s_orig_v, s_orig_r, s_rd_v, s_rd_r, s_wr_v, s_wr_r;
+        logic [2:0] nb;
+        assign nb = req_cmd_data_kind(eg_req[G].cmd) inside {REQ_DATA_WRITE, REQ_DATA_ATOMIC}
+                  ? {1'b0, eg_req[G].num_beats} + 3'd1 : 3'd0;
+        /* verilator lint_off PINCONNECTEMPTY */
+        upli_drop_gate u_gate (
+            .clk, .rst_n, .close(!link_up[G]), .kill(1'b0),
+            .in_req_v(eg_req_v[G]), .in_req_r(eg_req_r[G]), .in_req_nb(nb),
+            .in_orig_v(eg_orig_v[G]), .in_orig_r(eg_orig_r[G]),
+            .in_rd_v(eg_rd_v[G]), .in_rd_r(eg_rd_r[G]), .in_rd_nb(eg_rd[G].num_beats),
+            .in_wr_v(eg_wr_v[G]), .in_wr_r(eg_wr_r[G]),
+            .out_req_v(s_req_v), .out_req_r(s_req_r), .out_orig_v(s_orig_v), .out_orig_r(s_orig_r),
+            .out_rd_v(s_rd_v), .out_rd_r(s_rd_r), .out_wr_v(s_wr_v), .out_wr_r(s_wr_r), .dropped()
+        );
+        /* verilator lint_on PINCONNECTEMPTY */
         // port number = the port's number in the switch (8.6.1.2)
         /* verilator lint_off PINCONNECTEMPTY */
         sec_port #(.NPEER(1), .IS_SWITCH(1'b1)) u_sec (
@@ -178,10 +195,10 @@ module ualink_switch
             .ready(sec_ready[p]), .st_rolls(sec_rolls[p]), .st_swaps(sec_swaps[p]), .st_auth_fail(sec_afail[p]),
             .st_failed(), .st_inc_failed(sec_failed[p]), .st_err(),
             .st_swap_active(sec_swap_act[p]), .st_swap_timeout(sec_swap_to[p]),
-            .a_req_v(eg_req_v[G]), .a_req_r(eg_req_r[G]), .a_req(eg_req[G]),
-            .a_orig_v(eg_orig_v[G]), .a_orig_r(eg_orig_r[G]), .a_orig(eg_orig[G]),
-            .a_rd_v(eg_rd_v[G]), .a_rd_r(eg_rd_r[G]), .a_rd(eg_rd[G]),
-            .a_wr_v(eg_wr_v[G]), .a_wr_r(eg_wr_r[G]), .a_wr(eg_wr[G]),
+            .a_req_v(s_req_v), .a_req_r(s_req_r), .a_req(eg_req[G]),
+            .a_orig_v(s_orig_v), .a_orig_r(s_orig_r), .a_orig(eg_orig[G]),
+            .a_rd_v(s_rd_v), .a_rd_r(s_rd_r), .a_rd(eg_rd[G]),
+            .a_wr_v(s_wr_v), .a_wr_r(s_wr_r), .a_wr(eg_wr[G]),
             .a_rd_inc(eg_rd_inc[G]), .a_wr_inc(eg_wr_inc[G]),
             .t_req_v(st_tx_req_v[G]), .t_req_r(st_tx_req_r[G]), .t_req(st_tx_req[G]),
             .t_orig_v(st_tx_orig_v[G]), .t_orig_r(st_tx_orig_r[G]), .t_orig(st_tx_orig[G]),
@@ -344,7 +361,19 @@ module ualink_switch
     assign wr_inc     = in_wr[g].rsp_type == RSP_TYPE_INFO_COLLECTIVE;
     assign rd_bc      = in_rd[g].rsp_type == RSP_TYPE_INFO_BLOCK;
     assign wr_bc      = in_wr[g].rsp_type == RSP_TYPE_INFO_BLOCK;
-    assign rd_ok      = rd_inc || rd_bc || (rt_allow[1] && link_up[rt_egress[1]]);
+    // decided at the first beat of a burst: one that is cut off would keep its egress locked in the crossbar
+    logic [1:0] rr_q;                      // beats left of the Read Response burst
+    logic       rok_q;
+    assign rd_ok      = (rr_q != 2'd0) ? rok_q : rd_inc || rd_bc || (rt_allow[1] && link_up[rt_egress[1]]);
+    always_ff @(posedge clk) begin
+      if (!rst_n) begin
+        rr_q  <= '0;
+        rok_q <= 1'b0;
+      end else if (in_rd_v[g] && in_rd_r[g]) begin
+        rr_q  <= (rr_q == 2'd0) ? in_rd[g].num_beats : rr_q - 2'd1;
+        rok_q <= rd_ok;
+      end
+    end
     assign wr_ok      = wr_inc || wr_bc || (rt_allow[2] && link_up[rt_egress[2]]);
     assign xr_v[g]    = in_rd_v[g] && rd_ok;
     assign xr_dst[g]  = rd_inc ? XW'(N) : rd_bc ? XW'(N + 1) : XW'(rt_egress[1]);
@@ -472,13 +501,13 @@ module ualink_switch
       eg_wr[g]           = upli_wrrsp_t'(ow_d[g][WRW-1:0]);
       eg_wr[g].port_id   = PORT;
     end
-    // CS 3.1.3: drain crossbar egress cleanly while port g is Link-Down so it never HOL-blocks healthy ports
-    assign eg_req_v[g]  = oq_v[g] && !is_data && link_up[g];
-    assign eg_orig_v[g] = oq_v[g] && is_data && link_up[g];
-    assign oq_r[g]      = !link_up[g] || (is_data ? eg_orig_r[g] : eg_req_r[g]);
-    assign eg_rd_v[g]   = or_v[g] && link_up[g];
-    assign or_r[g]      = !link_up[g] || eg_rd_r[g];
-    assign eg_wr_v[g]   = ow_v[g] && link_up[g];
-    assign ow_r[g]      = !link_up[g] || eg_wr_r[g];
+    // ualink_stack drops these while port g's link is down, so it never blocks the healthy ports (CS 3.1.3)
+    assign eg_req_v[g]  = oq_v[g] && !is_data;
+    assign eg_orig_v[g] = oq_v[g] && is_data;
+    assign oq_r[g]      = is_data ? eg_orig_r[g] : eg_req_r[g];
+    assign eg_rd_v[g]   = or_v[g];
+    assign or_r[g]      = eg_rd_r[g];
+    assign eg_wr_v[g]   = ow_v[g];
+    assign ow_r[g]      = eg_wr_r[g];
   end
 endmodule

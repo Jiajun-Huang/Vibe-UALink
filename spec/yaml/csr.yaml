@@ -99,7 +99,7 @@ registers:
       - {name: cfg_dev_id, lsb: 0, width: 10, access: rw, desc: "Physical Accelerator ID of this station"}
       - {name: cfg_rs_ram_en, lsb: 16, width: 1, access: rw, reset: 1, desc: "RS: RAMs after PwrDn (DL/PL 3.3.7)"}
       - {name: cfg_recover_en, lsb: 17, width: 1, access: rw, reset: 1, desc: "DL: after a Folding Recovery, DL Idle -> DL NOP without firmware (2.7.1.2)"}
-      - {name: ras_en, lsb: 18, width: 1, access: rw, reset: 1, desc: "RAS: errors enter TL Drop Mode"}
+      - {name: ras_en, lsb: 18, width: 1, access: rw, reset: 1, desc: "RAS: errors enter TL Drop Mode; 0: they are only logged. A port whose link went down drops its own traffic either way, until its link is back (ras_notes A11)"}
       - {name: ras_data_as_ctl, lsb: 19, width: 1, access: rw, reset: 0, desc: "RAS: treat UPLI Data Errors as Control Errors (CS 3.1.4.1)"}
 
   - name: CTRL
@@ -132,7 +132,7 @@ registers:
     desc: Interrupt status
     fields:
       - {name: irq_status, lsb: 0, width: 9, access: w1c, set: "irq_set",
-         desc: "[0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error; [6] is set by every auth fail; [8:7] by each error bit that rises in TL_ERR, PL_Q (rs_err) or LINK (res_err): those bits are sticky until reset, so a repeat of an error already shown there does not interrupt again"}
+         desc: "[0] RAS error (first error logged), [1] UPLI parity error, [5:2] link up changed per port, [6] UALinkSec auth fail, [7] TL error, [8] RS/resiliency error; [6] is set by every auth fail; [8:7] by each error bit that rises in TL_ERR, PL_Q (rs_err) or LINK (res_err): those bits are sticky until reset (TL_ERR: until the port's next link reset), so a repeat of an error already shown there does not interrupt again"}
 
   - name: UPLI_ERR
     addr: 0x018
@@ -265,7 +265,7 @@ registers:
   # ---------------- UALinkSec (CS 8.5; needs the SEC build parameter of ualink_accel)
   - name: SEC_CTRL
     addr: 0x400
-    desc: UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start
+    desc: UALinkSec control. Program the keys, peers and modes with sec_en = 0, then set sec_en and pulse sec_start. After a Link Down install new master keys first (sec_notes S17)
     fields:
       - {name: sec_en, lsb: 0, width: 1, access: rw, desc: "UALinkSec on (all ports); 0 resets the engines"}
       - {name: sec_enc, lsb: 1, width: 1, access: rw, reset: 1, desc: "encryption"}

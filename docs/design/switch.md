@@ -39,7 +39,8 @@ per port (2.4). A single-beat-mode beat (NumBeats = 0, 2.7.8) is a packet of its
 
 Collectives: [inc.md](inc.md). INC security (8.6, `SEC` = 1): collective traffic is decrypted at the ingress
 port and encrypted again at the egress port, unicast traffic passes still encrypted; see [sec.md](sec.md).
-Not implemented: drop modes of the switch core (3.1.3), non-strict ordering (optional).
+Not implemented: Drop Mode for UPLI Control Errors (3.1.3; a Link Down is handled per port, ras_notes A11), non-strict
+ordering (optional).
 
 ## 3. Verification
 
