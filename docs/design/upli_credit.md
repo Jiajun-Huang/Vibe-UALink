@@ -47,6 +47,20 @@ Elaboration fails when
   `MIN_BEATS` = 4 for OrigData and RdRsp (256 bytes) and 1 for Req and WrRsp. A Completer could answer
   reads in single-beat mode with fewer RdRsp credits, but the receiver cannot make it choose that mode.
 
+**A VC in use needs credits along the whole path.** The check above sees one channel of one station. A Response
+uses the VC of its Request, so traffic on a VC of port p passes four sets of UPLI buffers:
+
+| Step | Channels | Buffers of |
+|---|---|---|
+| Request enters | Req, and OrigData for writes and atomics | the station of the requesting accelerator |
+| Request leaves | Req, and OrigData for writes and atomics | the accelerator at the other end |
+| Response enters | RdRsp or WrRsp | the station at the other end |
+| Response leaves | RdRsp or WrRsp | the requesting accelerator |
+
+A VC that carries reads and writes in both directions therefore needs credits (its own or pool) on all four
+channels, in the station and the accelerator at both ends of the link. If one is missing, the traffic on that VC
+waits there forever, and nothing reports an error. The integrator has to check this.
+
 The sender side needs no configuration: `upli_credit_sender` counts what each port was given, and `upli_out_req` /
 `upli_out_rsp` compare a transfer only with the counts of its own port and VC. The peer's buffers have the
 same `MIN_BEATS` need, which cannot be checked at elaboration.
