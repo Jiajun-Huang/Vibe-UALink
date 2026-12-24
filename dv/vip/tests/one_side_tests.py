@@ -37,4 +37,6 @@ class OneSideFaultTest(StationTest):
             self.chk.fail("SYS-LINK-3", f"only a reset the link, b did not follow; LLR errors {self.err}")
         if any(self.err.values()):
             self.chk.fail("SYS-LINK-3", f"LLR errors after a link reset: {self.err}")
+        # stop here: requests stuck in the stations would also fail the credit checks at the end
+        assert not self.chk.errors, self.chk.errors[0]
         self.ctl.checked = True                         # the traffic after a reset is for recovery_tests.py
