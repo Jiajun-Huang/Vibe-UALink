@@ -13,3 +13,4 @@ pytest==9.2.0
 python-constraint==1.4.0
 pyuvm==5.0.0
 PyYAML==6.0.5
+numpy==2.5.5
