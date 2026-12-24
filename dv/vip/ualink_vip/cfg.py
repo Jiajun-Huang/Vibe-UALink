@@ -23,8 +23,11 @@ class UpliCfg:
     num_ports: int = 4                # UPLI ports time-multiplexed on the interface (TDM, CS 2.5)
     num_vc: int = 4
     my_id: int = 0                    # Physical Accelerator ID of the side this agent plays
-    # receive buffers this side releases as credits, per port and channel: (pool credits, credits per VC)
+    # receive buffers this side releases as credits, per channel: (pool credits, credits per VC), where credits per
+    # VC is one count or four; a list has one such entry per port
     rx_bufs: dict = field(default_factory=lambda: {"req": (4, 1), "orig": (8, 1), "rd": (8, 1), "wr": (4, 1)})
+    exp_bufs: dict = field(default_factory=dict)      # the same for the channels the peer (DUT) receives, checked
+                                                      # against its initial release (UPLI-CR-5); absent: not checked
     init_hold: int = 4                # cycles of CreditInitDone the driver waits before using credits (> 1)
     credit_delay: tuple = (0, 6)      # random delay (cycles) before a freed buffer's credit is returned
     gap: float = 0.2                  # chance of leaving an available beat slot idle

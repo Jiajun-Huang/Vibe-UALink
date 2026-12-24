@@ -27,6 +27,7 @@ INJECTIONS = {
     "drop_rsp": ("UPLI-TO-1", {}, dict(rsp_timeout=400), {}),
     "isolate_ignored": ("UPLI-ISO-1", dict(isolation=False), dict(isolate_at=150), {}),
     "credit_leak": ("UPLI-CR-4", {}, {}, {}),
+    "init_short": ("UPLI-CR-5", {}, {}, {}),
     "tag_reuse": ("UPLI-TAG-1", {}, {}, {}),
     "tdm_port": ("UPLI-TDM-1", {}, {}, {}),
     "par_ctl": ("UPLI-PAR-1", {}, {}, {}),

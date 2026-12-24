@@ -21,7 +21,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge, ReadOnly
 
 from ualink._gen import ReqCmd, UpliOrigdata, UpliRdrsp, UpliReq, UpliWrrsp
-from ualink.upli.credit import POOL
+from ualink.upli.credit import POOL, parse_sv_bufs
 from ualink_vip.block import BlockTest
 from ualink_vip.tlflit.stim import ALL_BE, bits
 from ualink_vip.upli.credit import decode, encode
@@ -269,47 +269,52 @@ async def out_rsp(dut, chk):
 async def in_chan(dut, chk):
     """The RTL is the receiver: it must release exactly POOL_BUFS + VC_BUFS credits per VC and take every beat."""
     rng = random.Random(SEED * 41 + 13)
-    pool, vcb, nvc = (int(os.environ[k]) for k in ("POOL_BUFS", "VC_BUFS", "NUM_VC"))
-    cap = [vcb if v < nvc else 0 for v in range(4)] + [pool]
-    dut._log.info(f"SEED {SEED} NUM_PORTS {NP} NUM_VC {nvc} credits [VC0-3, pool] {cap}")
+    if "BUFS" in os.environ:                                # a [port][class] table
+        cap = parse_sv_bufs(os.environ["BUFS"])[:NP]
+    else:
+        pool, vcb, nvc = (int(os.environ[k]) for k in ("POOL_BUFS", "VC_BUFS", "NUM_VC"))
+        cap = [[vcb if v < nvc else 0 for v in range(4)] + [pool]] * NP
+    vcs = [[v for v in range(4) if c[v] or c[POOL]] for c in cap]
+    dut._log.info(f"SEED {SEED} NUM_PORTS {NP} credits [VC0-3, pool] per port {cap}")
     await reset(dut, ("credit_en", "beat_vld", "out_ready"))
     held, released = [[0] * 5 for _ in range(4)], [[0] * 5 for _ in range(4)]
-    todo = [deque((rng.randrange(max(nvc, 1)), rng.getrandbits(32)) for _ in range(4 * N)) for _ in range(NP)]
+    todo = [deque((rng.choice(vcs[p]), rng.getrandbits(32)) for _ in range(4 * N)) for p in range(NP)]
     sent, got = [[] for _ in range(NP)], [[] for _ in range(NP)]
     done = [False] * 4
     ran_out = [set() for _ in range(NP)]                    # credit classes used up at some time
     last = cyc = 0
     stall = 0
-    while any(todo) or got != sent or held[:NP] != [cap] * NP:
+    while any(todo) or got != sent or held[:NP] != cap:
         await FallingEdge(dut.clk)
         cyc += 1
         dut.credit_en.value = 1
         idn, groups = decode((bits(dut.cr_init_done) << 24) | (bits(dut.cr_vld) << 20) | (bits(dut.cr_pool) << 16)
                              | (bits(dut.cr_vc) << 8) | bits(dut.cr_num))
         for p, cls, n in groups:
-            assert p < NP and held[p][cls] + n <= cap[cls], f"port {p}: too many credits of class {cls}"
+            assert p < NP and held[p][cls] + n <= cap[p][cls], f"port {p}: too many credits of class {cls}"
             held[p][cls] += n
             if not done[p]:
                 released[p][cls] += n
         for p in range(NP):
             if idn[p] and not done[p]:
                 done[p] = True
-                assert released[p] == cap, f"port {p}: {released[p]} released at CreditInitDone, {cap} exist"
+                assert released[p] == cap[p], f"port {p}: {released[p]} released at CreditInitDone, {cap[p]} exist"
         p = cyc % NP
         dut.beat_vld.value = 0
         if done[p] and todo[p]:
-            vc, data = todo[p][0]
-            cls = [c for c in (vc, POOL) if held[p][c]]
-            if cls and rng.random() < 0.95:
-                c = rng.choice(cls)
+            # any VC with a credit may go first, so that one empty class does not keep the others from running out
+            i = next((i for i, (v, _) in enumerate(todo[p]) if held[p][v] or held[p][POOL]), None)
+            if i is not None and rng.random() < 0.95:
+                vc, data = todo[p][i]
+                c = rng.choice([c for c in (vc, POOL) if held[p][c]])
                 held[p][c] -= 1
-                todo[p].popleft()
+                del todo[p][i]
                 sent[p].append(data)
                 dut.beat_vld.value, dut.beat_port.value = 1, p
                 dut.beat_vc.value, dut.beat_pool.value = vc, int(c == POOL)
                 dut.beat_data.value = data
                 last = cyc
-        ran_out[p] |= {c for c in range(5) if done[p] and cap[c] and not held[p][c]}
+        ran_out[p] |= {c for c in range(5) if done[p] and cap[p][c] and not held[p][c]}
         if rng.random() < 0.01:
             stall = rng.randint(20, 120)                    # long enough to use up every credit
         stall = max(0, stall - 1)
@@ -325,8 +330,8 @@ async def in_chan(dut, chk):
                 last = cyc
         assert cyc - last < 1000, f"stuck: credits held {held}"
         assert bits(dut.err) == 0
-    want = {c for c in range(5) if cap[c]}
-    assert all(s == want for s in ran_out), f"credit classes that ran out, per port: {ran_out}, expected {want}"
+    want = [{c for c in range(5) if row[c]} for row in cap]
+    assert ran_out == want, f"credit classes that ran out, per port: {ran_out}, expected {want}"
     dut._log.info(f"{cyc} cycles, {sum(map(len, got))} beats; every credit class ran out on every port")
 
 

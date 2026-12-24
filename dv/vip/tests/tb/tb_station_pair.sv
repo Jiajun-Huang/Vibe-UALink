@@ -2,6 +2,7 @@
 // a Python PL model; pyuvm accelerator agents drive both UPLI sides (dv/vip/tests/station_tests.py).
 module tb_station_pair
   import ualink_pkg::*;
+  import upli_cfg_pkg::*;
 #(
     parameter int NUM_PORTS      = 2,
     parameter int UPLI_REQ_POOL  = 2,
@@ -10,6 +11,10 @@ module tb_station_pair
     parameter int UPLI_WR_POOL   = 2,
     parameter int UPLI_VC        = 1,
     parameter int UPLI_NUM_VC    = 4,
+    parameter upli_bufs_t UPLI_REQ_BUFS = upli_bufs_same(UPLI_REQ_POOL, UPLI_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_ORIG_BUFS = upli_bufs_same(UPLI_ORIG_POOL, UPLI_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_RD_BUFS = upli_bufs_same(UPLI_RD_POOL, UPLI_VC, UPLI_NUM_VC),
+    parameter upli_bufs_t UPLI_WR_BUFS = upli_bufs_same(UPLI_WR_POOL, UPLI_VC, UPLI_NUM_VC),
     parameter int TL_REQ_Q       = 4,
     parameter int TL_RSP_Q       = 4,
     parameter int TL_REQ_DATA    = 8,
@@ -47,8 +52,8 @@ module tb_station_pair
   sec_cfg_pkg::sec_stat_t P``_sec_stat; \
   ualink_station #( \
       .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(UPLI_NUM_VC), \
-      .UPLI_REQ_POOL(UPLI_REQ_POOL), .UPLI_REQ_VC(UPLI_VC), .UPLI_ORIG_POOL(UPLI_ORIG_POOL), .UPLI_ORIG_VC(UPLI_VC), \
-      .UPLI_RD_POOL(UPLI_RD_POOL), .UPLI_RD_VC(UPLI_VC), .UPLI_WR_POOL(UPLI_WR_POOL), .UPLI_WR_VC(UPLI_VC), \
+      .UPLI_REQ_BUFS(UPLI_REQ_BUFS), .UPLI_ORIG_BUFS(UPLI_ORIG_BUFS), \
+      .UPLI_RD_BUFS(UPLI_RD_BUFS), .UPLI_WR_BUFS(UPLI_WR_BUFS), \
       .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA), .TL_RSP_DATA(TL_RSP_DATA), \
       .DL_REPLAY(DL_REPLAY), .DL_R2V(DL_R2V), .DL_ACK_TIMEOUT(8192), .DL_FAULT_DELAY(800), .DL_LF_HOLD(600), \
       .SEC(SEC) \

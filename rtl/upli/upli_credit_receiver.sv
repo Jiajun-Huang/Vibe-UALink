@@ -1,9 +1,10 @@
 // UPLI credit receiver (spec 2.6): the receiving side of one UPLI channel.
 //
 // After credit_en (our credit-return interface is connected, spec 4.3) it releases
-// the initial credits for its buffers: POOL_BUFS pool credits and VC_BUFS credits
-// for each of VCs 0..NUM_VC-1, per port. It then raises CreditInitDone, at least
-// one cycle after the last initial credit. From then on, every buffer the owner
+// the initial credits for its buffers: BUFS[port][class] credits (upli_cfg_pkg), which
+// may differ per port and per VC. The default is the same on every port: POOL_BUFS pool
+// credits and VC_BUFS credits for each of VCs 0..NUM_VC-1. A port then raises its CreditInitDone, at least
+// one cycle after its last initial credit. From then on, every buffer the owner
 // frees (free_*) is returned. Up to 4 credits of one class are coalesced into a
 // single return (Num+1); each port returns one class per cycle, round-robin.
 //
@@ -16,7 +17,9 @@ module upli_credit_receiver #(
     parameter int POOL_BUFS = 8,
     parameter int VC_BUFS   = 2,
     parameter int NUM_VC    = 4,
-    parameter int CNT_W     = 8
+    parameter int CNT_W     = 8,
+    parameter logic [3:0][4:0][15:0] BUFS = {4{{16'(POOL_BUFS),
+                                                {4{16'(VC_BUFS)}} & 64'((65'd1 << (16 * NUM_VC)) - 65'd1)}}}
 ) (
     input  logic                       clk,
     input  logic                       rst_n,
@@ -45,8 +48,16 @@ module upli_credit_receiver #(
   if (NUM_VC < 0 || NUM_VC > 4) begin : g_bad_vc
     $error("NUM_VC must be 0..4");
   end
-  if (CNT_W < 3 || POOL_BUFS >= (1 << CNT_W) || VC_BUFS >= (1 << CNT_W)) begin : g_bad_cnt
+  if (CNT_W < 3 || CNT_W > 16 || POOL_BUFS >= (1 << CNT_W) || VC_BUFS >= (1 << CNT_W)) begin : g_bad_cnt
     $error("CNT_W too small for the buffer counts");
+  end
+
+  for (genvar p = 0; p < 4; p++) begin : g_chk_p
+    for (genvar c = 0; c < 5; c++) begin : g_chk_c
+      if (int'(BUFS[p][c]) >= (1 << CNT_W)) begin : g_bad_bufs
+        $error("CNT_W too small for BUFS of port %0d class %0d", p, c);
+      end
+    end
   end
 
   logic [3:0][4:0][CNT_W-1:0] pend_q;
@@ -94,7 +105,7 @@ module upli_credit_receiver #(
 
     for (genvar c = 0; c < 5; c++) begin : g_cls
       localparam bit IS_POOL = (c == 4);
-      localparam logic [CNT_W-1:0] INIT = IS_POOL ? CNT_W'(POOL_BUFS) : (c < NUM_VC ? CNT_W'(VC_BUFS) : '0);
+      localparam logic [CNT_W-1:0] INIT = CNT_W'(BUFS[p][c]);
       logic             rel;
       logic             freed;
       logic             used;

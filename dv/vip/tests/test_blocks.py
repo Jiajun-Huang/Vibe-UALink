@@ -1,8 +1,15 @@
 """pytest entries for the block-level tests (blocks/): one RTL block against its Python model."""
 from __future__ import annotations
 
+import random
+import subprocess
+
 import pytest
 
+from ualink.upli.credit import port_capacity, sv_bufs
+
+from port_bufs import NEED, legal, rand_port_bufs
+from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
 from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC,
                   phy_src, rtl, station_rs_src, station_src, switch_src)
 from ualink_vip import sim
@@ -100,6 +107,11 @@ def test_tl_init_order(freed):
     run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_init", f"blk_tl_init_{freed}",
         dict(INIT_REQ_CMD=32, INIT_RSP_CMD=32), env=dict(FREED=freed),
         testcase=["InitOrderTest"])
+
+
+def test_tl_fc_vc_fairness():
+    """CS 2.7.8 / 9.5: freed credits of every VC are returned while the other VCs' credits keep coming."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_vc", "blk_tl_fc_vc", testcase=["FcVcTest"])
 
 
 def test_tl_fc_starvation():
@@ -294,22 +306,153 @@ def test_sec_port():
     run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_port", "blk_sec_port", {"NPEER": 2})
 
 
+def test_sec_swap_new_key():
+    """CS 8.5.7.1.1: two master key swaps, with a new key written in between."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_new", {"NPEER": 2},
+        testcase=["SwapToNewKeyTest"])
+
+
+@known_failure(65, r"SEC-STALE-1")
+def test_sec_swap_stale_key():
+    """CS 8.5.7.1.1: a second swap without a new key must not make the stale key active again."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_stale", {"NPEER": 2},
+        testcase=["SwapToStaleKeyTest"])
+
+
 def test_inc_alu():
     run("tb_inc_alu", INC_SRC + [TB / "tb_inc_alu.sv"], "blk_inc_alu", "blk_inc_alu")
 
 
+# per port: (pool, credits per VC); VC1 has 1 / 2 / 4 / 0 credits, port 0 is pool-heavy, port 1 VC-only
+PORT_CAP = port_capacity([(5, (0, 1, 0, 2)), (0, (1, 2, 3, 4)), (1, (6, 4, 0, 1)), (9, (3, 0, 5, 0))])
 CREDIT = dict(POOL_BUFS=6, VC_BUFS=2, NUM_VC=3, CNT_W=8, INIT_HOLD=3, COMP_WAIT=1)
 
 
 @pytest.mark.parametrize("name,params,tests", [
     ("chk", dict(CREDIT, CHK=1), None),                              # all tests, protocol checkers on
     ("nowait", dict(CREDIT, CHK=1, COMP_WAIT=0, POOL_BUFS=9, VC_BUFS=1, NUM_VC=4, INIT_HOLD=2), None),
+    ("port", dict(CREDIT, CHK=1, NUM_VC=4, BUFS=sv_bufs(PORT_CAP)), None),   # counts differ per port and VC
     ("nochk", dict(CREDIT, CHK=0), ["BeatWithoutCreditTest"]),        # negative test only
 ])
 def test_upli_credit(name, params, tests):
     """UPLI credit sender / receiver, connection handshake and TDM (formal: flows/oss/formal fv_upli_credit)."""
     run("tb_upli_credit", UPLI_CREDIT_SRC + [TB / "tb_upli_credit.sv"], "blk_upli_credit", f"blk_upli_credit_{name}",
         params, testcase=tests)
+
+
+@pytest.mark.parametrize("np", [2, 4])
+def test_upli_in_chan_port_bufs(np):
+    """Per-port, per-VC receive buffers: exact release, no overflow when full, order, full return."""
+    run("upli_in_chan", rtl("upli", "upli_credit_receiver", "upli_in_chan"),
+        "blk_upli_port_bufs", f"blk_upli_in_chan_bufs{np}", dict(NUM_PORTS=np, BUFS=sv_bufs(PORT_CAP)))
+
+
+@pytest.mark.parametrize("bufs,params,error", [
+    ([(1, 0)] * 4, {}, None),
+    ([(4, 0), (0, (4, 4, 4, 4)), (2, 2), (3, (1, 2, 1, 1))], dict(MIN_BEATS=4), None),
+    ([(1, 0), (0, (1, 0, 1, 1)), (1, 0), (1, 0)], {}, None),                           # port 1 does not support VC1
+    ([(1, 0), (0, 0), (1, 0), (1, 0)], {}, "port 1 has no credits"),
+    ([(4, 0), (0, (4, 0, 0, 4)), (4, 0), (4, 0)], dict(MIN_BEATS=4), None),
+    ([(4, 0), (0, (4, 2, 4, 4)), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=1),
+     "port 1 has fewer than MIN_BEATS credits for VC 1"),                              # whatever NUM_VC says
+    ([(0, (4, 0, 0, 2)), (4, 0), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=1),
+     "port 0 has fewer than MIN_BEATS credits for VC 3"),
+    ([(0, (4, 4, 1, 0)), (4, 0), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=2),
+     "port 0 has fewer than MIN_BEATS credits for VC 2"),
+    ([(2, (2, 2, 2, 0))] * 4, dict(MIN_BEATS=4, NUM_VC=3), None),                      # VC3 is not in use
+    ([(2, (2, 2, 2, 0))] * 4, dict(MIN_BEATS=4), "port 0 has fewer than MIN_BEATS credits for VC 3"),
+    ([(4, 0), (4, 0), (4, 0), (2, (2, 2, 1, 2))], dict(MIN_BEATS=4), "port 3 has fewer than MIN_BEATS credits for VC 2"),
+    ([(1, 0), (1, 0), (0, 0), (0, 0)], dict(NUM_PORTS=2), None),                       # unused ports need none
+    ([(1, 0), (1, 0), (256, 0), (1, 0)], {}, "CNT_W too small for BUFS of port 2 class 4"),
+])
+def test_upli_in_chan_param_checks(bufs, params, error):
+    """Elaboration rejects a table that would hang a VC or overflow a counter, and accepts the legal ones."""
+    p = {"NUM_PORTS": 4, "BUFS": sv_bufs(port_capacity(bufs)), **params}
+    srcs = rtl("common", "ualink_fifo") + rtl("upli", "upli_credit_receiver", "upli_in_chan")
+    r = subprocess.run(["verilator", "--lint-only", "--top-module", "upli_in_chan"]
+                       + [f"-G{k}={v}" for k, v in p.items()] + [str(s) for s in srcs], capture_output=True, text=True)
+    if error is None:
+        assert r.returncode == 0, r.stderr
+    else:
+        assert r.returncode != 0 and error in r.stderr, r.stderr
+
+
+def elab_errors(top, srcs, **params):
+    """The $error messages of an elaboration ([] = accepted); anything else that stops the build fails the test."""
+    r = subprocess.run(["verilator", "--lint-only", "-Wno-PINCONNECTEMPTY", "--top-module", top]
+                       + [f"-G{k}={v}" for k, v in params.items()] + [str(s) for s in srcs], capture_output=True, text=True)
+    err = [x.split(": ", 2)[-1] for x in r.stderr.splitlines() if x.startswith("%Warning-USERERROR")]
+    assert (r.returncode != 0) == bool(err), r.stderr[-1500:]
+    return err
+
+
+UPLI_IN = rtl("common", "ualink_fifo") + rtl("upli", "upli_credit_receiver", "upli_in_chan")
+
+
+@pytest.mark.parametrize("seed", range(1, 9))
+def test_upli_in_chan_random_tables(seed):
+    """Random [port][class] tables, one shape per seed, 1, 2 or 4 ports."""
+    rng = random.Random(seed)
+    shape, np = ("equal", "uneven", "split", "limit")[seed % 4], (4, 2, 1, 4)[seed % 4]
+    bufs = sv_bufs(port_capacity(rand_port_bufs(rng, shape, 1 + 3 * (seed > 4))))
+    run("upli_in_chan", rtl("upli", "upli_credit_receiver", "upli_in_chan"), "blk_upli_rand",
+        f"blk_upli_in_rtab{seed}", dict(NUM_PORTS=np, MIN_BEATS=1 + 3 * (seed > 4), BUFS=bufs), dict(SEED=str(seed)),
+        testcase=["InChanRandTest"])
+
+
+def test_upli_in_chan_limit_all_vcs():
+    """Every VC in use (NUM_VC = 4, no unsupported VC): elaboration accepts a random table exactly when it is legal."""
+    rng, bad, n = random.Random(5), [], [0, 0]
+    for _ in range(40):
+        need = rng.choice([1, 4])
+        cap = [[max(1, need + rng.choice([-2, -1, 0, 0, 0, 1])) for _ in range(4)] + [rng.choice([0, 0, 1])]
+               for _ in range(4)]
+        ok = all(legal(r, need) for r in cap)
+        n[ok] += 1
+        if (not elab_errors("upli_in_chan", UPLI_IN, NUM_PORTS=4, MIN_BEATS=need, BUFS=sv_bufs(cap))) != ok:
+            bad.append((need, cap, ok))
+    assert min(n) >= 5 and not bad, f"legal {n[1]} illegal {n[0]}; wrong: {bad}"
+
+
+@pytest.mark.parametrize("num_vc,row,ok", [
+    (4, [4, 0, 0, 0, 0], True),         # the port supports VC0 only
+    (4, [4, 0, 0, 4, 0], True),         # VC0 and VC3
+    (1, [4, 0, 0, 2, 0], False),        # VC3 gets 2 credits: a 256-byte write on it can never start
+    (2, [4, 4, 1, 0, 0], False),
+    (4, [2, 2, 0, 0, 2], False),        # VC2 can take pool credits, but only 2
+    (2, [2, 2, 0, 0, 2], True),         # VC2 and VC3 are not in use
+    (2, [0, 0, 0, 4, 1], False),        # neither VC0 nor VC1 reaches 4
+    (4, [0, 0, 0, 0, 4], True),         # pool only
+    (4, [0, 0, 0, 0, 0], False),        # nothing at all
+])
+def test_upli_in_chan_unsupported_vcs(num_vc, row, ok):
+    """CS 2.6: a port may leave VCs without buffers; a VC that gets credits needs enough for its largest transfer."""
+    assert legal(row, 4, num_vc) == ok
+    cap = [row, [4] * 4 + [0], [0] * 4 + [4], [4] * 4 + [0]]
+    err = elab_errors("upli_in_chan", UPLI_IN, NUM_PORTS=4, NUM_VC=num_vc, MIN_BEATS=4, BUFS=sv_bufs(cap))
+    assert (not err) == ok, f"port 0 {row} is {'legal' if ok else 'illegal'}, elaboration says {err or 'ok'}"
+
+
+@pytest.mark.parametrize("top", ["ualink_station", "ualink_station_rs", "ualink_station_phy", "ualink_accel"])
+def test_upli_bufs_reach_every_channel(top):
+    """Each table goes through every top to its own channel: at the limit it elaborates, below it does not."""
+    from srcs import accel_src
+    srcs = [s for s in accel_src() if "/tb/" not in str(s)]
+    full = {ch: [[n, n, n, n, 0]] * 4 for ch, n in NEED.items()}
+    par = {f"UPLI_{ch.upper()}_BUFS": sv_bufs(c) for ch, c in full.items()}
+    assert elab_errors(top, srcs, NUM_PORTS=4, **par) == []
+    want = []
+    for i, (ch, n) in enumerate(NEED.items()):                 # a different port and VC per channel
+        cap = [list(x) for x in full[ch]]
+        if n > 1:
+            cap[i][3 - i] = n - 1
+            want.append(f"port {i} has fewer than MIN_BEATS credits for VC {3 - i}")
+        else:                                                  # one VC without credits would be legal (2.6)
+            cap[i] = [0] * 5
+            want.append(f"port {i} has no credits")
+        par[f"UPLI_{ch.upper()}_BUFS"] = sv_bufs(cap)
+    err = elab_errors(top, srcs, NUM_PORTS=4, **par)
+    assert len(err) == 4 and all(any(w in e for e in err) for w in want), err
 
 
 @pytest.mark.parametrize("seed,kind", list(enumerate(("pool", "vc", "mixed", ""), 1)))
@@ -403,6 +546,14 @@ def test_switch_devtype_drop_spec():
                         TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3,
                         DL_FAULT_DELAY=128, DL_LF_HOLD=64),
             testcase=["SwitchDevTypeAndDropTest"], test_dir=BLOCKS)
+
+
+@known_failure(62, r"SYS-LINK-3.*only a reset the link")
+def test_one_side_fault():
+    """DL 2.7.1.4: both sides reset the link when a fault ends just before one side's fault delay."""
+    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "one_side_tests", "blk_one_side_fault",
+            params=dict(STATION_PARAMS, NUM_PORTS=1), env=dict(TB="rs", NUM_PORTS=1), testcase=["OneSideFaultTest"],
+            test_dir=BLOCKS.parent)
 
 
 def link_down_recovery(test):
