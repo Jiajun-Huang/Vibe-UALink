@@ -54,7 +54,7 @@ ualink_accel                 the accelerator station product: everything below p
   status, FEC counters, DL event counters, RAS status and counters, UPLI parity log, interrupt enable /
   status (link changes, first RAS error, parity). `spec/scripts/gen_csr.py` writes the RTL, the Python map
   (`dv/model/ualink/csr_map.py`) and the reference from one YAML.
-* **RAS** (`ualink_ras`, CS 3.1.3-3.1.4): a Link Down or a UPLI Control Error puts the TL into Drop Mode
+* **RAS** (`ualink_ras`, CS 3.1.3-3.1.4): a Link Down, a UPLI Control Error or a TL Rx error puts the TL into Drop Mode
   for all ports (the accelerator rule); beats between the UPLI blocks and the TL are dropped both ways
   (inbound ones still return their credits); a Link Down also sends a credited ISOLATE Write Response to
   the Originator on that port. A UPLI Data Error poisons the beat and lets it through. Firmware reads the

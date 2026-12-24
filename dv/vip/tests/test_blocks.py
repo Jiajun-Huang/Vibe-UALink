@@ -95,7 +95,6 @@ def test_tl_auth_multi_slot_pack():
 
 
 @pytest.mark.parametrize("freed", [0, 3])
-@known_failure(34, r"TL-INIT-1.*before Initial Credit Release Complete")
 def test_tl_init_order(freed):
     """CS 5.8: initial credits, Initial Credit Release Complete, then Requests; also while later credits are freed."""
     run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_init", f"blk_tl_init_{freed}",
@@ -103,7 +102,6 @@ def test_tl_init_order(freed):
         testcase=["InitOrderTest"])
 
 
-@known_failure(18, r"TL-FC-2.*credit waited")
 def test_tl_fc_starvation():
     """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
     run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_starve", "blk_tl_fc_starve", testcase=["FcStarveTest"])
@@ -118,10 +116,30 @@ def test_tl_shared_data_rx(test):
 
 
 @pytest.mark.parametrize("test", ["RxStopAfterError", "RspOverflow"])
-@known_failure(15, r"TL-RXERR-1.*forwarded after the error")
 def test_tl_rx_stop_after_error(test):
     """CS 5.3: tl_rx forwards nothing that it receives after an error."""
     run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_rx_err", f"blk_tl_rx_err_{test}", testcase=[f"{test}Test"])
+
+
+TL_BIG_RX = dict(REQ_Q=32, RSP_Q=32, REQ_DATA=64, RSP_DATA=64, ROW_BITS=10)
+
+
+@pytest.mark.parametrize("auth", [0, 1])
+def test_tl_rx_spec_tables(auth):
+    """The packing examples of CS Tables 5-5 to 5-25 as receive traffic."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", f"blk_tl_rx_tables_auth{auth}", dict(TL_BIG_RX, AUTH=auth),
+        env=dict(AUTH=auth), testcase=["RxTablesTest"])
+
+
+def test_tl_rx_sectors():
+    """Every field type at every sector where it may start."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", "blk_tl_rx_sectors", TL_BIG_RX, testcase=["RxSectorsTest"])
+
+
+def test_tl_tx_compress():
+    """Every condition of CS Table 5-32 alone, every command and size of Table 5-33."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_pack", "blk_tl_tx_compress", dict(ROW_BITS=10),
+        testcase=["TxCompressTest"])
 
 
 TL_RX_SIZES = {
@@ -250,13 +268,11 @@ def test_rs(np):
     run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs", f"blk_rs_np{np}", dict(NP=np, R2V=3))
 
 
-@known_failure(29, r"4 Local Fault sequences, \d+ columns apart: link_fault 0")
 def test_rs_sparse_local_fault():
     run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs_spec", "blk_rs_sparse_lf", dict(NP=2, R2V=3),
         testcase=["SparseLocalFaultTest"])
 
 
-@known_failure(30, r"first DL flit of group \d+ without tx_pd_group_start")
 def test_rs_group_after_am_period():
     run("tb_rs", RS_SRC + [TB / "tb_rs.sv"], "blk_rs_spec", "blk_rs_group_am", dict(NP=2, R2V=3),
         testcase=["GroupAfterAmPeriodTest"])
@@ -369,7 +385,6 @@ def test_sw_bc_spec():
         dict(N=4, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcSpecTest"])
 
 
-@known_failure(19, r"early Response to tag \w+ dropped as stray")
 def test_sw_bc_early_response():
     run("sw_bc", INC_SRC + [R / "rtl/switch/sw_bc.sv"], "blk_switch_spec", "blk_sw_bc_early",
         dict(N=4, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcEarlyResponseTest"])
@@ -380,7 +395,6 @@ def test_sw_bc_vendor_ctype():
         dict(N=5, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcVendorCtypeTest"])
 
 
-@known_failure(20, r"a_lock_dst")
 def test_switch_single_beat():
     """CS 2.7.8: single-beat Read Responses to different accelerators interleave on a port (whole switch, reads only)."""
     sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_tests", "blk_switch_single_beat",

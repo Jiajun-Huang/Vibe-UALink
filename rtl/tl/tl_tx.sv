@@ -40,7 +40,8 @@ module tl_tx
     parameter int MAX_CMP_REQ     = 4,
     parameter int MAX_UNC_RSP     = 4,
     parameter int MAX_CMP_RSP     = 8,
-    parameter int MAX_FC          = 8
+    parameter int MAX_FC          = 8,
+    parameter int FC_WAIT         = 4     // a credit waits for at most this many control HFs without its field
 ) (
     input  logic           clk,
     input  logic           rst_n,
@@ -304,6 +305,7 @@ module tl_tx
   cr_arr_t                    cr_q;     // credits granted by the peer
   cr_arr_t                    ret_q;    // credits still to return
   logic                       init_q;   // Init-Credit-Done still to send
+  logic [3:0]                 fc_age_q; // control HFs sent since credits wait that none of them returned in full
   logic [ROWS-1:0][3:0][36:0] tag_q;    // Tx address cache
   logic [ROWS-1:0][3:0]       val_q;
   logic [ROWS-1:0][1:0]       ptr_q;    // round-robin victim per row
@@ -313,6 +315,32 @@ module tl_tx
   logic                       hold_q;   // control HF latched, waiting for its first data HF
   logic [255:0]               lo_q;
   logic                       fv_q;
+
+  // pool credits of a class waiting at which a sector is kept for them: half of what this TL advertised, so
+  // the peer gets them back before it runs dry
+  typedef logic [CR_CLASSES-1:0][CNT_W-1:0] cr_low_t;
+  function automatic cr_low_t fc_low();
+    cr_low_t t;
+    for (int c = 0; c < CR_CLASSES; c++) t[c] = CNT_W'(1);
+    if (INIT_REQ_CMD > 3) t[CR_REQ_CMD] = CNT_W'(INIT_REQ_CMD / 2);
+    if (INIT_RSP_CMD > 3) t[CR_RSP_CMD] = CNT_W'(INIT_RSP_CMD / 2);
+    if (INIT_REQ_DATA > 3) t[CR_REQ_DATA] = CNT_W'(INIT_REQ_DATA / 2);
+    if (INIT_RSP_DATA > 3) t[CR_RSP_DATA] = CNT_W'(INIT_RSP_DATA / 2);
+    return t;
+  endfunction
+  localparam cr_low_t FC_LOW = fc_low();
+  // control HFs that carry the initial credits: one field each, at most 7 CMD and 31 data credits per class
+  function automatic int init_hfs();
+    int n;
+    n = (INIT_REQ_CMD + 6) / 7;
+    if ((INIT_RSP_CMD + 6) / 7 > n) n = (INIT_RSP_CMD + 6) / 7;
+    if ((INIT_REQ_DATA + 30) / 31 > n) n = (INIT_REQ_DATA + 30) / 31;
+    if ((INIT_RSP_DATA + 30) / 31 > n) n = (INIT_RSP_DATA + 30) / 31;
+    return n;
+  endfunction
+  localparam int INIT_HFS = init_hfs();
+  logic [CNT_W-1:0] init_hf_q;   // control HFs of the initial credits still to send
+  logic fc_left;             // this control HF has no room for the field of some waiting key
 
   // flit sequencing decisions (driven below)
   logic out_free;
@@ -391,6 +419,8 @@ module tl_tx
     logic [CNT_W:0] pool_data;
     logic [CNT_W-1:0] take_own;
     logic         has_cr;
+    int           fc_full;      // FC fields that return every waiting key once
+    int           fc_rsv;       // sectors kept for FC fields
 
     ctrl      = '0;
     at_v      = '0;
@@ -419,13 +449,28 @@ module tl_tx
     take_own  = '0;
     has_cr    = 1'b0;
 
-    // ---- requests: in order, ascending sectors, stop at the first that cannot go
+    // ---- credit returns must not starve behind a stream of items (CS 2.7.8, 9.5): keep one sector once half
+    // of a class's advertised pool credits wait, and a sector for every field after FC_WAIT control HFs
+    nf = 0;
+    for (int c = 0; c < CR_CLASSES; c++) begin
+      nz = 0;
+      for (int kk = 0; kk < CR_KEYS; kk++) if (ret_q[c][kk] != '0) nz++;
+      if (nz > nf) nf = nz;
+    end
+    if (nf > MAX_FC) nf = MAX_FC;
+    fc_rsv = 0;
+    for (int c = 0; c < CR_CLASSES; c++) if (ret_q[c][0] >= FC_LOW[c]) fc_rsv = 1;
+    if (int'(fc_age_q) >= FC_WAIT) fc_rsv = nf;
+    fc_full = nf;
+
+    // ---- requests: in order, ascending sectors, stop at the first that cannot go; no item before the
+    // Initial Credit Release Complete message (CS 5.8)
     reserve = (int'(rsp_cnt) >= RSP_BACKLOG) ? 3 : 2;     // sectors kept for waiting responses
     if (int'(rsp_cnt) < reserve) reserve = int'(rsp_cnt);
     if (int'(allow_rsp) < reserve) reserve = int'(allow_rsp);
     stop = 1'b0;
     for (int i = 0; i < 4; i++) begin
-      if (!stop && i < int'(req_cnt) && i < int'(allow_req)) begin
+      if (!stop && !init_q && i < int'(req_cnt) && i < int'(allow_req)) begin
         // Tx cache lookup; loads by earlier requests of this control HF are visible
         hitv = 1'b0;
         hitw = '0;
@@ -460,7 +505,7 @@ module tl_tx
         start = (n == 4) ? ((min_start == 0) ? 0 : (min_start <= 4) ? 4 : -1)
                          : ((min_start <= 6) ? min_start : -1);
         if ((n == 4 && n_unc_req >= MAX_UNC_REQ) || (n == 2 && n_cmp_req >= MAX_CMP_REQ)) stop = 1'b1;
-        else if (8 - $countones(used) - n < reserve) stop = 1'b1;
+        else if (8 - $countones(used) - n < reserve + fc_rsv) stop = 1'b1;
         else if (!has_cr) stop = 1'b1;
         else if (start < 0) stop = 1'b1;
         else if (AUTH && (swap || n_unc_req + n_cmp_req >= 4)) stop = 1'b1;
@@ -510,7 +555,7 @@ module tl_tx
     // ---- responses: arrival order, first free legal position, stop at the first misfit
     stop = 1'b0;
     for (int i = 0; i < 8; i++) begin
-      if (!stop && i < int'(rsp_cnt) && i < int'(allow_rsp)) begin
+      if (!stop && !init_q && i < int'(rsp_cnt) && i < int'(allow_rsp)) begin
         n    = rspw[i].cmp_ok ? 1 : 2;
         k    = 1 + int'(rspw[i].vc);
         pool = !(cr[CR_RSP_CMD][k] >= 1 && cr[CR_RSP_DATA][k] >= CNT_W'(rspw[i].nbeats));
@@ -528,7 +573,7 @@ module tl_tx
         end
         if (!has_cr) stop = 1'b1;
         else if ((n == 1 && n_cmp_rsp >= MAX_CMP_RSP) || (n == 2 && n_unc_rsp >= MAX_UNC_RSP)) stop = 1'b1;
-        else if (start < 0) stop = 1'b1;
+        else if (start < 0 || 8 - $countones(used) - n < fc_rsv) stop = 1'b1;
         else if (AUTH && (swap || n_unc_req + n_cmp_req + n_unc_rsp + n_cmp_rsp >= 4)) stop = 1'b1;
         else begin
           at_v[start] = 1'b1;
@@ -569,13 +614,6 @@ module tl_tx
     end
 
     // ---- FC fields in the free sectors: field f carries each class's f-th non-zero key
-    nf = 0;
-    for (int c = 0; c < CR_CLASSES; c++) begin
-      nz = 0;
-      for (int kk = 0; kk < CR_KEYS; kk++) if (ret_q[c][kk] != '0) nz++;
-      if (nz > nf) nf = nz;
-    end
-    if (nf > MAX_FC) nf = MAX_FC;
     if (nf > 8 - $countones(used)) nf = 8 - $countones(used);
     idx = 0;
     for (int s = 0; s < 8; s++) begin
@@ -610,6 +648,8 @@ module tl_tx
       end
     end
 
+    fc_left = (nf < fc_full);
+
     for (int c = 0; c < CR_CLASSES; c++)
       for (int kk = 0; kk < CR_KEYS; kk++) cr_use[c][kk] = cr_q[c][kk] - cr[c][kk];
 
@@ -622,7 +662,7 @@ module tl_tx
     end
     c_items  = {1'b0, c_nreq} + c_nrsp;
     ctrl_any = (used != '0);
-    msg_due  = SEND_INIT && init_q && (ret_q == '0);
+    msg_due  = SEND_INIT && init_q && init_hf_q == '0;
   end
 
   // ------------------------------------------------------------------ data HFs, prepared ahead
@@ -789,6 +829,8 @@ module tl_tx
       ret_q[CR_REQ_DATA][0] <= CNT_W'(INIT_REQ_DATA);
       ret_q[CR_RSP_DATA][0] <= CNT_W'(INIT_RSP_DATA);
       init_q    <= SEND_INIT;
+      fc_age_q  <= '0;
+      init_hf_q <= CNT_W'(INIT_HFS);
       val_q     <= '0;
       ptr_q     <= '0;
       req_out_q <= '0;
@@ -842,6 +884,9 @@ module tl_tx
       end
 
       if (decide_ctrl) begin
+        if (init_hf_q != '0) init_hf_q <= init_hf_q - CNT_W'(1);
+        if (!fc_left) fc_age_q <= '0;
+        else if (int'(fc_age_q) < FC_WAIT) fc_age_q <= fc_age_q + 4'd1;
         req_out_q <= cur_req + {1'b0, c_nreq};
         rsp_out_q <= cur_rsp + c_nrsp;
         for (int i = 0; i < 4; i++) begin

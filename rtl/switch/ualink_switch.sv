@@ -2,7 +2,7 @@
 // a full TL + DL (ualink_stack), and a switch core that relays Requests and Responses between ports.
 //
 // Switch core (the vendor interface of 9.1 is the TL's valid/ready channels; UPLI rules kept: a write's
-// data beats follow its Req contiguously, a read response's beats stay contiguous, PortID is regenerated
+// data beats follow its Req contiguously, a multi-beat read response's beats stay contiguous, PortID is regenerated
 // per port):
 //   ingress p  Req + OrigData form one packet (header, then num_beats+1 data beats for data commands);
 //              each RdRsp beat and each WrRsp is routed on its own. The Destination Accelerator ID looks
@@ -348,7 +348,8 @@ module ualink_switch
     assign wr_ok      = wr_inc || wr_bc || (rt_allow[2] && link_up[rt_egress[2]]);
     assign xr_v[g]    = in_rd_v[g] && rd_ok;
     assign xr_dst[g]  = rd_inc ? XW'(N) : rd_bc ? XW'(N + 1) : XW'(rt_egress[1]);
-    assign xr_last[g] = in_rd[g].last;
+    // single-beat mode (NumBeats 0): every beat is a packet, other Responses may come between them (CS 2.7.8)
+    assign xr_last[g] = in_rd[g].last || in_rd[g].num_beats == '0;
     assign xr_d[g]    = {GW'(g), 1'b0, in_rd[g]};
     assign in_rd_r[g] = in_rd_v[g] && (!rd_ok || xr_r[g]);
     assign xw_v[g]    = in_wr_v[g] && wr_ok;

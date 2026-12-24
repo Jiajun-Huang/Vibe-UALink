@@ -51,8 +51,6 @@ module rs_tx
   localparam int E   = (R2V + NP - 1) / NP + 1;      // emit lag, slots
   localparam int BD  = 1 << $clog2(E + 2);           // DL beats in flight
   localparam int DD  = 1 << $clog2(E / 10 + 3);      // decisions in flight
-  localparam int GN  = (AM_PERIOD + GROUP - 1) / GROUP;
-  localparam int GWD = (GN > 1) ? $clog2(GN) : 1;
   if (AM_PERIOD % RAM_PERIOD != 0 || AM_PERIOD % RM_PERIOD != 0 || (1 << CWW) != AM_PERIOD ||
       AM_PERIOD / RAM_PERIOD > 128) begin : g_bad_period
     $error("rs_tx: AM_PERIOD must be a power of 2, a multiple of RAM_PERIOD and RM_PERIOD, <= 128 RAM periods");
@@ -86,9 +84,9 @@ module rs_tx
   logic [3:0]     ws_q;              // word of the codeword being scheduled
   logic [CWW-1:0] cw_q;
   mode_e          mode_q;
-  logic           pwr_q, idle_seen_q, data_q, lgv_q;
+  logic           pwr_q, idle_seen_q, data_q;
+  logic           gdat_q;            // the current codeword group already has a DL flit
   logic [7:0]     cnt_q;
-  logic [GWD-1:0] lgrp_q;
 
   logic           boundary, stag;
   assign boundary = slot && ws_q == 4'd0;
@@ -96,7 +94,7 @@ module rs_tx
 
   // decision for codeword cw_q
   desc_t          d;
-  logic           d_grp;
+  logic           d_grp, grp_new;
   mode_e          mode_n;
   logic           pwr_n, idle_seen_n;
   logic [7:0]     cnt_n;
@@ -162,7 +160,8 @@ module rs_tx
     else d.kind = K_IDLE;
     d.plid_en = mk && (cfg_resil || d.kind == K_PWRDN);
     d.plid    = cfg_pl_id;
-    d_grp     = d.kind == K_DATA && (!lgv_q || lgrp_q != GWD'(int'(cw_q) / GROUP));
+    grp_new   = int'(cw_q) % GROUP == 0;
+    d_grp     = d.kind == K_DATA && (grp_new || !gdat_q);
   end
 
   always_ff @(posedge clk) begin
@@ -175,8 +174,7 @@ module rs_tx
       idle_pend_q <= 1'b0;
       cnt_q       <= '0;
       data_q      <= 1'b0;
-      lgv_q       <= 1'b0;
-      lgrp_q      <= '0;
+      gdat_q      <= 1'b0;
     end else begin
       if (idle_rx) idle_pend_q <= 1'b1;
       if (slot) ws_q <= (ws_q == 4'd9) ? 4'd0 : ws_q + 4'd1;
@@ -188,10 +186,7 @@ module rs_tx
         idle_pend_q <= 1'b0;
         cnt_q       <= cnt_n;
         data_q      <= d.kind == K_DATA;
-        if (d.kind == K_DATA) begin
-          lgv_q  <= 1'b1;
-          lgrp_q <= GWD'(int'(cw_q) / GROUP);
-        end
+        gdat_q      <= d.kind == K_DATA || (gdat_q && !grp_new);
       end
     end
   end
