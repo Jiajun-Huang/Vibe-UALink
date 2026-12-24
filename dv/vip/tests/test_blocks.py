@@ -246,7 +246,11 @@ def test_upli_in_chan_port_bufs(np):
 @pytest.mark.parametrize("bufs,params,error", [
     ([(1, 0)] * 4, {}, None),
     ([(4, 0), (0, (4, 4, 4, 4)), (2, 2), (3, (1, 2, 1, 1))], dict(MIN_BEATS=4), None),
-    ([(1, 0), (0, (1, 0, 1, 1)), (1, 0), (1, 0)], {}, "port 1 has fewer than MIN_BEATS credits for VC 1"),
+    ([(1, 0), (0, (1, 0, 1, 1)), (1, 0), (1, 0)], {}, None),                           # port 1 does not support VC1
+    ([(1, 0), (0, 0), (1, 0), (1, 0)], {}, "port 1 has no credits"),
+    ([(4, 0), (0, (4, 0, 0, 4)), (4, 0), (4, 0)], dict(MIN_BEATS=4), None),
+    ([(4, 0), (0, (4, 2, 4, 4)), (4, 0), (4, 0)], dict(MIN_BEATS=4, NUM_VC=1),
+     "port 1 has fewer than MIN_BEATS credits for VC 1"),                              # whatever NUM_VC says
     ([(4, 0), (4, 0), (4, 0), (2, (2, 2, 1, 2))], dict(MIN_BEATS=4), "port 3 has fewer than MIN_BEATS credits for VC 2"),
     ([(1, 0), (1, 0), (0, 0), (0, 0)], dict(NUM_PORTS=2), None),                       # unused ports need none
     ([(1, 0), (1, 0), (256, 0), (1, 0)], {}, "CNT_W too small for BUFS of port 2 class 4"),

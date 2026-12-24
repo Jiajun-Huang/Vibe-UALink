@@ -39,8 +39,11 @@ rounded up to a power of two.
 
 Elaboration fails when
 - an entry does not fit `CNT_W` bits, or
-- on a port in use, pool + VC credits of some VC in 0..`NUM_VC`-1 are below `MIN_BEATS`. The sender needs credits
-  for a whole transfer before it starts (2.7.8), so that VC would wait forever. `ualink_station` sets
+- a port in use has no credits at all, or
+- on a port in use, pool + VC credits of a supported VC are below `MIN_BEATS`. A port supports the VCs that have VC
+  credits, and all four if it has pool credits; a VC without either is simply not supported there (2.6), and the
+  peer must not use it on that port. The sender needs credits for a whole transfer before it starts (2.7.8), so
+  a supported VC with fewer would wait forever. `ualink_station` sets
   `MIN_BEATS` = 4 for OrigData and RdRsp (256 bytes) and 1 for Req and WrRsp. A Completer could answer
   reads in single-beat mode with fewer RdRsp credits, but the receiver cannot make it choose that mode.
 

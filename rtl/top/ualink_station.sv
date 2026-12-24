@@ -20,8 +20,8 @@
 //   UPLI_<CH>_POOL / UPLI_<CH>_VC     inbound buffers per port: pool credits / credits per VC released to
 //                                     the accelerator, for CH = REQ, ORIG, RD, WR; UPLI_NUM_VC VCs
 //   UPLI_<CH>_BUFS                    the same per port and class (upli_cfg_pkg), when ports or VCs differ;
-//                                     replaces _POOL / _VC. ORIG and RD: pool + VC >= 4 for every VC, the
-//                                     beats of a 256-byte transfer (2.7.8)
+//                                     replaces _POOL / _VC. ORIG and RD: pool + VC >= 4 for every VC with
+//                                     credits, the beats of a 256-byte transfer (2.7.8)
 //   TL_REQ_Q, TL_RSP_Q, TL_REQ_DATA, TL_RSP_DATA
 //                                     TL receive buffers per port = TL credits advertised to the link partner
 //   DL_*                              see ualink_dl / ualink_stack (DL_RESIL: Link Resiliency, two PLs per
