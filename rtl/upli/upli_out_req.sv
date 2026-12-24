@@ -33,11 +33,12 @@ module upli_out_req
     // credit returns from the accelerator
     input  upli_credit_t               cr_req,
     input  upli_credit_t               cr_orig,
-    output logic                       err
+    output logic                       err,           // sticky: credit errors
+    output logic                       err_ev         // the same, in the cycle of every one
 );
   localparam int PW = (NUM_PORTS > 1) ? $clog2(NUM_PORTS) : 1;
   // ------------------------------------------------------------------ credits
-  logic [3:0]                 rq_init, od_init, rq_err, od_err;
+  logic [3:0]                 rq_init, od_init, rq_err, od_err, rq_ev, od_ev;
   logic [3:0][CNT_W-1:0]      rq_pool, od_pool;
   logic [3:0][3:0][CNT_W-1:0] rq_vc, od_vc;
 
@@ -45,13 +46,13 @@ module upli_out_req
       .clk, .rst_n, .cr_vld(cr_req.vld), .cr_pool(cr_req.pool), .cr_vc(cr_req.vc), .cr_num(cr_req.num),
       .cr_init_done(cr_req.init_done),
       .beat_vld(req_vld), .beat_port(req.port_id), .beat_vc(req.vc), .beat_pool(req.pool),
-      .init_complete(rq_init), .pool_cnt(rq_pool), .vc_cnt(rq_vc), .err(rq_err)
+      .init_complete(rq_init), .pool_cnt(rq_pool), .vc_cnt(rq_vc), .err(rq_err), .err_ev(rq_ev)
   );
   upli_credit_sender #(.CNT_W(CNT_W), .INIT_HOLD(INIT_HOLD)) u_cs_orig (
       .clk, .rst_n, .cr_vld(cr_orig.vld), .cr_pool(cr_orig.pool), .cr_vc(cr_orig.vc), .cr_num(cr_orig.num),
       .cr_init_done(cr_orig.init_done),
       .beat_vld(orig_vld), .beat_port(orig.port_id), .beat_vc(orig.vc), .beat_pool(orig.pool),
-      .init_complete(od_init), .pool_cnt(od_pool), .vc_cnt(od_vc), .err(od_err)
+      .init_complete(od_init), .pool_cnt(od_pool), .vc_cnt(od_vc), .err(od_err), .err_ev(od_ev)
   );
 
   // ------------------------------------------------------------------ per-port OrigData buffers
@@ -134,6 +135,7 @@ module upli_out_req
     end
   end
 
+  assign err_ev = (|rq_ev) || (|od_ev);
   always_ff @(posedge clk) begin
     if (!rst_n) err <= 1'b0;
     else if (|rq_err || |od_err) err <= 1'b1;

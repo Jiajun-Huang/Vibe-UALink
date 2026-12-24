@@ -17,13 +17,15 @@ module upli_tdm (
     input  logic [1:0] chk_port,
     output logic       locked,   // phase is established (this cycle)
     output logic [1:0] phase,    // current TDM phase, valid when locked
-    output logic       err       // sticky: PortID mismatch or out of range
+    output logic       err,      // sticky: PortID mismatch or out of range
+    output logic       err_ev    // the same, in the cycle of every bad beat
 );
   logic       locked_q;
   logic [1:0] phase_q;
   logic       bad;
 
   assign locked = locked_q || lock_vld;
+  assign err_ev = bad;
   assign phase  = locked_q ? phase_q : lock_port;
 
   always_comb begin
