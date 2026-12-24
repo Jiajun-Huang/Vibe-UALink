@@ -15,6 +15,7 @@ from ualink._gen import (
 )
 from ualink.sec.engine import SEC_TAG_BASE, tag_type
 from ualink.sec.fields import KEYROLL_RDRSP, KEYROLL_REQ, KEYROLL_WRRSP
+from ualink.tl.halfflit import HF_SECTORS, LEGAL_START_SECTORS
 from ualink.tl.items import TlReq, TlRsp
 from ualink.tl.resources import CREDIT_CLASSES, POOL
 
@@ -29,6 +30,14 @@ FTYPE_BINS = (
     "UNC_REQ", "CMP_REQ", "UNC_RSP", "CMP_RSP_MB", "CMP_RSP_SB",
     "CMP_RSP_MB_BLK", "CMP_RSP_SB_BLK", "FC_NOP",
 )
+FTYPE_SECTORS = {"UNC_REQ": TlUncReq, "CMP_REQ": TlCmpReq, "UNC_RSP": TlUncRsp}      # the others take one sector
+SECTOR_BINS = tuple(str(s) for s in range(HF_SECTORS))
+ILLEGAL_START = {(n, str(s)) for n, f in FTYPE_SECTORS.items() for s in range(HF_SECTORS)
+                 if s not in LEGAL_START_SECTORS[f.SECTORS]}
+# what shares a control HF; a hit on an address that a request of the same HF loaded (5.5); what a control HF beside a
+# swapped data HF holds (5.1.1; items only without AuthTags)
+MIX_BINS = ("req", "rsp", "fc", "req_rsp", "req_fc", "rsp_fc", "req_rsp_fc", "cload_then_hit")
+SWAP_BINS = ("items", "fc", "nop")
 MSG_BINS = ("NOP", "INIT_CREDIT_DONE", "DATA_POISONED")
 INIT_BINS = ("dedicated_data", "shared_data")
 CACHE_BINS = ("hit_cmp", "miss_unc_cload", "unc_noload")
@@ -76,6 +85,9 @@ class TlCoverage(LayerCoverage):
     def __init__(self, prefix: str):
         super().__init__(prefix)
         self.point("tl", "ftype", FTYPE_BINS)
+        self.cross("tl", "ftype_x_sector", FTYPE_BINS, SECTOR_BINS, ignore=ILLEGAL_START)
+        self.point("tl", "ctrl_mix", MIX_BINS)
+        self.point("tl", "beside_swap", SWAP_BINS)
         self.point("tl", "msg", MSG_BINS)
         self.point("tl", "init_mode", INIT_BINS)
         self.point("tl", "cache", CACHE_BINS)
@@ -103,6 +115,8 @@ class TlCoverage(LayerCoverage):
             self.hit("tl", "flit_shape", "data_data")
         elif prev_pending == 1:
             self.hit("tl", "flit_shape", "data_ctrl_swap")
+            if new_ctrl is not None:
+                self.hit("tl", "beside_swap", "items" if new_ctrl.items() else "fc" if new_ctrl.slots else "nop")
         elif m0:
             self.hit("tl", "flit_shape", "msg_nop" if (hi == 0 and not m1) else "msg_msg")
         elif new_ctrl is not None and auth and new_ctrl.items():
@@ -124,10 +138,20 @@ class TlCoverage(LayerCoverage):
         self.hit("sec", "mode", "auth_active" if auth else "plain")
         if auth and 1 <= n <= 4:
             self.hit("sec", "auth_slots", str(n))
+        mix = [k for k, on in (("req", any(isinstance(s.field, (TlUncReq, TlCmpReq)) for s in items)),
+                               ("rsp", any(not isinstance(s.field, (TlUncReq, TlCmpReq)) for s in items)),
+                               ("fc", len(ctrl.slots) > n)) if on]
+        self.hit("tl", "ctrl_mix", "_".join(mix))
         data_hfs = 0
+        loaded = set()
         for s in ctrl.ordered():
             f = s.field
             self.hit("tl", "ftype", _ftype_name(f))
+            self.hit_cross("tl", "ftype_x_sector", _ftype_name(f), str(s.sector))
+            if isinstance(f, TlUncReq) and f.cload:
+                loaded.add((f.dstaccid, f.cway))
+            elif isinstance(f, TlCmpReq) and (f.dstaccid, f.cway) in loaded:
+                self.hit("tl", "ctrl_mix", "cload_then_hit")
             if isinstance(f, TlUncReq):
                 self.hit("tl", "cache", "miss_unc_cload" if f.cload else "unc_noload")
                 if f.cload:
