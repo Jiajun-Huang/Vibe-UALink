@@ -28,7 +28,7 @@ module fv_upli_tdm (
 
   logic       locked, err;
   logic [1:0] phase;
-  upli_tdm u_dut (.clk, .rst_n, .port_mask, .lock_vld, .lock_port, .chk_vld, .chk_port, .locked, .phase, .err);
+  upli_tdm u_dut (.clk, .rst_n, .port_mask, .lock_vld, .lock_port, .chk_vld, .chk_port, .locked, .phase, .err, .err_ev());
 
   // reference
   logic       r_known_q, r_err_q;

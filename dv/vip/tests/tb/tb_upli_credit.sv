@@ -72,27 +72,27 @@ module tb_upli_credit #(
       .credit_en_o(comp_credit_en), .beat_en_o(comp_beat_en)
   );
 
+  /* verilator lint_off PINCONNECTEMPTY */
   upli_credit_sender #(.CNT_W(CNT_W), .INIT_HOLD(INIT_HOLD)) u_snd (
       .clk, .rst_n, .cr_vld, .cr_pool, .cr_vc, .cr_num, .cr_init_done,
       .beat_vld, .beat_port, .beat_vc, .beat_pool,
-      .init_complete, .pool_cnt, .vc_cnt, .err(snd_err)
+      .init_complete, .pool_cnt, .vc_cnt, .err(snd_err), .err_ev()
   );
 
-  /* verilator lint_off PINCONNECTEMPTY */
   upli_credit_receiver #(.POOL_BUFS(POOL_BUFS), .VC_BUFS(VC_BUFS), .NUM_VC(NUM_VC), .CNT_W(CNT_W)) u_rcv (
       .clk, .rst_n, .credit_en(comp_credit_en),
       .beat_vld, .beat_port, .beat_vc, .beat_pool,
       .free_vld, .free_pool, .free_vc,
       .cr_vld, .cr_pool, .cr_vc, .cr_num, .cr_init_done,
-      .err(rcv_err), .dbg_pend(), .dbg_grant()
+      .err(rcv_err), .err_ev(), .dbg_pend(), .dbg_grant()
   );
-  /* verilator lint_on PINCONNECTEMPTY */
 
   upli_tdm u_tdm (
       .clk, .rst_n, .port_mask(tdm_mask),
       .lock_vld(tdm_lock_vld), .lock_port(tdm_lock_port), .chk_vld(tdm_chk_vld), .chk_port(tdm_chk_port),
-      .locked(tdm_locked), .phase(tdm_phase), .err(tdm_err)
+      .locked(tdm_locked), .phase(tdm_phase), .err(tdm_err), .err_ev()
   );
+  /* verilator lint_on PINCONNECTEMPTY */
 
   if (CHK) begin : g_chk
     upli_conn_chk u_conn_chk (
