@@ -3,8 +3,8 @@
 Proves:
   SwBcSpecTest             sw_bc ignores poisoned Control Block OrigData, accepts non-zero reserved
                            Control Block fields (Table 6-8), ignores invalid Allocate geometry, and
-                           counts non-OKAY status-write responses as success instead of failure; Responses
-                           that arrive while later Requests of the block still wait are taken.
+                           counts non-OKAY status-write responses as success instead of failure.
+  SwBcEarlyResponseTest    sw_bc takes Responses that arrive while later Requests of the block still wait.
   SwitchDevTypeAndDropTest ualink_switch advertises DEV_TYPE=1 (Accelerator) instead of 0 (Switch,
                            DL Table 2-5), and fails to drop requests targeting a Link-Down egress
                            port (CS 3.1.3 Switch TL Drop Mode).
@@ -57,6 +57,15 @@ def _pack_data_item(b: UpliOrigdata) -> int:
 # ====================================================================== 1. sw_bc spec checks
 async def sw_bc_spec(dut):
     """Test sw_bc poisoned OrigData, reserved CB bits, Allocate geometry, and status-write error."""
+    await _sw_bc(dut, early=False)
+
+
+async def sw_bc_early_response(dut):
+    """CS 9.4: Responses that arrive while later Requests of the block still wait for their egress port are taken."""
+    await _sw_bc(dut, early=True)
+
+
+async def _sw_bc(dut, early):
     cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
     for s in ("cfg_gt_we", "cfg_gt_port", "cfg_gt_idx", "cfg_gt_valid", "cfg_gt_mask",
               "cfg_acc_we", "cfg_acc_port", "cfg_acc_id", "cfg_amask",
@@ -186,6 +195,35 @@ async def sw_bc_spec(dut):
         f"initial Allocate failed: cmd={hdr.cmd} st={bts[0].data & 0xFF:#x}"
     await send_wr_in(hdr.tag, dst)
 
+    if early:
+        # A member's Response may arrive while the Request to the next member still waits for its egress
+        # port (9.4: a busy egress only delays its own traffic); it must be taken, not counted as stray
+        async def answer_early(n, kind, respond):
+            """n Requests; the engine's output is blocked after each one until its Response is in."""
+            for _ in range(n):
+                hdr, _, dst = await recv_rq_out()
+                dut.rq_out_ready.value = 0
+                assert (hdr.tag >> 9) & 3 == kind, f"unexpected Request tag {hdr.tag:#x}"
+                await respond(hdr.tag, dst)
+                await ClockCycles(dut.clk, 3)
+                await FallingEdge(dut.clk)
+                stray = int(dut.stray_cnt.value)
+                assert stray == 0, f"CS 9.4: early Response to tag {hdr.tag:#x} dropped as stray"
+                dut.rq_out_ready.value = 1
+
+        coll_before = int(dut.coll_cnt.value)
+        r_ag = UpliReq(port_id=0, src_phys_acc_id=0, dst_phys_acc_id=5, tag=2, addr=invoke_addr(base, 1),
+                       cmd=int(ReqCmd.BLOCK_COLL_INVOKE), len=15, num_beats=0, attr=0, meta_data=0, vc=0, asi=0)
+        await send_bc(r_ag, ControlBlock(ctype=VENDOR_ALLGATHER, len=0, i_off=1, o_off=0x20, s_off=3).pack())
+        await answer_early(2, 1, send_rd_in)                      # reads from members 0 and 1
+        await answer_early(4, 2, send_wr_in)                      # 2 output blocks to each of them
+        await answer_early(1, 3, send_wr_in)                      # status
+        await ClockCycles(dut.clk, 4)
+        await FallingEdge(dut.clk)
+        assert int(dut.coll_cnt.value) == coll_before + 1, "the Collective did not complete"
+        rt_task.cancel()
+        return
+
     # Check 5A: Poisoned Control Block on Invoke (orig.error=1) MUST be rejected as IS_INVALID (no BLOCK_READ)
     cb_good = ControlBlock(ctype=0x00, len=0, i_off=1, o_off=2, s_off=3)
     r_inv_pois = UpliReq(port_id=0, src_phys_acc_id=0, dst_phys_acc_id=5, tag=2, addr=invoke_addr(base, 1),
@@ -248,31 +286,6 @@ async def sw_bc_spec(dut):
     assert coll_after == coll_before and fail_after == fail_before + 1, \
         f"BC-4: non-OKAY status write counted as success! coll_cnt {coll_before}->{coll_after}, " \
         f"fail_cnt {fail_before}->{fail_after}"
-
-    # Check 5E: a member's Response may arrive while the Request to the next member still waits for its egress
-    # port (9.4: a busy egress only delays its own traffic); it must be taken, not counted as stray
-    async def answer_early(n, kind, respond):
-        """n Requests; the engine's output is blocked after each one until its Response is in."""
-        for _ in range(n):
-            hdr, _, dst = await recv_rq_out()
-            dut.rq_out_ready.value = 0
-            assert (hdr.tag >> 9) & 3 == kind, f"5E: unexpected Request tag {hdr.tag:#x}"
-            await respond(hdr.tag, dst)
-            await ClockCycles(dut.clk, 3)
-            await FallingEdge(dut.clk)
-            dut.rq_out_ready.value = 1
-
-    coll_before = int(dut.coll_cnt.value)
-    r_ag = UpliReq(port_id=0, src_phys_acc_id=0, dst_phys_acc_id=5, tag=6, addr=invoke_addr(base, 1),
-                   cmd=int(ReqCmd.BLOCK_COLL_INVOKE), len=15, num_beats=0, attr=0, meta_data=0, vc=0, asi=0)
-    await send_bc(r_ag, ControlBlock(ctype=VENDOR_ALLGATHER, len=0, i_off=1, o_off=0x20, s_off=3).pack())
-    await answer_early(2, 1, send_rd_in)                      # reads from members 0 and 1
-    await answer_early(4, 2, send_wr_in)                      # 2 output blocks to each of them
-    await answer_early(1, 3, send_wr_in)                      # status
-    await ClockCycles(dut.clk, 4)
-    await FallingEdge(dut.clk)
-    assert int(dut.stray_cnt.value) == 0, f"5E: {int(dut.stray_cnt.value)} early Responses dropped as stray"
-    assert int(dut.coll_cnt.value) == coll_before + 1, "5E: the Collective did not complete"
     rt_task.cancel()
 
 
@@ -402,6 +415,11 @@ async def switch_devtype_drop_spec(dut):
 @pyuvm.test()
 class SwBcSpecTest(BlockTest):
     BODY = staticmethod(sw_bc_spec)
+
+
+@pyuvm.test()
+class SwBcEarlyResponseTest(BlockTest):
+    BODY = staticmethod(sw_bc_early_response)
 
 
 # ====================================================================== 3. sw_bc vendor CTYPEs

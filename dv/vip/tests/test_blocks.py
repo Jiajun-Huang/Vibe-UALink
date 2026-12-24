@@ -326,6 +326,12 @@ def test_sw_bc_spec():
         dict(N=4, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcSpecTest"])
 
 
+@known_failure(19, r"early Response to tag \w+ dropped as stray")
+def test_sw_bc_early_response():
+    run("sw_bc", INC_SRC + [R / "rtl/switch/sw_bc.sv"], "blk_switch_spec", "blk_sw_bc_early",
+        dict(N=4, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcEarlyResponseTest"])
+
+
 def test_sw_bc_vendor_ctype():
     run("sw_bc", INC_SRC + [R / "rtl/switch/sw_bc.sv"], "blk_switch_spec", "blk_sw_bc_vendor_ctype",
         dict(N=5, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcVendorCtypeTest"])
