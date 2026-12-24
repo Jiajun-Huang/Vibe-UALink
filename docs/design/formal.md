@@ -25,7 +25,10 @@ Rules for a new proof:
 | 2.6 | The sender waits for more than one consecutive CreditInitDone cycle | `upli_credit_err`: `p_snd_init` | proven |
 | 2.6 | Credits never exceed the buffers; no overflow | `p_conserve`, `p_no_overflow`, `upli_in_chan`: `p_err` | proven |
 | 2.6 | A credit returns with the VC and Pool of its beat | `upli_in_chan`: `p_playback` | proven |
-| 2.6 (implied) | Freed credits do come back | `p_return_live`, within 5 cycles | proven |
+| 2.6 (implied) | Freed credits do come back | `p_return_live`, within 5 cycles, whatever the other VCs do | proven |
+| 2.6 | Pool only, VC only or both; each VC has its own count | `upli_credit`, `upli_credit_err`, `upli_in_chan` with free counts | proven for every VC, see below |
+| 2.6 | A beat on a VC without buffers or credits is flagged and disturbs no credit count or other port | `p_rcv_err`, `p_rcv_no_bufs`, `p_err_seen`, `p_rcv_conserve`, `upli_in_chan` `ill` tasks | proven |
+| 2.6 | A VC with credits of its own does not use the pool | `upli_out_req`, `upli_out_rsp`: `p_pool_last` | proven |
 | 2.6, 2.7.8 | No beat without a credit | `a_beat_has_credit` on `upli_out_req`, `upli_out_rsp` | proven |
 | 2.7.8 | A Write / Atomic leaves with its first data beat, holding all its credits | `p_wr_first`, `p_wr_credits` | proven |
 | 2.7.8 | OrigData contiguous, ascending offset, Last on the final beat | `p_contig`, `p_last` | proven, given a well-formed TL stream |
@@ -44,6 +47,34 @@ Rules for a new proof:
 
 "A well-formed TL stream" means offsets, Last and NumBeats are consistent at the input of the block. That is an
 obligation of `tl_rx`, checked in simulation, not proven.
+
+## UPLI credits: which VC configurations are proven
+
+The buffer counts enter the receive side only as reset values. The `any` tasks therefore start in the reset state with
+a free constant count for each of the 4 ports and 5 classes (VC 0..3, pool). A VC that `NUM_VC` leaves out is a VC with
+count 0, so one proof covers `NUM_VC` 0..4, pool only, VC only, mixed, and counts that differ per port and per VC. The
+`vcN` tasks prove, per fixed configuration, that a reset gives exactly that state (`p_reset`).
+
+| Block | Free counts (`any`) | Fixed configurations |
+|---|---|---|
+| `upli_credit` (sender + receiver) | every count 0..15 (4-bit counters) and 0..255 (8-bit, as in the station), per port and class | `NUM_VC` 0..4 with pool + VC; 1..4 VC only; 4 pool only |
+| `upli_credit_err` (illegal traffic) | the same | the same |
+| `upli_in_chan` | every mix that fits a FIFO of 2, 4, 8 (2 ports), 8 (1, 2, 4 ports) or 16 (1 port, 8-bit counters); with illegal beats: FIFO of 8, 1, 2 and 4 ports | the same |
+| `upli_out_req`, `upli_out_rsp` | every VC on every beat; the peer returns any credits up to 15 per port and class, or none for some VC | 1, 2 and 4 ports |
+
+Not vacuous: covers show, for every class with buffers, that all its buffers fill and that a credit comes back after the
+initial release. In the `any` task they also show it for each class as the only one with buffers, and while all other
+classes of the port are full.
+
+By design, not a proof gap:
+
+- Each port and channel is one in-order stream, on the send side (`upli_out_*`) and on the receive side (`upli_in_chan`
+  has one FIFO per port). A beat that waits for a credit or for the TL blocks the beats behind it, also on other VCs.
+  VCs are separate credit accounts, not separate queues. Ports, and the Request and Response channels, do not block
+  each other.
+- After an illegal beat, the data and credits of that port are undefined until reset. `err` is up within 2 cycles.
+
+Not covered: `upli_in_chan` with a FIFO larger than 16; liveness of the whole loop when the owner never frees a buffer.
 
 ## Not proven
 
