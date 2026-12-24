@@ -12,7 +12,7 @@ from cocotb.triggers import ClockCycles, FallingEdge
 from ualink.csr_map import REGS
 from ualink_vip.block import BlockTest
 
-EN, CLR, CTL_ERR = 32, 16, 4                         # ras_pkg::ras_ctl_t
+EN, CLR, AS_CTL, CTL_ERR = 32, 16, 8, 4                         # ras_pkg::ras_ctl_t
 IRQ_SEC, IRQ_TL, IRQ_RS = 1 << 6, 1 << 7, 1 << 8
 
 
@@ -72,6 +72,28 @@ async def ras_clear_race(dut, chk):
                 chk.fail("RAS-DROP-1", f"{what} at clear {off:+d} lost: {s}, expected Drop Mode and a log entry")
             if what == "Link Down" and (s["link_down"] != 0b0010 or iso != 0b0010):
                 chk.fail("RAS-DROP-1", f"Link Down at clear {off:+d}: no ISOLATE for port 1 ({iso:#06b}), {s}")
+
+
+async def ras_clear_poison(dut, chk):
+    """CS 3.1.4.1: a UPLI Data Error in the ras_clr cycle is in the new log; with data_err_as_ctl it is a Control
+    Error and enters Drop Mode."""
+    await reset(dut, ("ctl", "link_up", "int_ctl_err", "drop_beats", "iso_ready"))
+    for as_ctl in (0, AS_CTL):
+        dut.ctl.value = EN | as_ctl
+        await ClockCycles(dut.clk, 2)
+        await FallingEdge(dut.clk)
+        dut.ctl.value = EN | as_ctl | CLR | 0b11     # both poison inputs
+        await FallingEdge(dut.clk)
+        dut.ctl.value = EN | as_ctl
+        await ClockCycles(dut.clk, 2)
+        await FallingEdge(dut.clk)
+        s, v = stat(dut), int(dut.stat.value)
+        cnt, poison = v & 0xFFFF_FFFF, v >> 68 & 1
+        dut._log.info(f"poison at the clear, as control error {bool(as_ctl)}: count {cnt}, poison {poison}, {s}")
+        if cnt != 2 or not poison:
+            chk.fail("RAS-DROP-1", f"Data Errors in the clear cycle not logged: count {cnt}, poison {poison}")
+        if s["drop"] != (0xF if as_ctl else 0) or s["ctl_err"] != int(bool(as_ctl)):
+            chk.fail("RAS-DROP-1", f"Data Errors in the clear cycle, as control error {bool(as_ctl)}: {s}")
 
 
 async def station_ctl_err_again(dut, chk):
@@ -157,6 +179,11 @@ async def csr_irq_again(dut, chk):
 @pyuvm.test()
 class RasClearRaceTest(BlockTest):
     BODY = staticmethod(ras_clear_race)
+
+
+@pyuvm.test()
+class RasClearPoisonTest(BlockTest):
+    BODY = staticmethod(ras_clear_poison)
 
 
 @pyuvm.test()
