@@ -332,8 +332,9 @@ else:
                             "traffic before the fault")
             self.neighbours_ok("before the fault")
 
-            # port 0 sends to accelerator 0 all the time, port 1 has unicast traffic and Collectives
-            lost = [self.rw("x", k, 0, (0,), 300, 1) for k in (1, 2, 3)]
+            # port 0 sends to accelerator 0 all the time, port 1 has unicast traffic and Collectives. Accelerator 1
+            # keeps its port 0 free, so that its ReadReduce below reaches the switch at once.
+            lost = [self.rw("x", k, 0, (0,), 300, 1) for k in (2, 3)]
             live = [self.rw("l", k, 1, every, 80, 2) for k in every] + [self.inc("j", k, 1, 12, 100) for k in every]
             await ClockCycles(dut.clk, 600)
             t0, lf = ctl.cyc // NP + 10, ctl.link.cfg.lf
