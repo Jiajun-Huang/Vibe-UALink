@@ -21,15 +21,15 @@ def test_switch(np):
     run(np, ["SwitchCleanTest", "SwitchMixAtomicTest", "SwitchStressTest", "SwitchHotspotTest", "SwitchLossyTest"])
 
 
-def test_switch_single_beat_np1():
-    """The stress with single-beat Read Responses, one port per station."""
+def test_switch_stress_single_beat_np1():
+    """The stress with single-beat Read Responses mixed in, one port per station."""
     run(1, ["SwitchStressOooTest"])
 
 
 @pytest.mark.parametrize("np", [2, 4])
 @known_failure(20, r"a_lock_dst")
-def test_switch_single_beat(np):
-    """The same with more ports: beats of different ports interleave at the crossbar (CS 2.7.8)."""
+def test_switch_stress_single_beat(np):
+    """The same with more ports."""
     run(np, ["SwitchStressOooTest"], sva_stop=True)
 
 
