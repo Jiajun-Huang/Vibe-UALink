@@ -2,7 +2,8 @@
 
 Rule methods are named after the spec sections:
   rx_flit      2.6.6.2 Rx Ingress Rules, 2.6.6.3 Ack / Replay Request processing, 2.6.6.4 Enqueuing
-  tx_flit      2.6.6.5 Tx Enqueue, 2.6.6.6 Tx Source Flit, 2.6.6.7 Tx Scheduling, 2.6.6.8 forward progress
+  tx_flit      2.6.6.5 Tx Enqueue, 2.6.6.6 Tx Source Flit, 2.6.6.7 Tx Scheduling, 2.6.6.8 forward progress,
+               2.6.6.11 replay rate after an unfold
 Sequence numbers run 1..511 and wrap 511 -> 1 (2.6.6.1, dl_notes D3).
 """
 from __future__ import annotations
@@ -56,6 +57,11 @@ class Llr:
     # Tx replay buffer: (seq, payload) oldest first; replay_next = index of the next flit to replay
     buf: deque = field(default_factory=deque)
     replay_next: int = 0
+    # Link Folding (2.6.6.11, dl_notes D28), set by the user of the model
+    folded: bool = False          # the link is not at its full width
+    paced: bool = False           # flits chosen now may go out at full width
+    folded_seqs: set = field(default_factory=set)   # entries of buf created at a folded width
+    gap: bool = False             # the next Tx flit is a NOP
     group: int = 0                # code-word group of the current Tx flit
     req_group: int | None = None  # group of the last Replay Request sent
     # statistics / logs
@@ -110,7 +116,7 @@ class Llr:
                 n = m511(a - self.rx_last_ack)
                 self.rx_last_ack = a
                 for _ in range(n):
-                    self.buf.popleft()
+                    self.folded_seqs.discard(self.buf.popleft()[0])
                 if self.tx_replay and n > self.replay_next:
                     self.tx_first_replay = True      # acked flits are skipped: label the jump (dl_notes D14)
                 self.replay_next = max(0, self.replay_next - n)
@@ -159,10 +165,16 @@ class Llr:
             self.group += 1
         taken = False
         # 2.6.6.6 Tx Source Flit Rules
-        if self.tx_replay and self.replay_next < len(self.buf):
+        pend = self.tx_replay and self.replay_next < len(self.buf)
+        if self.gap:                                     # 2.6.6.11: repeats the number replayed last
+            self.gap = replayed = False
+            self.tx_replay = pend
+            seq, payload = seq_inc(self.rx_last_ack, self.replay_next) if pend else self.tx_last_seq, None
+        elif pend:
             seq, payload = self.buf[self.replay_next]
             self.replay_next += 1
             replayed = True
+            self.gap = self.paced and seq in self.folded_seqs
             if self.replay_next >= len(self.buf):
                 self.tx_replay = False
         else:
@@ -174,6 +186,8 @@ class Llr:
                 if not self.buf:
                     self.tx_ack_counter = self.cfg.ack_timeout       # dl_notes D7
                 self.buf.append((seq, payload))
+                if self.folded:
+                    self.folded_seqs.add(seq)
             else:
                 seq, payload = self.tx_last_seq, None
         is_payload = payload is not None

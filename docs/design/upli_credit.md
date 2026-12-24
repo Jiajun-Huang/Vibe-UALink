@@ -8,7 +8,7 @@ Spec sections: 2.5 (TDM), 2.6 (credits), 2.7.8 (channel rules), 4.1 (reset), 4.3
 |---|---|---|
 | `upli_conn` | either | One side of the connection handshake (`*ClkReq`/`*ClkAck`). Gives `credit_en` (our outbound interface is connected, so we may send credits) and `beat_en` (both directions are connected, so beats may flow). |
 | `upli_credit_sender` | channel sender | Holds the credits the peer released, per port: one pool counter and one counter per VC. Watches `CreditInitDone` until it has been high for `INIT_HOLD` (>1) consecutive cycles, then ignores it (2.6). Spends one credit per issued beat. |
-| `upli_credit_receiver` | channel receiver | Releases the initial credits (pool + per-VC buffer counts), then raises `CreditInitDone` at least one cycle after the last release. Afterwards it returns a credit for every freed buffer, coalescing up to 4 per return (`Num+1`). It also tracks granted-but-unused credits and flags any beat that arrives without one. |
+| `upli_credit_receiver` | channel receiver | Releases the initial credits (pool + per-VC buffer counts of each port), then raises `CreditInitDone` at least one cycle after the last release. Afterwards it returns a credit for every freed buffer, coalescing up to 4 per return (`Num+1`). It also tracks granted-but-unused credits and flags any beat that arrives without one. |
 | `upli_tdm` | either | TDM phase tracker and checker. The first valid beat locks the phase. From then on, every valid beat must carry the current phase in its PortID. For Req and OrigData, the Req channel locks the phase and OrigData is checked against it. |
 
 All signals are synchronous to `clk`. Reset is active-low and synchronous (`UPLIReset_N`). Credit-return outputs are registered.
@@ -20,6 +20,41 @@ All signals are synchronous to `clk`. Reset is active-low and synchronous (`UPLI
 - Each port returns at most one (pool or VC) credit group per cycle; this is a limit of the spec signal set. The receiver arbitrates pool first, then VCs round-robin.
 - Coalescing (Num > 0) matters mostly during initial release. After init, a port frees at most one buffer per cycle and returns one group per cycle, so returns normally carry one credit each. Formal `c_return` / `c_coalesce` covers show both cases are reachable.
 - The sender exposes its counts. The caller checks for enough credits before issuing a multi-beat request (a write needs 1 Req credit plus N OrigData credits, per 2.7.8).
+
+## Buffers per port and per VC
+
+Credits are per port and per channel, and the receiver releases as many as it has buffers for each VC and for the
+pool (2.6). Nothing in 2.6 asks for equal counts, so each inbound channel takes a table of its own,
+`upli_bufs_t` in `rtl/common/upli_cfg_pkg.sv`: `BUFS[port][class]`, class 0..3 = that VC, 4 = pool.
+
+| Level | Table | Scalar form (same on every port) |
+|---|---|---|
+| `upli_credit_receiver`, `upli_in_chan` | `BUFS` | `POOL_BUFS`, `VC_BUFS`, `NUM_VC` |
+| `ualink_station`, `_rs`, `_phy`, `ualink_accel` | `UPLI_REQ_BUFS`, `UPLI_ORIG_BUFS`, `UPLI_RD_BUFS`, `UPLI_WR_BUFS` | `UPLI_<CH>_POOL`, `UPLI_<CH>_VC`, `UPLI_NUM_VC` |
+
+The default of a table is built from the scalars, so a design that sets only those is unchanged; a table that is
+given replaces them. `upli_bufs_same(pool, vc, num_vc)` builds the uniform table, and single entries can be written
+as `'{...}` patterns or changed in a constant function. `upli_in_chan` gives every port a FIFO of its own total,
+rounded up to a power of two.
+
+Elaboration fails when
+- an entry does not fit `CNT_W` bits, or
+- a port in use has no credits at all, or
+- on a port in use, pool + VC credits of a supported VC are below `MIN_BEATS`. A port supports the VCs that have VC
+  credits, and all of VCs 0..`NUM_VC`-1 if it has pool credits; a VC without either is simply not supported there (2.6), and the
+  peer must not use it on that port. The sender needs credits for a whole transfer before it starts (2.7.8), so
+  a supported VC with fewer would wait forever. `ualink_station` sets
+  `MIN_BEATS` = 4 for OrigData and RdRsp (256 bytes) and 1 for Req and WrRsp. A Completer could answer
+  reads in single-beat mode with fewer RdRsp credits, but the receiver cannot make it choose that mode.
+
+The sender side needs no configuration: `upli_credit_sender` counts what each port was given, and `upli_out_req` /
+`upli_out_rsp` compare a transfer only with the counts of its own port and VC. The peer's buffers have the
+same `MIN_BEATS` need, which cannot be checked at elaboration.
+
+Tests: `test_upli_credit[port]`, `test_upli_in_chan_port_bufs` (exact release, every buffer filled, full return),
+`test_upli_in_chan_param_checks` (elaboration errors), `UpliPortCreditTest` (VIP) and
+`test_station_port_credits` (two stations, both directions, different tables on every channel and port on the
+station and the accelerator side). The VIP checks each initial release against the buffers (UPLI-CR-5).
 
 ## Assertions
 

@@ -34,6 +34,9 @@ done
 echo "== APB3 CSR register suite"
 python3 -m pytest -q -p no:cacheprovider dv/vip/tests/test_apb_csr.py
 
+echo "== Per-port, per-VC UPLI credits (two stations)"
+python3 -m pytest -q -p no:cacheprovider "dv/vip/tests/test_station.py::test_station_port_credits[2]"
+
 echo "== B2B PL/RS/DL/TL/UPLI (ip2ip)"
 python3 -m pytest -q -p no:cacheprovider "dv/vip/tests/test_b2b.py::test_layer_b2b[ip2ip-pl]"
 
