@@ -214,6 +214,7 @@ python -m pytest -q dv/vip/selftest -k "inject and par_ctl"   # one injection by
 | UpliBadDataTest | negative: a Completer that corrupts read data is caught as SB-DATA-1 |
 | UpliInjectTest | negative, `INJECT=<name>` (28 of them): one violation, the rule it targets must be reported |
 | test_rules.py | unit tests of `rules.py` and the ordering checker |
+| test_known_failure.py | the known-failure marker accepts the known failure only: not a pass, a build error, a crash or another failure |
 
 ## IP tests
 
@@ -233,6 +234,19 @@ python -m pytest -q dv/vip/tests/test_station.py -k rs # one family
 | `test_b2b.py` | identical UPLI stimulus (`B2bTrafficTest`) across all 15 `(layer, mode)` combinations (`upli`, `tl`, `dl`, `rs`, `pl` x `vip2vip`, `vip2ip`, `ip2ip`) with full-stack protocol checking |
 | `test_apb_csr.py` | standalone `ualink_csr` APB3 register suite driven from `spec/yaml/csr.yaml`: reset values, `const`/`rw`/`wo`/`wp`/`ro`/`w1c`/`cnt` fields, IRQ masking, unmapped `pslverr`, and `ApbChecker` (`APB-1..3`) |
 | `test_efficiency.py` | sustained bandwidth and protocol efficiency across `upli`/`tl`/`dl`/`pl` (`ip2ip` and `vip2ip`) for 256 B writes, 64 B writes, 256 B reads, and full-duplex 256 B writes with enforced UPLI / TL / DL / PMA wire floors |
+
+### Known failures
+
+A test that shows an open bug stays on main, marked with its GitHub issue:
+
+```python
+@known_failure(20, r"a_lock_dst")      # ualink_vip/known.py: issue, pattern of the expected failure
+def test_switch_single_beat(np):
+```
+
+It is a strict xfail that accepts only this failure. A build error, a crash or another failed check still fails
+the run, and so does an unexpected pass. Keep to one bug per pytest case. The fix PR removes the marker and
+leaves the test as it is. `pytest -rx` lists the open ones.
 
 ## Next
 

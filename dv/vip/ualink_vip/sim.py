@@ -9,9 +9,11 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import sys
 from pathlib import Path
+from xml.etree import ElementTree
 
 ROOT = Path(__file__).resolve().parents[3]
 SIM = os.environ.get("SIM", "verilator")
@@ -36,10 +38,27 @@ def pythonpath(*extra):
     return os.pathsep.join([str(ROOT / "dv/model"), str(ROOT / "dv/vip")] + [str(Path(p).resolve()) for p in extra])
 
 
+class SimFailure(Exception):
+    """The simulation ran and tests in it failed (not a build error or a crash). failures: [(test, message)]."""
+
+    def __init__(self, failures):
+        super().__init__("; ".join(f"{name}: {msg.splitlines()[0] if msg else 'failed'}" for name, msg in failures))
+        self.failures = failures
+
+
+def failures(results_xml):
+    """[(test, message)] of the failed tests in a cocotb results file; [] when there is none."""
+    if not Path(results_xml).is_file():
+        return []
+    cases = ElementTree.parse(results_xml).getroot().iter("testcase")
+    return [(c.get("name"), f.get("message") or "") for c in cases for f in (*c.iter("failure"), *c.iter("error"))]
+
+
 def run(top, sources, module, name, params=None, env=None, testcase=None, test_dir=None, assertions=True,
-        always=False):
+        always=False, sva_stop=False):
     """Build `top` from `sources` into build/<name> and run the pyuvm / cocotb tests of `module`
-    (found in test_dir; params also go to the test as environment variables)."""
+    (found in test_dir; params also go to the test as environment variables). Failed tests raise SimFailure.
+    sva_stop: so does an assertion that stops the simulator; its output then appears only at the end."""
     from cocotb_tools.runner import get_runner
     runner = get_runner(SIM)
     ccov = code_cov_enabled()
@@ -56,10 +75,23 @@ def run(top, sources, module, name, params=None, env=None, testcase=None, test_d
     cov_dat = build_dir / "coverage.dat"
     if ccov and cov_dat.exists():
         cov_dat.unlink()
-    runner.test(hdl_toplevel=top, test_module=module, test_dir=build_dir, build_dir=build_dir, testcase=testcase,
-                extra_env={"PYTHONPATH": path,
-                           "SEED": os.environ.get("SEED", "1"),
-                           **{k: str(v) for k, v in params.items()}, **{k: str(v) for k, v in (env or {}).items()}})
+    results = build_dir / "results.xml"
+    log = build_dir / "sim.log" if sva_stop else None
+    try:
+        runner.test(hdl_toplevel=top, results_xml=str(results), test_module=module, test_dir=build_dir,
+                    build_dir=build_dir, testcase=testcase, log_file=log,
+                    extra_env={"PYTHONPATH": path,
+                               "SEED": os.environ.get("SEED", "1"),
+                               **{k: str(v) for k, v in params.items()}, **{k: str(v) for k, v in (env or {}).items()}})
+    except (SystemExit, RuntimeError) as e:
+        failed = failures(results)
+        if log:
+            text = log.read_text(errors="replace")
+            print(text)
+            failed += [("assertion", line) for line in re.findall(r"%Error:.*Assertion failed.*", text)]
+        if failed:
+            raise SimFailure(failed) from e
+        raise
     if ccov and cov_dat.exists():
         cov_dir = os.environ.get("COV_DIR")
         if cov_dir:
