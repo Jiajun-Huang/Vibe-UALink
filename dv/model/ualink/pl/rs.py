@@ -218,12 +218,11 @@ class RsRx:
         seq = {"lf": LF, "rf": RF}.get(k)
         if seq is not None:
             if self.fs != "init" and seq == self.last_seq:
+                self.col_cnt = 0                                # every sequence restarts the column count
                 if self.fs == "count":
                     self.seq_cnt += 1
                     if self.seq_cnt >= 3:
-                        self.fs, self.link_fault, self.col_cnt, self.plid_seen = "fault", seq, 0, False
-                else:
-                    self.col_cnt = 0
+                        self.fs, self.link_fault, self.plid_seen = "fault", seq, False
             else:                                               # NEW_TYPE
                 self.fs, self.last_seq, self.seq_cnt, self.col_cnt = "count", seq, 0, 0
         elif not in_am:
