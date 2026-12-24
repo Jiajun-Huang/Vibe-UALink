@@ -5,7 +5,7 @@ Both inputs always have a backlog, with one response for every request; credits 
 alone, not from the RTL or the reference model:
   - a control HF has 8 sectors; compressed / uncompressed request 2 / 4, response 1 / 2 (5.2)
   - it is followed by its data HFs: 2 per beat, one more for a Write's byte enables
-  - without data the other half of its flit is a MANDATORY NOP (5.1.1)
+  - without data the other half of its flit is a MANDATORY NOP, unless a swapped data HF is there (5.1.1)
   - authentication: at most 4 items per control HF, one AuthTags HF with them, and a control HF that shares its
     flit with a swapped data HF carries no item (5.1.1)
   - at most one request and one response per flit on average (5.7)
@@ -41,28 +41,44 @@ TABLES = {("wfull256", False): ("5-18", Fraction(1280, 1344)), ("read256", False
           ("wfull256", True): ("5-19", Fraction(512, 576)), ("read256", True): ("5-21", Fraction(512, 576))}
 
 
-def bound(kind, nb, cmp, rsp):
-    """Largest possible data / total ratio for a stream with `rsp` responses per request."""
-    rsp = Fraction(rsp)
+def control_hfs(kind, nb, cmp, rsp):
+    """Every control HF as (from, to, requests, responses, HFs that it and its data take).
+
+    The state is where the next control HF goes, always a lower HF (5.1.1): 0 = with a free upper HF beside it, 1 = with
+    the last data HF of the one before, swapped into the upper HF. Only in state 0 does a control HF without data cost a
+    whole flit: in state 1 its neighbour is that data HF, not a MANDATORY NOP."""
     sect = 2 if cmp else 4
     dreq = {"wfull": 2 * nb, "write": 2 * nb + 1, "read": 0}[kind]
     drsp = 2 * nb if kind == "read" else 0
-    cfgs = []
+    out = [(1, 0, 0, 0, 1)] if AUTH else []         # beside a swapped data HF there is no room for AuthTags: FC / NOP only
     for a, b in itertools.product(range(5), range(9 if rsp else 1)):
         if not (a or b) or a * sect + b > 8 or (AUTH and a + b > 4):
             continue
         d = a * dreq + b * drsp
         if AUTH:
-            hfs = 2 + d + d % 2                     # AuthTags, and an item-less control HF beside a swapped data HF
+            out.append((0, d % 2, a, b, 2 + d))
         else:
-            hfs = 1 + d if d else 2
-        cfgs.append((a, b, Fraction(hfs)))
-    best = min((h / a for a, b, h in cfgs if a and b == a * rsp), default=None)
-    for (a, b, h), (c, d, g) in itertools.combinations(cfgs, 2):
-        det = a * d - b * c                         # x (a, b) + y (c, d) = (1, rsp)
+            out.append((0, int(d > 0 and d % 2 == 0), a, b, max(2, 1 + d)))
+            out.append((1, d % 2, a, b, 1 + d))
+    return out
+
+
+def bound(kind, nb, cmp, rsp):
+    """Largest possible data / total ratio for a stream with `rsp` responses per request."""
+    rsp = Fraction(rsp)
+    hfs = control_hfs(kind, nb, cmp, rsp)
+    cyc = {}                                        # (requests, responses) -> least HFs of a way back to the same state
+    for p, q, a, b, h in hfs:
+        for r, s, c, d, g in ([(q, p, 0, 0, 0)] if p == q else [x for x in hfs if x[:2] == (1, 0)] if p == 0 else []):
+            k = (a + c, b + d)
+            cyc[k] = min(cyc.get(k, h + g), h + g)
+    # a long stream is a mix of these; the best mix with the right ratio of responses needs at most two of them
+    mix = [Fraction(h) / a for (a, b), h in cyc.items() if a and b == a * rsp]
+    for ((a, b), h), ((c, d), g) in itertools.combinations(cyc.items(), 2):
+        det = Fraction(a * d - b * c)               # x (a, b) + y (c, d) = (1, rsp)
         if det and (x := (d - c * rsp) / det) >= 0 and (y := (a * rsp - b) / det) >= 0:
-            best = min(best or x * h + y * g, x * h + y * g)
-    best = max(best, 2, 2 * rsp)
+            mix.append(x * h + y * g)
+    best = max(min(mix), 2, 2 * rsp)
     return Fraction(2 * nb) * (rsp if kind == "read" else 1) / best
 
 

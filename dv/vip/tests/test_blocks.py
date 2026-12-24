@@ -12,6 +12,7 @@ from port_bufs import NEED, legal, rand_port_bufs
 from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
 from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC,
                   phy_src, rtl, station_rs_src, station_src, switch_src)
+from test_station import PORT_BUFS
 from ualink_vip import sim
 from ualink_vip.known import known_failure
 
@@ -143,15 +144,18 @@ def test_tl_rx_spec_tables(auth):
         env=dict(AUTH=auth), testcase=["RxTablesTest"])
 
 
-def test_tl_rx_sectors():
-    """Every field type at every sector where it may start."""
-    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", "blk_tl_rx_sectors", TL_BIG_RX, testcase=["RxSectorsTest"])
+@pytest.mark.parametrize("auth,index", [(0, "dst"), (1, "dst"), (0, "src"), (1, "src")])
+def test_tl_rx_sectors(auth, index):
+    """Every field type at every sector where it may start; with AuthTags, and with either cache index (CS 5.5)."""
+    run("tl_rx", [R / "rtl/tl/tl_rx.sv"], "blk_tl_pack", f"blk_tl_rx_sectors_{index}{auth}",
+        dict(TL_BIG_RX, AUTH=auth, CACHE_BY_SRC=int(index == "src")), dict(AUTH=auth, INDEX=index), testcase=["RxSectorsTest"])
 
 
-def test_tl_tx_compress():
+@pytest.mark.parametrize("index", ["dst", "src"])
+def test_tl_tx_compress(index):
     """Every condition of CS Table 5-32 alone, every command and size of Table 5-33."""
-    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_pack", "blk_tl_tx_compress", dict(ROW_BITS=10),
-        testcase=["TxCompressTest"])
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_pack", f"blk_tl_tx_compress_{index}",
+        dict(ROW_BITS=10, CACHE_BY_SRC=int(index == "src")), dict(INDEX=index), testcase=["TxCompressTest"])
 
 
 TL_RX_SIZES = {
@@ -575,3 +579,64 @@ def test_link_down_recovery():
 def test_link_down_recovery_idle():
     """The same with no traffic in flight when the link fails."""
     link_down_recovery("RecoverIdleTest")
+
+
+def recovery_rs(test, resil=0, np=1, **params):
+    """Two stations with RS, one DL per port (two PLs each with resil)."""
+    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "recovery_tests",
+            f"blk_recovery_rs{resil}_np{np}", params=dict(STATION_PARAMS, NUM_PORTS=np, DL_RESIL=resil, **params),
+            env=dict(TB="resil" if resil else "rs", NUM_PORTS=np), testcase=[test], test_dir=BLOCKS.parent)
+
+
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_one_side():
+    """Station a alone starts the outage (error containment, DL 2.7.4.2); b follows because it receives Idles."""
+    recovery_rs("RecoverContainTest")
+
+
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_resil():
+    """Link Resiliency: both PLs of the DL fail."""
+    recovery_rs("RecoverResilTest", resil=1)
+
+
+def test_one_pl_down_resil():
+    """Link Resiliency: one PL fails, the DL stays up (DL 2.7.1). The TL must keep its state: nothing is lost."""
+    recovery_rs("OnePlDownTest", resil=1)
+
+
+@pytest.mark.parametrize("np", [2, 4])
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_ports(np):
+    """Two links down at once, credits different per port and VC (CS 2.6)."""
+    recovery_rs("RecoverPortsTest", np=np, **{f"UPLI_{ch}_BUFS": sv_bufs(port_capacity(b, 4, np))
+                                              for ch, b in PORT_BUFS.items()})
+
+
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_again():
+    """Repeated outages, the last one before firmware has cleared Drop Mode."""
+    recovery_rs("RecoverAgainTest")
+
+
+@pytest.mark.parametrize("np", [1, 2])
+def test_late_first_link_up(np):
+    """CS 3.1.3: a link that has not come up yet is no Link Down; requests wait for it."""
+    recovery_rs("LateLinkTest", np=np)
+
+
+def switch_down(test):
+    sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_down_tests", "blk_switch_down",
+            params=dict(STATION_PARAMS, NUM_PORTS=1, RT_ENTRIES=16), testcase=[test], test_dir=BLOCKS.parent)
+
+
+@known_failure(63, r"SYS-LINK-4")
+def test_switch_drop_mode():
+    """CS 3.1.4.3: after a Link Down no later request may reach the accelerator past a lost one."""
+    switch_down("SwitchDropModeTest")
+
+
+@known_failure(69, r"SYS-LINK-5")
+def test_switch_inc_link_down():
+    """CS 3.1.4.3: Collective Primitives of accelerators that do not use the dead link complete."""
+    switch_down("SwitchIncDownTest")

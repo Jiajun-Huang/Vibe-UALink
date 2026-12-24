@@ -5,6 +5,7 @@ import pytest
 
 from srcs import STATION_PARAMS, TB, switch_src
 from ualink_vip import sim
+from ualink_vip.known import known_failure
 
 HERE = sim.Path(__file__).resolve().parent
 
@@ -53,3 +54,10 @@ def test_switch_inc_sec():
 def test_switch_bc_sec():
     """INC security (CS 8.6): Block Collectives (standard + vendor CTYPEs) and Primitives."""
     run(1, ["SwitchBcSecTest"], sec=True)
+
+
+@known_failure(69, r"SYS-LINK-5")
+def test_switch_bc_link_down():
+    """CS 3.1.4.3: Block Collectives of accelerators that do not use the dead link complete."""
+    sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_down_tests", "vip_switch_bc_down",
+            params=dict(STATION_PARAMS, NUM_PORTS=1, RT_ENTRIES=16), testcase=["SwitchBcDownTest"], test_dir=HERE)
