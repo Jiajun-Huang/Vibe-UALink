@@ -4,6 +4,8 @@ from __future__ import annotations
 import pytest
 
 from srcs import STATION_PARAMS, TB, station_rs_src, station_src, switch_src
+from test_station import PORT_BUFS
+from ualink.upli.credit import port_capacity, sv_bufs
 from ualink_vip import sim
 
 HERE = sim.Path(__file__).resolve().parent
@@ -31,6 +33,14 @@ def test_link_reset_sec():
     sim.run("tb_station_pair", station_src() + [TB / "tb_station_pair.sv"], "link_reset_tests", "vip_link_reset_sec",
             params=dict(STATION_PARAMS, NUM_PORTS=1, SEC=1), env=dict(TB="pair", SEC=1), testcase=["LinkResetSecTest"],
             test_dir=HERE)
+
+
+def test_link_reset_port_credits():
+    """Credits per port and VC (UPLI_*_BUFS) over a link reset of one port."""
+    params = {**STATION_PARAMS, "NUM_PORTS": 4,
+              **{f"UPLI_{ch}_BUFS": sv_bufs(port_capacity(b, 4, 4)) for ch, b in PORT_BUFS.items()}}
+    sim.run("tb_station_pair", station_src() + [TB / "tb_station_pair.sv"], "link_reset_tests", "vip_link_reset_port_cr",
+            params=params, env=dict(TB="pair"), testcase=["LinkResetPortCreditTest"], test_dir=HERE)
 
 
 def test_link_reset_switch():

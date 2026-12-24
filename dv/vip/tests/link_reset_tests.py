@@ -5,6 +5,8 @@ LinkResetSweepTest   one Local Fault at one side's receiver: LF_SIDE, LF_LEN (sl
                      sides reset the link or neither does; nothing is lost if neither; traffic runs again after it
 LinkResetSecTest     UALinkSec on, Drop Mode off: after the reset traffic without new keys either passes the
                      integrity check or is reported, wrong data is never accepted; with new master keys all is well
+LinkResetPortCreditTest  four ports with different credits per port and VC, the link of port 1 fails: the other links stay
+                     up, traffic runs again on every port and every credit comes home per port and VC (UPLI-CR-4)
 LinkResetSwitchTest  the link of accelerator 0 to the switch fails: accelerators 2 and 3 lose nothing and see no
                      error while 0 and 1 keep sending through the same crossbars; then 0 comes back
 """
@@ -16,6 +18,7 @@ from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, FallingEdge
 
 import ualink_vip.sys.station as st_mod
+from ualink_vip.env.ordering import OrderTracker, UpliOrderChecker, domain, same, signature
 from ualink_vip.pl import PlCfg, RsPlCfg
 from ualink_vip.seq_lib import UpliRandRwSeq
 from ualink_vip.sys.station import regions, sec_cfg, sec_stat
@@ -26,7 +29,7 @@ if os.environ.get("TB") == "switch":
     RecoverTest = StationTest = Base
 else:
     from recovery_tests import LIMIT, RecoverTest
-    from station_tests import BASIC, NP, SEED, StationTest, all_up
+    from station_tests import BASIC, NP, SEED, StationPortCreditTest, StationTest, all_up
 
 LF = (os.environ.get("LF_SIDE", "b"), int(os.environ.get("LF_LEN", "600")), int(os.environ.get("LF_AT", "3600")))
 
@@ -119,7 +122,52 @@ if os.environ.get("TB") != "switch":
                 self.chk.fail("SYS-SEC-2", f"requests without a response after the rekey: {late}, "
                                            f"{ {s: sec_stat(dut, s) for s in 'ab'} }")
             assert not self.chk.errors, self.chk.errors[0]      # end_check() then looks at the UALinkSec status
+    @pyuvm.test()
+    class LinkResetPortCreditTest(StationPortCreditTest):
+        N = 400
+        SC = dict(StationPortCreditTest.SC, allow_resets=True, allow_drop=True, watchdog=20000)
+
+        def link_cfg(self):
+            return PlCfg(lf=[("b", 1, 1200, 900)])          # slots of port 1
+
+        async def finish(self):
+            r, ags = self.ctl.link.resets, {s: self.agent(f"{s}_o") for s in "ab"}
+            self.logger.info(f"link resets {dict(r)}, isolated { {s: a.driver.iso for s, a in ags.items()} }")
+            assert all(n == (p == 1) for (_, p), n in r.items()), f"link resets {dict(r)}"
+            assert all(a.driver.iso for a in ags.values()), "nothing was lost"
+            assert all_up()
+            for i, (s, a) in enumerate(ags.items()):
+                reopen(a)
+                await UpliRandRwSeq(f"after_{s}", n=160, dst_ids=(self.sc.ids[self.env.peer(s)],),
+                                    base=regions(self.sc.ids[s])[1], lines=24, num_vc=4, seed=SEED * 23 + i,
+                                    cmds=BASIC).start(self.env.originator(f"{s}_o").seqr)
+            for _ in range(LIMIT):
+                await FallingEdge(cocotb.top.clk)
+                if not any(open_tags(a) for a in ags.values()):
+                    break
+            await ClockCycles(cocotb.top.clk, 1000)
+            await FallingEdge(cocotb.top.clk)
+            late = [s for s, a in ags.items() if a.driver.iso]
+            assert not late, f"requests without a response after the link reset: {late}"
+
 else:
+    class LossyTracker(OrderTracker):
+        """Requests may be lost. The others arrive in order, unchanged and once, and a lost one never arrives later."""
+
+        def egress(self, it):
+            q, sig = self.q[domain(it, self.mode)], signature(it)
+            self.n_out += 1
+            if not any(same(s, sig) for s, _ in q):
+                return [("UPLI-ORD-1", f"{it} left without having entered, twice, or after a later one of its domain")]
+            while not same(q.popleft()[0], sig):
+                self.n_lost = getattr(self, "n_lost", 0) + 1
+            return []
+
+    class LossyOrder(UpliOrderChecker):
+        def build_phase(self):
+            super().build_phase()
+            self.core = LossyTracker(self.mode)
+
     @pyuvm.test()
     class LinkResetSwitchTest(Base):
         """Traffic: 0 and 1 send to everybody, 2 and 3 to 1, 2 and 3. Local Fault at the switch's receiver of link 0."""
@@ -131,10 +179,15 @@ else:
 
         def connect_phase(self):
             super().connect_phase()
-            # what goes over link 0 may be lost, and later requests overtake it; the rest arrives completely and in order
-            order, id0 = self.env.order, self.sc.ids[0]
-            skip = order.skip
+            # live links: everything arrives, in order (env.order). Traffic over link 0: LossyOrder
+            order, id0, skip = self.env.order, self.sc.ids[0], self.env.order.skip
             order.skip = lambda it: skip(it) or id0 in (it.src_id, it.dst_id)
+            self.lossy = LossyOrder("lossy_order", self.env, allow_drop=True,
+                                    skip=lambda it: skip(it) or id0 not in (it.src_id, it.dst_id))
+            self.lossy.build_phase()
+            for k in range(NA):
+                self.env.agent(f"a{k}_o").monitor.req_ap.connect(self.lossy.ingress_export)
+                self.env.agent(f"a{k}_c").monitor.req_ap.connect(self.lossy.egress_export)
 
         async def traffic(self, tag, dst, n, region, first=False):
             env, ids = self.env, self.sc.ids
@@ -179,6 +232,9 @@ else:
             for k in every:
                 reopen(env.agent(f"a{k}_o"))
             await self.traffic("r", {k: every for k in every}, 30, NP)
+            c = self.lossy.core
+            self.logger.info(f"over link 0: {c.n_in} requests, {c.n_out} arrived, {getattr(c, 'n_lost', 0)} overtaken losses")
+            assert not self.lossy.chk.errors, self.lossy.chk.errors[0]
             iso = {k: env.agent(f"a{k}_o").driver.iso for k in every}
             assert not any(iso.values()), f"after the recovery: {iso}"
             assert not int(dut.sw_tl_err.value), f"switch tl_err {int(dut.sw_tl_err.value):#x}"

@@ -446,6 +446,13 @@ def test_switch_devtype_drop_spec():
             testcase=["SwitchDevTypeAndDropTest"], test_dir=BLOCKS)
 
 
+def test_one_side_fault():
+    """DL 2.7.1.4: both sides reset the link when a fault ends just before one side's fault delay."""
+    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "one_side_tests", "blk_one_side_fault",
+            params=dict(STATION_PARAMS, NUM_PORTS=1), env=dict(TB="rs", NUM_PORTS=1), testcase=["OneSideFaultTest"],
+            test_dir=BLOCKS.parent)
+
+
 def link_down_recovery(test):
     sim.run("tb_station_phy", phy_src() + [TB / "tb_station_phy.sv"], "recovery_tests", "blk_link_down_recovery",
             params=dict(STATION_PARAMS, NUM_PORTS=1), env=dict(TB="phy", NUM_PORTS=1), testcase=[test],

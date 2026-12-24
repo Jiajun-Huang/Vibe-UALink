@@ -340,10 +340,11 @@ module ualink_dl
   assign link_up    = state == 2'd3 && tl_tx_open;
   // events: 0 bad flit received, 1 replay started, 2 replay request sent, 3 LLR error,
   //         4 unpack rule error, 5 message error, 6 framing error (rx or tx), 7 unpack overflow
-  // (registered: one cycle after the event)
+  // (registered: one cycle after the event). In DL Fault / DL Idle the partner may still send flits of the session that
+  // is over here: their sequence numbers mean nothing, so they are no LLR error
   always_ff @(posedge clk) begin
     if (!rst_n) ev <= '0;
-    else ev <= {un_ovf, err_frame || tx_err, msg_err, un_err, ev_err, ev_req, ev_replay, rx_take && ev_bad};
+    else ev <= {un_ovf, err_frame || tx_err, msg_err, un_err, ev_err && !flush, ev_req, ev_replay, rx_take && ev_bad};
   end
 
   logic unused;
