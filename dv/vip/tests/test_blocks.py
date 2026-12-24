@@ -576,13 +576,11 @@ def recovery_rs(test, resil=0, np=1, **params):
             env=dict(TB="resil" if resil else "rs", NUM_PORTS=np), testcase=[test], test_dir=BLOCKS.parent)
 
 
-@known_failure(48, r"SYS-LINK-2.*without a response")
 def test_link_down_one_side():
     """Station a alone starts the outage (error containment, DL 2.7.4.2); b follows because it receives Idles."""
     recovery_rs("RecoverContainTest")
 
 
-@known_failure(48, r"SYS-LINK-2.*without a response")
 def test_link_down_resil():
     """Link Resiliency: both PLs of the DL fail."""
     recovery_rs("RecoverResilTest", resil=1)
@@ -594,14 +592,12 @@ def test_one_pl_down_resil():
 
 
 @pytest.mark.parametrize("np", [2, 4])
-@known_failure(48, r"SYS-LINK-2.*without a response")
 def test_link_down_ports(np):
     """Two links down at once, credits different per port and VC (CS 2.6)."""
     recovery_rs("RecoverPortsTest", np=np, **{f"UPLI_{ch}_BUFS": sv_bufs(port_capacity(b, 4, np))
                                               for ch, b in PORT_BUFS.items()})
 
 
-@known_failure(48, r"SYS-LINK-2.*without a response")
 def test_link_down_again():
     """Repeated outages, the last one before firmware has cleared Drop Mode."""
     recovery_rs("RecoverAgainTest")

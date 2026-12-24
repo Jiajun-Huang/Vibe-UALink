@@ -9,7 +9,7 @@
 // Link reset (CS 3.1.4.3, ras_notes A11): while a port's DL is in DL Fault or DL Idle its replay logic is reset, and the
 // port's TL with it, so a TL session is one DL session on both sides. Beats for the port are dropped meanwhile, in
 // whole transactions (upli_drop_gate); received bursts that were cut off are completed with beats marked as errors
-// (tl_rx_gate). Before the first DL NOP nothing is dropped, beats wait. IS_SWITCH: beats are also dropped whenever
+// (tl_rx_gate). Until the link has been up once nothing is dropped, beats wait. IS_SWITCH: beats are also dropped whenever
 // link_up is low, so a dead port never blocks the crossbars.
 //
 // DL_RESIL = 1 (Link Resiliency, DL 2.8): port d's DL owns PL 2d (A) and PL 2d+1 (B); the *_port_id of the
@@ -124,14 +124,14 @@ module ualink_stack
     logic          f_tx_v, f_tx_r, f_tx_m0, f_tx_m1, f_rx_v;
     logic [511:0]  f_tx, f_rx;
     logic [1:0]    f_rx_m;
-    logic          link_rst, ran_q, kill, hold, t_rst_n;
+    logic          link_rst, ran_q, kill, hold, t_rst_n;   // ran_q: the link has been up since reset
     assign link_rst = link_state[p] <= 2'd1;        // DL Fault, DL Idle
     assign kill    = link_rst && ran_q;
-    assign hold    = link_rst && !ran_q;
+    assign hold    = !link_up[p] && !ran_q;          // in DL NOP too: from there it can go back to DL Fault
     assign t_rst_n = rst_n && !link_rst;
     always_ff @(posedge clk) begin
       if (!rst_n) ran_q <= 1'b0;
-      else if (!link_rst) ran_q <= 1'b1;
+      else if (link_up[p]) ran_q <= 1'b1;
     end
 
     // ---------------- to the TL

@@ -75,7 +75,7 @@ if os.environ.get("TB") != "switch":
         def link_cfg(self):
             return PlCfg(lf=[("b", 0, 3600, 1200)])
 
-        async def traffic(self, tag, region):
+        async def rw_traffic(self, tag, region):
             """Returns the requests left open per side."""
             ags = {s: self.agent(f"{s}_o") for s in "ab"}
             for a in ags.values():
@@ -95,7 +95,7 @@ if os.environ.get("TB") != "switch":
         async def finish(self):
             dut = cocotb.top
             assert all_up() and self.ctl.link.resets[("a", 0)] == self.ctl.link.resets[("b", 0)] == 1
-            late = await self.traffic("old_keys", 1)
+            late = await self.rw_traffic("old_keys", 1)
             stat = {s: sec_stat(dut, s) for s in "ab"}
             bad = sum(stat[s]["auth_fail"][p] + stat[s]["failed"][p] for s in "ab" for p in range(NP))
             self.logger.info(f"old keys: timed out {late}, UALinkSec {stat}")
@@ -117,7 +117,7 @@ if os.environ.get("TB") != "switch":
                 await FallingEdge(dut.clk)
             st_mod.SEC_MK = old
             await ClockCycles(dut.clk, 1000)
-            late = await self.traffic("new_keys", 2)
+            late = await self.rw_traffic("new_keys", 2)
             if any(late.values()):
                 self.chk.fail("SYS-SEC-2", f"requests without a response after the rekey: {late}, "
                                            f"{ {s: sec_stat(dut, s) for s in 'ab'} }")
