@@ -33,6 +33,7 @@ import test_tl_spec_tables as tables  # noqa: E402
 from tl_helpers import BASE, DST, C, S, atomic, rd, rrsp, wf, wr, wrsp  # noqa: E402
 
 AUTH = os.environ.get("AUTH", "0") == "1"
+INDEX = os.environ.get("INDEX", "dst")         # the accelerator ID that selects the address cache row (5.5)
 SEED = int(os.environ.get("SEED", "1"))
 ROWS = 1024                                    # ROW_BITS = 10: one row per accelerator ID (CS 5.5)
 
@@ -57,7 +58,7 @@ async def compare(dut, sink, flits, what, chk):
     await send_flits(dut, flits)
     await ClockCycles(dut.clk, 60)
     await FallingEdge(dut.clk)
-    rx = RxDecoder(cache=AddrCache(rows=ROWS), auth=AUTH).feed(flits)
+    rx = RxDecoder(cache=AddrCache(rows=ROWS), auth=AUTH, index_by=INDEX).feed(flits)
     assert rx.drained(), what
     exp = with_tags(rx) if AUTH else expected_upli(rx)
     if bits(dut.err):
@@ -117,6 +118,7 @@ async def rx_sectors(dut, chk):
     sink = Sink(dut, random.Random(SEED), ready_p=1.0)
     rng = random.Random(SEED)
     random.seed(SEED)
+    max_items = 4 if AUTH else 8               # an AuthTags half-flit holds four (5.1.1)
     size = {"unc_req": 4, "cmp_req": 2, "unc_rd": 2, "unc_wr": 2, "cmp_rd": 1, "cmp_wr": 1, "fc": 1, "nop": 1}
     probe = {"unc_req": S(0, rd(0), "x"), "cmp_req": S(0, rd(0), "x", cmp=True), "unc_rd": S(0, rrsp(0), "x"),
              "unc_wr": S(0, wrsp(0), "x"), "cmp_rd": S(0, rrsp(0), "x", cmp=True), "cmp_wr": S(0, wrsp(0), "x", cmp=True)}
@@ -128,45 +130,48 @@ async def rx_sectors(dut, chk):
         s, slots, nreq, new = 0, [], 0, set()
         while s < 8:
             kinds = [k for k, n in size.items() if s in LEGAL_START_SECTORS[n] and s + n <= 8 and
-                     (nreq < 4 or not k.endswith("req")) and (len(slots) < 8)]
+                     (nreq < 4 or not k.endswith("req")) and
+                     (k in ("fc", "nop") or sum(x is not None for _, x in slots) < max_items)]
             k = "cmp_req" if new and "cmp_req" in kinds and rng.random() < 0.6 else rng.choice(kinds)
             tag = (tag + 1) % 2048
             if k == "fc":
                 slots.append((s, None))
             elif k.endswith("req"):
                 nreq += 1
-                dst = rng.choice([d for d, _ in new] or [DST, DST + 16, 0, 1023])
+                acc = rng.choice([d for d, _ in new] or [DST, DST + 16, 0, 1023])       # selects the cache row
                 mk = rng.choice([lambda a: rd(tag, 256, a), lambda a: rd(tag, 64, a + 192), lambda a: wf(tag, 1, a + 64),
                                  lambda a: wr(tag, 2, a + 128), lambda a: wf(tag, 4, a)])
-                ways = [w for w in range(4) if (dst, w) in cache]
+                ways = [w for w in range(4) if (acc, w) in cache]
                 if k == "cmp_req" and ways:
-                    w = rng.choice([w for w in ways if (dst, w) in new] or ways)       # rather one loaded just before
-                    it = mk((cache[(dst, w)] << ADDR_HI_SHIFT) | (rng.getrandbits(12) << 8))
-                    it.dst = dst
+                    w = rng.choice([w for w in ways if (acc, w) in new] or ways)       # rather one loaded just before
+                    it = mk((cache[(acc, w)] << ADDR_HI_SHIFT) | (rng.getrandbits(12) << 8))
+                    setattr(it, INDEX, acc)
                     slots.append((s, S(s, it, "", cmp=True, cway=w)))
-                    same_hf += (dst, w) in new
+                    same_hf += (acc, w) in new
                 elif k == "cmp_req":
                     continue
                 else:
                     hi, w, load = rng.getrandbits(37), rng.randrange(4), rng.random() < 0.6
                     it = mk((hi << ADDR_HI_SHIFT) | (rng.getrandbits(12) << 8)) if rng.random() < 0.8 else atomic(tag)
-                    it.dst = dst
+                    setattr(it, INDEX, acc)
                     if it.data_kind == "atomic":
                         load = False
                     if load:
-                        cache[(dst, w)] = hi
-                        new.add((dst, w))
+                        cache[(acc, w)] = hi
+                        new.add((acc, w))
                     slots.append((s, S(s, it, "", cload=int(load), cway=w if load else 0)))
             elif k != "nop":
                 it = rrsp(tag, rng.randint(1, 4)) if k.endswith("rd") else wrsp(tag)
                 if k == "cmp_rd":
                     it = rrsp(tag, 4)
                 slots.append((s, S(s, it, "", cmp=k.startswith("cmp"))))
+            if AUTH and k not in ("fc", "nop"):
+                slots[-1][1].item.auth_tag = rng.getrandbits(64)
             seen[(k, s)] += 1
             s += size[k]
         fcs = iter(fc_fields(sum(x is None for _, x in slots)))
         ctrls += [ControlHF([x or Slot(sec, next(fcs), label="FC") for sec, x in slots]), None, None]
-    flits = TxSequencer(ListSource(ctrls), auth=False).run()
+    flits = TxSequencer(ListSource(ctrls), auth=AUTH).run()
     rx = await compare(dut, sink, flits, "random tiling", chk)
     missing = want - set(seen)
     dut._log.info(f"{len(flits)} flits, {len(rx.reqs)} requests, {len(rx.rsps)} responses, {len(want)} pairs of field "
@@ -201,8 +206,8 @@ def compress_cases():
         out.append((f"read attribute bit {b}", False, dict(attr=0xFF ^ (1 << b))))
         out.append((f"write attribute bit {b}", False, dict(cmd=ReqCmd.WRITE, attr=1 << b)))
         out.append((f"metadata bit {b}", b < 3, dict(meta_data=1 << b)))
-    out += [(f"destination bit {b}", False, dict(dst_phys_acc_id=DST ^ (1 << b))) for b in range(10)]
-    out += [(f"source bit {b}", True, dict(src_phys_acc_id=1 ^ (1 << b))) for b in range(10)]
+    out += [(f"destination bit {b}", INDEX == "src", dict(dst_phys_acc_id=DST ^ (1 << b))) for b in range(10)]
+    out += [(f"source bit {b}", INDEX == "dst", dict(src_phys_acc_id=1 ^ (1 << b))) for b in range(10)]
     out += [(f"ASI {a}", True, dict(asi=a)) for a in range(1, 4)] + [(f"VC {v}", True, dict(vc=v)) for v in range(1, 4)]
     out += [(f"{ReqCmd(c).name}", False, dict(cmd=c, nb=1, len=1, attr=0x10)) for c in (ReqCmd.ATOMIC_R, ReqCmd.ATOMIC_NR)]
     out += [("vendor read", False, dict(cmd=0x09)), ("vendor write", False, dict(cmd=0x2D)),
@@ -226,7 +231,7 @@ async def tx_compress(dut, chk):
     assert 2 * len(cases) <= 1024
     cocotb.start_soon(drive_stream(dut.clk, dut.req_valid, dut.req_ready, dut.req, [r.pack() for r, _ in reqs]))
     cocotb.start_soon(drive_stream(dut.clk, dut.orig_valid, dut.orig_ready, dut.orig, [b.pack() for _, bs in reqs for b in bs]))
-    rx = RxDecoder(cache=AddrCache(rows=ROWS))
+    rx = RxDecoder(cache=AddrCache(rows=ROWS), index_by=INDEX)
     grant = sum(((7 if c < 2 else 31) << (c * 25)) for c in range(4))
     dut.flit_ready.value = 1
     for cyc in range(40 * len(reqs)):
