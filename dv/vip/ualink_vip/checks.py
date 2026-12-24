@@ -102,6 +102,7 @@ RULES = {
     "RAS-DROP-1": ("3.1.3, 3.1.4", "every Link Down and every UPLI Control Error puts the TL into Drop Mode and is logged"),
     "CSR-IRQ-1": ("docs/csr.md", "every new error event sets its IRQ_STATUS bit, also after firmware cleared it"),
     "SYS-LINK-1": ("-", "no link goes down unless the test expects it"),
+    "SYS-LINK-2": ("3.1.4.3", "traffic runs again after a Link Down, without a reset of the station"),
     "SYS-SEC-1": ("-", "UALinkSec: every port ready, no failure, no authentication failure, keys rolled"),
 }
 

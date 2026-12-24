@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC, rtl,
-                  station_rs_src, station_src, switch_src)
+from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC,
+                  phy_src, rtl, station_rs_src, station_src, switch_src)
 from ualink_vip import sim
 from ualink_vip.known import known_failure
 
@@ -388,3 +388,20 @@ def test_switch_devtype_drop_spec():
                         TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3,
                         DL_FAULT_DELAY=128, DL_LF_HOLD=64),
             testcase=["SwitchDevTypeAndDropTest"], test_dir=BLOCKS)
+
+
+def link_down_recovery(test):
+    sim.run("tb_station_phy", phy_src() + [TB / "tb_station_phy.sv"], "recovery_tests", "blk_link_down_recovery",
+            params=dict(STATION_PARAMS, NUM_PORTS=1), env=dict(TB="phy", NUM_PORTS=1), testcase=[test],
+            test_dir=BLOCKS.parent)
+
+
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_recovery():
+    """CS 3.1.4.3: traffic runs again after a Link Down, without a reset (two stations with PHY)."""
+    link_down_recovery("RecoverBusyTest")
+
+
+def test_link_down_recovery_idle():
+    """The same with no traffic in flight when the link fails."""
+    link_down_recovery("RecoverIdleTest")
