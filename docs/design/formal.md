@@ -36,6 +36,13 @@ Rules for a new proof:
 | 2.7.8 | No Write / Atomic during another one's data; Reads may | `p_wr_first`, `p_progress` | proven |
 | 2.7.8 | Multi-beat RdRsp contiguous, ascending, Last on the final beat | `upli_out_rsp`: `p_start`, `p_contig`, `p_last` | proven, given a well-formed TL stream |
 | 2.7.8 | WrRsp and RdRsp beats are not blocked | `p_wr_exact`, `p_rd_progress` | proven for the send side: no blocking of one by the other |
+| 5.1, 5.9 | Every request and response leaves the TL once, in order, with the fields of Tables 5-29 to 5-39 | `tl_rx`: `p_req`, `p_wrrsp`, `p_rdrsp`, `p_none` | proven for legal TL traffic, with and without AUTH |
+| 5.1.1, 5.3 | Every data beat goes to its own request or response, with its byte enables and poison | `p_orig`, `p_data_*`, `p_rdrsp_pos` | proven for legal TL traffic |
+| 5.8 | Each item and beat taken returns one credit, with its class, VC and Pool | `p_cr_num`, `p_cr_key` | proven for each VC, class and the pool |
+| 5.8 | FC fields and messages reach the Tx side; legal traffic raises no error | `p_fc`, `p_msg`, `p_err` | proven |
+| 5.8 | An item uses credits of its own VC, or of the pool as its POOL bit says, and never more than granted | `tl_tx_credit`: `p_spend`, `p_spend_sh` | proven for each VC, class and the pool |
+| 5.8 | Freed credits go back once, in at most one FC field per class and VC; none is lost | `p_return`, `p_no_lost` | proven for each VC, class and the pool |
+| 5.8, 9.5 | A freed credit is returned, whatever else is sent | `p_fair`, within 5 control Half-Flits | proven for each VC, class and the pool; the spec gives no number |
 | 9.4, 9.6 | A crossbar moves each item once, unchanged, packets contiguous | `sw_xbar`: `p_xfer`, `p_one`, `p_data`, `p_contig` | proven for the crossbar only |
 | 9.5 | Starvation-free arbitration | `sw_xbar`: `p_fair`, at most N - 1 packets ahead | proven for the crossbar only |
 | 9.7 | All entries deny after reset; IDs beyond the table deny | `sw_route_table`: `p_allow` | proven |
@@ -52,8 +59,10 @@ Rules for a new proof:
 | DL 3.2.8 | Data flits reach the DL whole, in order, unchanged; `rx_pd_data_err` exactly on bad ones | `rs_rx`: `p_beat`, `p_err` | proven |
 | DL 3.2.6, 802.3 81.3.4 | `link_fault` state diagram | `rs_rx`: `p_link_fault` | proven |
 
-"A well-formed TL stream" means offsets, Last and NumBeats are consistent at the input of the block. That is an
-obligation of `tl_rx`, checked in simulation, not proven.
+"A well-formed TL stream" means offsets, Last and NumBeats are consistent at the input of the block. `tl_rx` proves
+that its outputs are such a stream (`p_orig`, `p_rdrsp_pos`). "Legal TL traffic" is what a correct TL transmitter
+sends within the credits it was given; the harness header lists it. What `tl_rx` does after an Rx error, and a `tl_rx`
+that advertises Shared Data Buffer mode, are outside this proof (tested in `test_blocks.py`).
 
 ## UPLI credits: which VC configurations are proven
 
@@ -61,10 +70,12 @@ The buffer counts enter the receive side only as reset values. The `any` tasks t
 a free constant count for each of the 4 ports and 5 classes (VC 0..3, pool). A VC that `NUM_VC` leaves out is a VC with
 count 0, so one proof covers `NUM_VC` 0..4, pool only, VC only, mixed, and counts that differ per port and per VC. The
 `vcN` tasks prove, per fixed configuration, that a reset gives exactly that state (`p_reset`).
+The `tabN` tasks do so for two `BUFS` tables with different counts on every port and VC. They switch off the
+`MIN_BEATS` check of `upli_in_chan`, which only rejects tables at elaboration.
 
 | Block | Free counts (`any`) | Fixed configurations |
 |---|---|---|
-| `upli_credit` (sender + receiver) | every count 0..15 (4-bit counters) and 0..255 (8-bit, as in the station), per port and class | `NUM_VC` 0..4 with pool + VC; 1..4 VC only; 4 pool only |
+| `upli_credit` (sender + receiver) | every count 0..15 (4-bit counters) and 0..255 (8-bit, as in the station), per port and class | `NUM_VC` 0..4 with pool + VC; 1..4 VC only; 4 pool only; 2 uneven tables |
 | `upli_credit_err` (illegal traffic) | the same | the same |
 | `upli_in_chan` | every mix that fits a FIFO of 2, 4, 8 (2 ports), 8 (1, 2, 4 ports) or 16 (1 port, 8-bit counters); with illegal beats: FIFO of 8, 1, 2 and 4 ports | the same |
 | `upli_out_req`, `upli_out_rsp` | every VC on every beat; the peer returns any credits up to 15 per port and class, or none for some VC | 1, 2 and 4 ports |
@@ -86,12 +97,19 @@ Not covered: `upli_in_chan` with a FIFO larger than 16; liveness of the whole lo
 ## Not proven
 
 - DL Link Resiliency (`dl_resil`): the rules between the two sub state machines. PCS state machines.
-- TL packing and unpacking, UALinkSec control, the INC engines: simulation against the reference model.
+- TL packing (beyond the credits of `tl_tx`), UALinkSec control, the INC engines: simulation against the reference model.
 - AES-GCM, FEC and floating-point arithmetic: reference model and known answers; poor targets for SMT solvers.
 - 2.7.9 ordering end to end, and request-to-response deadlock freedom (2.7.8): need more than one block.
 
 ## Notes
 
+- `tl_rx` is proven in groups, one task each. A group may assume earlier groups in the same cycle, but itself and later
+  groups only one cycle before. SBY runs `chformal -assume -early`, which can undo such a delay, and then groups assume
+  each other in the same cycle and pass whatever the RTL does. `tl_rx.sby` prevents this; keep that line, and check
+  every change to the groups with an injected bug.
+- `tl_tx_credit`: the request and response queues are cut and replaced by what `p_ent_*` proves at their inputs; that
+  they keep order and contents is `ualink_mfifo`'s proof. The proof has no AUTH mode, and does not check
+  that Requests wait for Initial Credit Release Complete (`test_tl_init_order` does).
 - Results hold for the parameters in the `.sby` files. Data widths are small where the block never looks at data.
 - `sw_xbar` may change `out_data` while `out_valid && !out_ready`: consumers must sample on the handshake only.
 - Large `case` statements (such as `req_cmd_data_kind`) become ROMs in Yosys. ROM contents are unconstrained in

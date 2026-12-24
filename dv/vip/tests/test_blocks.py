@@ -109,6 +109,11 @@ def test_tl_init_order(freed):
         testcase=["InitOrderTest"])
 
 
+def test_tl_fc_vc_fairness():
+    """CS 2.7.8 / 9.5: freed credits of every VC are returned while the other VCs' credits keep coming."""
+    run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_vc", "blk_tl_fc_vc", testcase=["FcVcTest"])
+
+
 def test_tl_fc_starvation():
     """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
     run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_starve", "blk_tl_fc_starve", testcase=["FcStarveTest"])
@@ -296,6 +301,19 @@ def test_sec_core():
 
 def test_sec_port():
     run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_port", "blk_sec_port", {"NPEER": 2})
+
+
+def test_sec_swap_new_key():
+    """CS 8.5.7.1.1: two master key swaps, with a new key written in between."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_new", {"NPEER": 2},
+        testcase=["SwapToNewKeyTest"])
+
+
+@known_failure(65, r"SEC-STALE-1")
+def test_sec_swap_stale_key():
+    """CS 8.5.7.1.1: a second swap without a new key must not make the stale key active again."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_stale", {"NPEER": 2},
+        testcase=["SwapToStaleKeyTest"])
 
 
 def test_inc_alu():

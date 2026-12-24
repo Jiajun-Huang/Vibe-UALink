@@ -3,6 +3,7 @@
 #      station's 8-bit counters).
 # vcN: NUM_VC = N with pool and VC credits; _vconly / _poolonly: without the other kind. They also prove the reset
 #      state that the any tasks start from.
+# tabN: a table with different counts on every port and VC, for the reset state and the elaborated sizes.
 # Run from the repo root ([files] paths are repo-relative): make formal
 
 [tasks]
@@ -29,6 +30,10 @@ cover_vc3_vconly cover vc3_vconly
 cover_vc4 cover vc4
 cover_vc4_vconly cover vc4_vconly
 cover_vc4_poolonly cover vc4_poolonly
+prove_tab1 prove tab1
+prove_tab2 prove tab2
+cover_tab1 cover tab1
+cover_tab2 cover tab2
 
 [options]
 prove: mode prove
@@ -54,6 +59,8 @@ vc3_vconly: read_slang -G NUM_VC=3 -G POOL_BUFS=0 -G VC_BUFS=2 upli_credit_sende
 vc4: read_slang -G NUM_VC=4 -G POOL_BUFS=3 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
 vc4_vconly: read_slang -G NUM_VC=4 -G POOL_BUFS=0 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
 vc4_poolonly: read_slang -G NUM_VC=4 -G POOL_BUFS=3 -G VC_BUFS=0 upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
+tab1: read_slang -G BUFS=320'h00010001000000030000000000020000000100040005000000000000000000040000000300020001 upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
+tab2: read_slang -G BUFS=320'h00040000000300000000000100010001000100010000000000020000000200000001000000000000 upli_credit_sender.sv upli_credit_receiver.sv upli_credit_chk.sv fv_upli_credit.sv --top fv_upli_credit -DFORMAL -DSYNTHESIS
 prep -top fv_upli_credit
 
 [files]
