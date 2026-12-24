@@ -1,23 +1,59 @@
 # UPLI credit error detectors under illegal traffic: unbounded proof (k-induction) and reachability covers.
+# any: free buffer counts per port and class, so every NUM_VC and every mix of pool and VC credits (any_w8: with the
+#      station's 8-bit counters).
+# vcN: NUM_VC = N with pool and VC credits; _vconly / _poolonly: without the other kind. They also prove the reset
+#      state that the any tasks start from.
 # Run from the repo root ([files] paths are repo-relative): make formal
 
 [tasks]
-prove
-cover
+prove_any prove any
+prove_any_w8 prove any_w8
+cover_any cover any
+prove_vc0 prove vc0
+prove_vc1 prove vc1
+prove_vc1_vconly prove vc1_vconly
+prove_vc2 prove vc2
+prove_vc2_vconly prove vc2_vconly
+prove_vc3 prove vc3
+prove_vc3_vconly prove vc3_vconly
+prove_vc4 prove vc4
+prove_vc4_vconly prove vc4_vconly
+prove_vc4_poolonly prove vc4_poolonly
+cover_vc0 cover vc0
+cover_vc1 cover vc1
+cover_vc1_vconly cover vc1_vconly
+cover_vc2 cover vc2
+cover_vc2_vconly cover vc2_vconly
+cover_vc3 cover vc3
+cover_vc3_vconly cover vc3_vconly
+cover_vc4 cover vc4
+cover_vc4_vconly cover vc4_vconly
+cover_vc4_poolonly cover vc4_poolonly
 
 [options]
 prove: mode prove
-prove: depth 12
+prove: depth 2
 cover: mode cover
 cover: depth 20
+cover: vcd off
 
 [engines]
-prove: smtbmc bitwuzla
-cover: smtbmc bitwuzla
+smtbmc bitwuzla
 
 [script]
 plugin -i slang
-read_slang upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+any: read_slang -G ANY=1 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+any_w8: read_slang -G ANY=1 -G CNT_W=8 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc0: read_slang -G NUM_VC=0 -G POOL_BUFS=3 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc1: read_slang -G NUM_VC=1 -G POOL_BUFS=3 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc1_vconly: read_slang -G NUM_VC=1 -G POOL_BUFS=0 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc2: read_slang -G NUM_VC=2 -G POOL_BUFS=3 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc2_vconly: read_slang -G NUM_VC=2 -G POOL_BUFS=0 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc3: read_slang -G NUM_VC=3 -G POOL_BUFS=3 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc3_vconly: read_slang -G NUM_VC=3 -G POOL_BUFS=0 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc4: read_slang -G NUM_VC=4 -G POOL_BUFS=3 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc4_vconly: read_slang -G NUM_VC=4 -G POOL_BUFS=0 -G VC_BUFS=2 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
+vc4_poolonly: read_slang -G NUM_VC=4 -G POOL_BUFS=3 -G VC_BUFS=0 upli_credit_sender.sv upli_credit_receiver.sv fv_upli_credit_err.sv --top fv_upli_credit_err -DFORMAL -DSYNTHESIS
 prep -top fv_upli_credit_err
 
 [files]

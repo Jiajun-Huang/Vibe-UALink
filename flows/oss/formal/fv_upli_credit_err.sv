@@ -8,15 +8,22 @@
 // The references use only the interface wires. Proven by k-induction, per port:
 //   sender:   init_complete rises once CreditInitDone was high for INIT_HOLD consecutive cycles, then stays
 //             err == a beat before that, a beat without a credit, or a counter overflow was seen (sticky)
-//   receiver: err == a beat was seen for a class with no unused credit released on the bus (sticky)
+//   receiver: err == a beat was seen for a class with no unused credit released on the bus (sticky). A beat on a
+//             VC without buffers is always such a beat
+//             illegal beats never disturb a credit count: conservation holds for every class at all times
 // A credit returned in the same cycle as a beat counts for that beat (upli_credit_chk is stricter).
 // After a port's first error its credit counts are undefined, so they are compared only until then.
+// Buffer counts. ANY = 0: the counts come from POOL_BUFS, VC_BUFS and NUM_VC, and p_reset proves that a reset
+// always gives the state at_reset. ANY = 1: the counts are free constants, one per port and class, and the proof
+// starts in at_reset. Counts only enter the design through its reset value, so ANY = 1 covers every NUM_VC (a VC
+// that is not supported has count 0), every mix of pool and VC credits, and counts that differ per port and VC.
 module fv_upli_credit_err #(
     parameter int POOL_BUFS = 3,
     parameter int VC_BUFS   = 2,
-    parameter int NUM_VC    = 3,  // VC 3 has no buffers: any VC-credit beat on it is an error
+    parameter int NUM_VC    = 3,
     parameter int CNT_W     = 4,
-    parameter int INIT_HOLD = 3
+    parameter int INIT_HOLD = 3,
+    parameter bit ANY       = 0
 ) (
     input logic            clk,
     input logic            rst_n,
@@ -42,7 +49,10 @@ module fv_upli_credit_err #(
 );
   logic init_q = 1'b1;
   always @(posedge clk) init_q <= 1'b0;
-  always @(*) if (init_q) assume (!rst_n);
+  always @(*) if (ANY ? 1'b1 : init_q) assume (rst_n == ANY);
+  logic [3:0][4:0][CNT_W-1:0] cap;         // the receiver's buffers per port and class
+  logic [3:0][4:0][CNT_W-1:0] any_q;       // no initial value: free constants
+  always @(posedge clk) any_q <= any_q;
 
   // ---------------------------------------------------------------- DUTs
   logic [3:0]                 s_complete, s_err;
@@ -74,6 +84,7 @@ module fv_upli_credit_err #(
     // sender: initial release complete after INIT_HOLD consecutive CreditInitDone cycles
     logic [7:0] run_q;
     logic       done_q;
+    always @(*) if (!init_q && rst_n) h_run : assert (done_q || (run_q == 8'(u_snd.hold_q[p]) && run_q < 8'(INIT_HOLD)));
     logic       s_use, r_use;
     logic [2:0] s_cls, r_cls;
     assign s_use = s_beat_vld && s_beat_port == 2'(p);
@@ -103,22 +114,22 @@ module fv_upli_credit_err #(
     end
 
     for (genvar c = 0; c < 5; c++) begin : g_c
-      localparam int CAP = (c == 4) ? POOL_BUFS : ((c < NUM_VC) ? VC_BUFS : 0);
+      assign cap[p][c] = ANY ? any_q[p][c] : (c == 4) ? CNT_W'(POOL_BUFS) : ((c < NUM_VC) ? CNT_W'(VC_BUFS) : '0);
       // credits the sender holds, counted from the wires; wide enough to see an overflow
-      logic [7:0] s_cnt_q, s_avail;
+      logic [9:0] s_cnt_q, s_avail;
       assign s_avail = s_cnt_q + ((s_cr_vld[p] && (c == 4 ? s_cr_pool[p] : (!s_cr_pool[p] && s_cr_vc[p] == 2'(c))))
-                                  ? 8'(s_cr_num[p]) + 8'd1 : 8'd0);
-      assign s_c_nocred[c] = s_use && s_cls == 3'(c) && s_avail == 8'd0;
-      assign s_c_ovf[c]    = s_avail >= 8'(1 << CNT_W);
+                                  ? 10'(s_cr_num[p]) + 10'd1 : 10'd0);
+      assign s_c_nocred[c] = s_use && s_cls == 3'(c) && s_avail == 10'd0;
+      assign s_c_ovf[c]    = s_avail >= 10'(1 << CNT_W);
 
       // credits the receiver has released on the bus and that no beat has used yet; occupied buffers
-      logic [7:0] r_cnt_q, r_avail, r_occ_q;
+      logic [9:0] r_cnt_q, r_avail, r_occ_q;
       logic       r_take, r_freed;
       assign r_avail = r_cnt_q + ((r_cr_vld[p] && (c == 4 ? r_cr_pool[p] : (!r_cr_pool[p] && r_cr_vc[p] == 2'(c))))
-                                  ? 8'(r_cr_num[p]) + 8'd1 : 8'd0);
-      assign r_take     = r_use && r_cls == 3'(c) && r_avail != 8'd0;
-      assign r_c_bad[c] = r_use && r_cls == 3'(c) && r_avail == 8'd0;
-      assign r_c_occ[c] = r_occ_q != 8'd0;
+                                  ? 10'(r_cr_num[p]) + 10'd1 : 10'd0);
+      assign r_take     = r_use && r_cls == 3'(c) && r_avail != 10'd0;
+      assign r_c_bad[c] = r_use && r_cls == 3'(c) && r_avail == 10'd0;
+      assign r_c_occ[c] = r_occ_q != 10'd0;
       assign r_freed    = r_free_vld[p] && (c == 4 ? r_free_pool[p] : (!r_free_pool[p] && r_free_vc[p] == 2'(c)));
 
       always @(posedge clk) begin
@@ -128,18 +139,20 @@ module fv_upli_credit_err #(
           r_occ_q <= '0;
         end else begin
           // frozen after the port's first error, where the count is no longer meaningful
-          if (!sx_err_q[p] && !s_c_nocred[c] && !s_c_ovf[c]) s_cnt_q <= s_avail - 8'(s_use && s_cls == 3'(c));
-          r_cnt_q <= r_avail - 8'(r_take);
-          r_occ_q <= r_occ_q + 8'(r_take) - 8'(r_freed);
+          if (!sx_err_q[p] && !s_c_nocred[c] && !s_c_ovf[c]) s_cnt_q <= s_avail - 10'(s_use && s_cls == 3'(c));
+          r_cnt_q <= r_avail - 10'(r_take);
+          r_occ_q <= r_occ_q + 10'(r_take) - 10'(r_freed);
         end
       end
 
       // helper invariants: the design's counters equal the wire-level references
       always @(*) begin
         if (!init_q && rst_n) begin
-          p_snd_cnt : assert (sx_err_q[p] || 8'(c == 4 ? s_pool_cnt[p] : s_vc_cnt[p][c % 4]) == s_cnt_q);
-          p_rcv_grant : assert (8'(r_grant[p][c]) == r_avail);
-          p_rcv_conserve : assert (10'(r_avail) + 10'(r_pend[p][c]) + 10'(r_occ_q) == 10'(CAP));
+          p_snd_cnt : assert (sx_err_q[p] || 10'(c == 4 ? s_pool_cnt[p] : s_vc_cnt[p][c % 4]) == s_cnt_q);
+          p_rcv_grant : assert (10'(r_grant[p][c]) == r_avail);
+          p_rcv_conserve : assert (12'(r_avail) + 12'(r_pend[p][c]) + 12'(r_occ_q) == 12'(cap[p][c]));
+          p_rcv_no_bufs : assert (!(r_use && r_cls == 3'(c) && cap[p][c] == '0) || rx_bad[p]);
+
         end
       end
     end
@@ -147,13 +160,48 @@ module fv_upli_credit_err #(
     always @(*) begin
       if (!init_q && rst_n) begin
         p_snd_init : assert (s_complete[p] == done_q);
+        h_rr : assert (u_rcv.rr_q[p] < 3'd5);
         p_snd_err : assert (s_err[p] == sx_err_q[p]);
         p_rcv_err : assert (r_err[p] == rx_err_q[p]);
       end
     end
   end
 
+  // ---------------------------------------------------------------- the state after a reset
+  logic [3:0] ref_zero;
+  for (genvar p = 0; p < 4; p++) begin : g_z
+    logic [4:0] z;
+    for (genvar c = 0; c < 5; c++) begin : g_zc
+      assign z[c] = g_p[p].g_c[c].s_cnt_q == '0 && g_p[p].g_c[c].r_cnt_q == '0 && g_p[p].g_c[c].r_occ_q == '0;
+    end
+    assign ref_zero[p] = &z && g_p[p].run_q == '0 && !g_p[p].done_q;
+  end
+  logic at_reset, was_rst_q;
+  assign at_reset = u_rcv.pend_q == cap && u_rcv.grant_q == '0 && u_rcv.rr_q == '0 && r_err == '0
+                    && r_cr_vld == '0 && r_cr_pool == '0 && r_cr_vc == '0 && r_cr_num == '0 && r_init_done == '0
+                    && u_snd.cnt_q == '0 && u_snd.hold_q == '0 && s_complete == '0 && s_err == '0
+                    && ref_zero == '1 && sx_err_q == '0 && rx_err_q == '0;
+  always @(posedge clk) was_rst_q <= !rst_n;
+  always @(*) begin
+    if (ANY && init_q) assume (at_reset);
+    if (!ANY && !init_q && was_rst_q) p_reset : assert (at_reset);
+  end
+
   // ---------------------------------------------------------------- each cause is reachable on its own
+  for (genvar c = 0; c < 5; c++) begin : g_cov
+    localparam int P = c % 4;
+    localparam bit NONE = c == 4 ? POOL_BUFS == 0 : (c >= NUM_VC || VC_BUFS == 0);
+    always @(*) begin
+      if (!init_q && rst_n) begin
+        c_snd_cls : cover (sx_err_q == '0 && sx_nocred[P] && !sx_early[P] && g_p[P].s_cls == 3'(c));
+        c_rcv_cls : cover (rx_err_q == '0 && rx_bad[P] && r_init_done[P] && g_p[P].r_cls == 3'(c));
+      end
+    end
+    if (ANY || NONE) begin : g_none
+      always @(*) if (!init_q && rst_n) c_rcv_none : cover (rx_err_q == '0 && rx_bad[P] && r_init_done[P]
+                                                            && g_p[P].r_cls == 3'(c) && cap[P][c] == '0);
+    end
+  end
   always @(*) begin
     if (!init_q && rst_n) begin
       c_early : cover (sx_err_q == 4'b0 && sx_early[0] && !sx_nocred[0] && !sx_ovf[0]);

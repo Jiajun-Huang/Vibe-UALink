@@ -18,6 +18,10 @@
 //          no other Write / Atomic starts before that; Reads may
 //   no beat or request is lost, duplicated, reordered or changed (except PortID, VC of data, Pool)
 //   progress: a slot with an issuable request is used for it
+//   2.6    a pool credit is only spent on a VC that has no credit of its own, so a VC with its own credits
+//          depends on no other VC once its beat is at the head (each port is one in-order stream)
+// VCs and credit returns are free: this holds for every VC, and for every mix of pool and VC credits up to
+// 2**CNT_W - 1 per port and class, also VCs that never get a credit.
 module fv_upli_out_req
   import ualink_pkg::*;
 #(
@@ -215,6 +219,8 @@ module fv_upli_out_req
               && in_req_valid[p] && rq_cr && (!in_req[p].cmd[5]
               || (left_q == 3'd0 && od_cr && occ_q > {2'b0, in_req[p].num_beats}))) || req_vld);
         end
+        p_pool_last : assert ((!req_vld || !slot || !req.pool || rq_cnt[p][{1'b0, req.vc}] == '0)
+                              && (!orig_vld || !slot || !orig.pool || od_cnt[p][{1'b0, orig.vc}] == '0));
         p_req_pop : assert (in_req_ready[p] == (slot && req_vld));
 
         // helper invariants: the DUT's bookkeeping and buffer contents
@@ -259,6 +265,26 @@ module fv_upli_out_req
       c_wr4 : cover (orig_vld && orig.last && orig.offset == 2'd3 && orig.pool);
       c_rd_on_wr : cover (req_vld && !req_wr && orig_vld);
       c_back2back : cover (wr_go && g_p[NUM_PORTS-1].o_seq_q == 4'd2 && phase_q == PMASK);
+    end
+  end
+  // a whole 4-beat write on every VC, on VC credits only and on pool credits only
+  for (genvar v = 0; v < 4; v++) begin : g_cv
+    logic vconly_q, poolonly_q;            // the port never got a credit of the other kind (or of another VC)
+    always @(posedge clk) begin
+      if (!rst_n) begin
+        vconly_q   <= 1'b1;
+        poolonly_q <= 1'b1;
+      end else begin
+        if (cr_req.vld[0] && (cr_req.pool[0] || cr_req.vc[0] != 2'(v))) vconly_q <= 1'b0;
+        if (cr_orig.vld[0] && (cr_orig.pool[0] || cr_orig.vc[0] != 2'(v))) vconly_q <= 1'b0;
+        if ((cr_req.vld[0] && !cr_req.pool[0]) || (cr_orig.vld[0] && !cr_orig.pool[0])) poolonly_q <= 1'b0;
+      end
+    end
+    always @(*) begin
+      if (!init_q && rst_n && orig_vld && orig.last && orig.offset == 2'd3 && orig.vc == 2'(v) && orig.port_id == '0) begin
+        c_wr4_vc : cover (vconly_q);
+        c_wr4_pool : cover (poolonly_q);
+      end
     end
   end
   for (genvar p = 0; p < NUM_PORTS; p++) begin : g_lk
