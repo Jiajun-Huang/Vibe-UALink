@@ -103,7 +103,6 @@ def test_tl_init_order(freed):
         testcase=["InitOrderTest"])
 
 
-@known_failure(18, r"TL-FC-2.*credit waited")
 def test_tl_fc_starvation():
     """CS 2.7.8 / 9.5: a freed credit is returned while requests are streaming."""
     run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_fc_starve", "blk_tl_fc_starve", testcase=["FcStarveTest"])

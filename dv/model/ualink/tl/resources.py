@@ -112,6 +112,10 @@ class CreditReturnQueue:
     def __bool__(self) -> bool:
         return any(self.pending.values())
 
+    def fields(self) -> int:
+        """FC fields needed to return every waiting key once."""
+        return max(sum(1 for vc in CREDIT_KEYS if self.pending.get((cls, vc))) for cls in CREDIT_CLASSES)
+
     def take_fields(self, max_fields: int) -> list[TlFcNop]:
         per_cls: dict[str, list[tuple[int | None, int]]] = {c: [] for c in CREDIT_CLASSES}
         for cls in CREDIT_CLASSES:                       # fixed key order: pool, then VC 0..3
