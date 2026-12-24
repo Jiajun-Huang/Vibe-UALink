@@ -140,6 +140,14 @@ class SwitchStressOooTest(SwitchTest):
 
 
 @pyuvm.test()
+class SwitchSingleBeatTest(SwitchTest):
+    """Reads only, every Read Response in single-beat mode (CS 2.7.8): beats of different Responses interleave."""
+    N = 10
+    CMDS = ((ReqCmd.READ, 1),)
+    SC = dict(comp_kw=dict(rd_single_beat=1.0))
+
+
+@pyuvm.test()
 class SwitchStressTest(SwitchStressOooTest):
     """SwitchStressOooTest with multi-beat Read Responses only."""
     SC = {**SwitchStressOooTest.SC, "comp_kw": {**SwitchStressOooTest.SC["comp_kw"], "rd_single_beat": 0.0}}
