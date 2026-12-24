@@ -110,7 +110,6 @@ def test_tl_fc_starvation():
 
 
 @pytest.mark.parametrize("test", ["SharedBufferRx", "SharedBufferRxWrites"])
-@known_failure(26, r"TL-SHARED-1.*32 beats sent")
 def test_tl_shared_data_rx(test):
     """CS 5.8: the receive buffers behind the credits of Shared Data Buffer mode."""
     run("ualink_tl", TL_SRC, "blk_tl_shared_rx", f"blk_tl_{test}",
