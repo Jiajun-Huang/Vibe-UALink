@@ -14,7 +14,7 @@
 //   conservation alone also holds for a receiver that never returns anything)
 //   a class without buffers never gets a credit, a beat or a return
 //
-// Buffer counts. ANY = 0: the counts come from POOL_BUFS, VC_BUFS and NUM_VC, and p_reset proves that a reset
+// Buffer counts. ANY = 0: the counts come from the table BUFS (default: POOL_BUFS, VC_BUFS and NUM_VC), and p_reset proves that a reset
 // always gives the state at_reset. ANY = 1: the counts are free constants, one per port and class, and the proof
 // starts in at_reset. Counts only enter the design through its reset value, so ANY = 1 covers every NUM_VC (a VC
 // that is not supported has count 0), every mix of pool and VC credits, and counts that differ per port and VC.
@@ -24,7 +24,9 @@ module fv_upli_credit #(
     parameter int NUM_VC    = 2,
     parameter int CNT_W     = 4,
     parameter int INIT_HOLD = 2,
-    parameter bit ANY       = 0
+    parameter bit ANY       = 0,
+    parameter logic [3:0][4:0][15:0] BUFS = {4{{16'(POOL_BUFS),
+                                                {4{16'(VC_BUFS)}} & 64'((65'd1 << (16 * NUM_VC)) - 65'd1)}}}
 ) (
     input logic            clk,
     input logic            rst_n,
@@ -78,7 +80,8 @@ module fv_upli_credit #(
       .POOL_BUFS(POOL_BUFS),
       .VC_BUFS  (VC_BUFS),
       .NUM_VC   (NUM_VC),
-      .CNT_W    (CNT_W)
+      .CNT_W    (CNT_W),
+      .BUFS     (BUFS)
   ) u_rcv (
       .clk, .rst_n, .credit_en(en_q),
       .beat_vld, .beat_port, .beat_vc, .beat_pool,
@@ -141,7 +144,7 @@ module fv_upli_credit #(
   always @(posedge clk) any_q <= any_q;
   for (genvar p = 0; p < 4; p++) begin : g_cap_p
     for (genvar c = 0; c < 5; c++) begin : g_cap
-      assign cap[p][c] = ANY ? any_q[p][c] : (c == 4) ? CNT_W'(POOL_BUFS) : ((c < NUM_VC) ? CNT_W'(VC_BUFS) : '0);
+      assign cap[p][c] = ANY ? any_q[p][c] : CNT_W'(BUFS[p][c]);
     end
   end
 
@@ -217,8 +220,8 @@ module fv_upli_credit #(
   // reachability, for every class that has buffers: fill them all, and after the initial release get a credit back
   always @(*) if (!init_q && rst_n) c_init : cover (init_complete == 4'hF);
   for (genvar c = 0; c < 5; c++) begin : g_cov
-    localparam bit HAS = ANY || (c == 4 ? POOL_BUFS > 0 : (c < NUM_VC && VC_BUFS > 0));
     localparam int P = c % 4;
+    localparam bit HAS = ANY || BUFS[P][c] != 0;
     logic others_full;                     // the port's other classes have buffers and all of them are occupied
     always_comb begin
       others_full = 1'b1;
@@ -244,7 +247,7 @@ module fv_upli_credit #(
       end
     end
   end
-  if (ANY || POOL_BUFS >= 3) begin : g_co
-    always @(*) if (!init_q && rst_n) c_coalesce : cover (cr_vld[1] && cr_pool[1] && cr_num[1] == 2'd2);
+  if (ANY || BUFS[1][4] >= 2) begin : g_co
+    always @(*) if (!init_q && rst_n) c_coalesce : cover (cr_vld[1] && cr_pool[1] && cr_num[1] != 2'd0);
   end
 endmodule

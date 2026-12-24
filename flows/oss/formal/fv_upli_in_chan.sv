@@ -5,11 +5,13 @@
 // ILLEGAL = 0: the sender is legal, it sends a beat only for a port with a credit seen on the wires, after the
 //              initial release (upli_credit_chk checks the harness here).
 // ILLEGAL = 1: any beat at any time: without a credit, on a VC without buffers, for a port outside the bifurcation.
-// Buffer counts. ANY = 0: the counts come from POOL_BUFS, VC_BUFS and NUM_VC, and p_reset proves that a reset
+// Buffer counts. ANY = 0: the counts come from the table BUFS (default: POOL_BUFS, VC_BUFS and NUM_VC), and p_reset proves that a reset
 // always gives the state at_reset. ANY = 1: the counts are free constants, one per port and class, and the proof
 // starts in at_reset. Counts only enter the design through its reset value, so ANY = 1 covers every NUM_VC (a VC
 // that is not supported has count 0), every mix of pool and VC credits, and counts that differ per port and VC.
 // With ANY = 1 the counts of a port add up to at most the size of its FIFO (upli_in_chan sizes the FIFO from them).
+//
+// MIN_BEATS = 0 switches off the elaboration limit of the channel: any table is proven here.
 //
 // Proven by k-induction:
 //   no beat is lost, duplicated or reordered, and no buffer overflows
@@ -25,7 +27,9 @@ module fv_upli_in_chan #(
     parameter int NUM_VC    = 4,
     parameter int CNT_W     = 4,
     parameter bit ANY       = 0,
-    parameter bit ILLEGAL   = 0
+    parameter bit ILLEGAL   = 0,
+    parameter logic [3:0][4:0][15:0] BUFS = {4{{16'(POOL_BUFS),
+                                                {4{16'(VC_BUFS)}} & 64'((65'd1 << (16 * NUM_VC)) - 65'd1)}}}
 ) (
     input logic                 clk,
     input logic                 rst_n,
@@ -36,10 +40,13 @@ module fv_upli_in_chan #(
     input logic                 beat_pool,
     input logic [NUM_PORTS-1:0] out_ready
 );
-  localparam int BUFS  = POOL_BUFS + NUM_VC * VC_BUFS;
-  localparam int DEPTH = (BUFS <= 2) ? 2 : (1 << $clog2(BUFS));
-  localparam int AW    = $clog2(DEPTH);
-  localparam int SW    = AW + 2;         // beat numbers: unique within the FIFO
+  function automatic int total_of(int p);
+    return int'(BUFS[p][0]) + int'(BUFS[p][1]) + int'(BUFS[p][2]) + int'(BUFS[p][3]) + int'(BUFS[p][4]);
+  endfunction
+  function automatic int depth_of(int p);
+    return (total_of(p) <= 2) ? 2 : (1 << $clog2(total_of(p)));
+  endfunction
+  localparam int SW    = 6;              // beat numbers: unique within the largest FIFO (16)
   typedef logic [SW-1:0] seq_t;
 
   logic init_q = 1'b1;
@@ -68,7 +75,7 @@ module fv_upli_in_chan #(
   assign illegal   = beat_vld && !has_cr && bus[beat_port][beat_cls] == '0;
 
   upli_in_chan #(.W(SW), .NUM_PORTS(NUM_PORTS), .POOL_BUFS(POOL_BUFS), .VC_BUFS(VC_BUFS), .NUM_VC(NUM_VC),
-                 .CNT_W(CNT_W)) u_dut (
+                 .CNT_W(CNT_W), .MIN_BEATS(0), .BUFS(BUFS)) u_dut (
       .clk, .rst_n, .credit_en(en_q), .beat_vld, .beat_port, .beat_vc, .beat_pool, .beat_data,
       .out_valid, .out_ready, .out_data, .cr_vld, .cr_pool, .cr_vc, .cr_num, .cr_init_done, .err);
 
@@ -103,8 +110,9 @@ module fv_upli_in_chan #(
   logic [3:0] fifo_zero;
   seq_t [NUM_PORTS-1:0] o_seq_q;
   for (genvar p = 0; p < 4; p++) begin : g_cap_p
+    localparam int DEPTH = depth_of(p);
     for (genvar c = 0; c < 5; c++) begin : g_cap
-      assign cap[p][c] = ANY ? any_q[p][c] : (c == 4) ? CNT_W'(POOL_BUFS) : ((c < NUM_VC) ? CNT_W'(VC_BUFS) : '0);
+      assign cap[p][c] = ANY ? any_q[p][c] : CNT_W'(BUFS[p][c]);
       assign bus[p][c] = (cr_vld[p] && (c == 4 ? cr_pool[p] : (!cr_pool[p] && cr_vc[p] == 2'(c))))
                          ? {1'b0, cr_num[p]} + 3'd1 : 3'd0;
       always @(posedge clk) begin
@@ -163,6 +171,8 @@ module fv_upli_in_chan #(
         p_unused : assert (!cr_vld[p] && !cr_init_done[p] && cnt_q[p] == '0);
       end
     end else begin : g_on
+      localparam int DEPTH = depth_of(p);
+      localparam int AW    = $clog2(DEPTH);
       logic [AW:0] occ;
       logic [DEPTH-1:0][SW+2:0] ent;     // {pool, vc, data}, oldest first
       assign occ = u_dut.g_port[p].u_buf.cnt_q;
@@ -220,7 +230,7 @@ module fv_upli_in_chan #(
           end
         end
         // reachability for every class with buffers: all of them occupied; a credit back after the initial release
-        if (ANY || (c == 4 ? POOL_BUFS > 0 : (c < NUM_VC && VC_BUFS > 0))) begin : g_cov
+        if (ANY || BUFS[p][c] != 0) begin : g_cov
           always @(*) begin
             if (!init_q && rst_n && !bad_q[p]) begin
               c_class_full : cover (cap[p][c] != '0 && 8'(cap[p][c]) == held);
@@ -230,7 +240,7 @@ module fv_upli_in_chan #(
         end
       end
       if (!ANY) begin : g_full
-        always @(*) if (!init_q && rst_n && !bad_q[p]) c_full : cover (occ == (AW + 1)'(BUFS));
+        always @(*) if (!init_q && rst_n && !bad_q[p]) c_full : cover (occ == (AW + 1)'(total_of(p)));
       end
     end
   end

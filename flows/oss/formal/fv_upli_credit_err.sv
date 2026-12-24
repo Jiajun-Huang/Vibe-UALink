@@ -13,7 +13,7 @@
 //             illegal beats never disturb a credit count: conservation holds for every class at all times
 // A credit returned in the same cycle as a beat counts for that beat (upli_credit_chk is stricter).
 // After a port's first error its credit counts are undefined, so they are compared only until then.
-// Buffer counts. ANY = 0: the counts come from POOL_BUFS, VC_BUFS and NUM_VC, and p_reset proves that a reset
+// Buffer counts. ANY = 0: the counts come from the table BUFS (default: POOL_BUFS, VC_BUFS and NUM_VC), and p_reset proves that a reset
 // always gives the state at_reset. ANY = 1: the counts are free constants, one per port and class, and the proof
 // starts in at_reset. Counts only enter the design through its reset value, so ANY = 1 covers every NUM_VC (a VC
 // that is not supported has count 0), every mix of pool and VC credits, and counts that differ per port and VC.
@@ -23,7 +23,9 @@ module fv_upli_credit_err #(
     parameter int NUM_VC    = 3,
     parameter int CNT_W     = 4,
     parameter int INIT_HOLD = 3,
-    parameter bit ANY       = 0
+    parameter bit ANY       = 0,
+    parameter logic [3:0][4:0][15:0] BUFS = {4{{16'(POOL_BUFS),
+                                                {4{16'(VC_BUFS)}} & 64'((65'd1 << (16 * NUM_VC)) - 65'd1)}}}
 ) (
     input logic            clk,
     input logic            rst_n,
@@ -68,7 +70,7 @@ module fv_upli_credit_err #(
   logic [3:0]                 r_free_vld, r_cr_vld, r_cr_pool, r_init_done, r_err;
   logic [3:0][1:0]            r_cr_vc, r_cr_num;
   logic [3:0][4:0][CNT_W-1:0] r_pend, r_grant;
-  upli_credit_receiver #(.POOL_BUFS(POOL_BUFS), .VC_BUFS(VC_BUFS), .NUM_VC(NUM_VC), .CNT_W(CNT_W)) u_rcv (
+  upli_credit_receiver #(.POOL_BUFS(POOL_BUFS), .VC_BUFS(VC_BUFS), .NUM_VC(NUM_VC), .CNT_W(CNT_W), .BUFS(BUFS)) u_rcv (
       .clk, .rst_n, .credit_en(r_credit_en),
       .beat_vld(r_beat_vld), .beat_port(r_beat_port), .beat_vc(r_beat_vc), .beat_pool(r_beat_pool),
       .free_vld(r_free_vld), .free_pool(r_free_pool), .free_vc(r_free_vc),
@@ -114,7 +116,7 @@ module fv_upli_credit_err #(
     end
 
     for (genvar c = 0; c < 5; c++) begin : g_c
-      assign cap[p][c] = ANY ? any_q[p][c] : (c == 4) ? CNT_W'(POOL_BUFS) : ((c < NUM_VC) ? CNT_W'(VC_BUFS) : '0);
+      assign cap[p][c] = ANY ? any_q[p][c] : CNT_W'(BUFS[p][c]);
       // credits the sender holds, counted from the wires; wide enough to see an overflow
       logic [9:0] s_cnt_q, s_avail;
       assign s_avail = s_cnt_q + ((s_cr_vld[p] && (c == 4 ? s_cr_pool[p] : (!s_cr_pool[p] && s_cr_vc[p] == 2'(c))))
@@ -190,7 +192,7 @@ module fv_upli_credit_err #(
   // ---------------------------------------------------------------- each cause is reachable on its own
   for (genvar c = 0; c < 5; c++) begin : g_cov
     localparam int P = c % 4;
-    localparam bit NONE = c == 4 ? POOL_BUFS == 0 : (c >= NUM_VC || VC_BUFS == 0);
+    localparam bit NONE = BUFS[P][c] == 0;
     always @(*) begin
       if (!init_q && rst_n) begin
         c_snd_cls : cover (sx_err_q == '0 && sx_nocred[P] && !sx_early[P] && g_p[P].s_cls == 3'(c));
