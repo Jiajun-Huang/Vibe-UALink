@@ -101,7 +101,7 @@ module ualink_dl
   logic contain, uerr_q;
 
   // ------------------------------------------------------------------ transmit core
-  logic                   tick, pk_valid, pk_take, carry, pk_msg_v, pk_msg_pop;
+  logic                   tick, pk_valid, pk_take, pk_busy, carry, pk_msg_v, pk_msg_pop;
   logic [4:0][31:0][31:0] pk_sec;
   logic [4:0][7:0]        pk_sh;
   logic [31:0]            pk_msg;
@@ -118,13 +118,14 @@ module ualink_dl
       .peer_rate, .peer_rate_v(peer_valid[0]),
       .tl_valid(tl_tx_valid), .tl_ready(tl_tx_ready), .tl_flit(tl_tx_flit), .tl_m(tl_tx_m),
       .msg_valid(pk_msg_v), .msg_dw(pk_msg), .msg_pop(pk_msg_pop),
-      .out_valid(pk_valid), .out_sec(pk_sec), .out_sh(pk_sh), .out_take(pk_take), .carry_pend(carry)
+      .out_valid(pk_valid), .out_sec(pk_sec), .out_sh(pk_sh), .out_take(pk_take), .out_busy(pk_busy),
+      .carry_pend(carry)
   );
 
   dl_tx #(.DEPTH(REPLAY)) u_tx (
       .clk, .rst_n, .flush, .pop, .pop_first, .beat, .dec,
       .dec_src, .dec_idx, .dec_hdr,
-      .stage_valid(pk_valid), .stage_sec(pk_sec), .stage_sh(pk_sh), .stage_take(pk_take),
+      .stage_valid(pk_valid), .stage_sec(pk_sec), .stage_sh(pk_sh), .stage_take(pk_take), .stage_busy(pk_busy),
       .crc_inv(poison || cpt_q || uerr_q), .flit_end, .err(tx_err)
   );
 
