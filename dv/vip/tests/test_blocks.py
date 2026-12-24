@@ -5,6 +5,7 @@ import pytest
 
 from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
 from ualink_vip import sim
+from ualink_vip.known import known_failure
 
 R = sim.ROOT
 BLOCKS = sim.Path(__file__).resolve().parent / "blocks"
