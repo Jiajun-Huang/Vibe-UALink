@@ -214,16 +214,24 @@ async def csr_irq_again(dut, chk):
     steps = (("tl_err", 0, IRQ_TL, "first TL error, port 0"), ("tl_err", 3, IRQ_TL, "another TL error of port 0"),
              ("tl_err", 10, IRQ_TL, "first TL error of port 1"), ("rs_err", 0, IRQ_RS, "first RS error, PL 0"),
              ("rs_err", 2, IRQ_RS, "first RS error of PL 1"), ("dl_res_err", 4, IRQ_RS, "resiliency error of DL 1"),
-             ("sec_stat", 0, IRQ_SEC, "first auth fail, port 0"), ("sec_stat", 16, IRQ_SEC, "first auth fail of port 1"))
+             ("sec_stat", 1, IRQ_SEC, "first auth fail, port 0"),
+             ("sec_stat", 0x1_0001, IRQ_SEC, "first auth fail of port 1"),
+             ("sec_stat", 0xFFFF, IRQ_SEC, "auth fails up to the last count"),
+             ("sec_stat", 0, IRQ_SEC, "auth fail that wraps the count to 0"),
+             ("sec_stat", 0x0005_0005, IRQ_SEC, "auth fails after the wrap"),
+             ("sec_stat", 0x0005_0000, 0, "one count cleared"), ("sec_stat", 0, 0, "UALinkSec disabled, counts cleared"))
     val = {"tl_err": 0, "rs_err": 0, "dl_res_err": 0, "sec_stat": 0}      # sec_stat: auth_fail counts first
     for pin, bit, irq, what in steps:
-        val[pin] |= 1 << bit                         # sticky at the source
+        val[pin] = bit if pin == "sec_stat" else val[pin] | 1 << bit     # counts; else sticky at the source
         getattr(dut, pin).value = val[pin]
         await ClockCycles(dut.clk, 3)
         await FallingEdge(dut.clk)
         st, line = await apb("IRQ_STATUS"), int(dut.irq.value)
         dut._log.info(f"{what}: IRQ_STATUS {st:#05x}, irq {line}")
-        if not (st & irq and line):
+        if not irq:
+            if st or line:
+                chk.fail("CSR-IRQ-1", f"{what}: false interrupt (IRQ_STATUS {st:#05x}, irq {line})")
+        elif not (st & irq and line):
             chk.fail("CSR-IRQ-1", f"{what}: no interrupt (IRQ_STATUS {st:#05x}, irq {line})")
         await apb("IRQ_STATUS", IRQ_SEC | IRQ_TL | IRQ_RS)
         if int(dut.irq.value):
