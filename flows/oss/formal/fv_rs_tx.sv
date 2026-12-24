@@ -21,7 +21,8 @@ module fv_rs_tx
     parameter int RAM_PERIOD = 2,
     parameter int RM_PERIOD  = 32,
     parameter int GROUP      = 2,
-    parameter bit GRP_ONLY   = 1'b0        // p_group alone, over whole (short) AM periods, without power down
+    parameter bit GRP_ONLY   = 1'b0,       // p_group alone, over whole (short) AM periods, without power down
+    parameter bit P_GROUP    = 1'b1        // 0: with GRP_ONLY, only the helper of p_group
 ) (
     input logic         clk,
     input logic         dp_active,
@@ -291,7 +292,7 @@ module fv_rs_tx
   if (GRP_ONLY) begin : g_pgrp
     always @(*) begin
       if (!init_q) begin
-        p_group : assert (pd_group_start == (boundary && kind == K_DATA && !grp_q));
+        if (P_GROUP) p_group : assert (pd_group_start == (boundary && kind == K_DATA && !grp_q));
         h_gbound : assert (c_q == 0 && ws_q >= 0 && ws_q < 10 && cw_q >= 0 && cw_q < AM_PERIOD
                            && int'(u_dut.ws_q) == ws_q && int'(u_dut.cw_q) == cw_q && u_dut.act_q == act_q
                            && !u_dut.pwr_cmd_q && !cmd_q && !u_dut.uerr_q && !ue_q && !pwr_q && !u_dut.pwr_q

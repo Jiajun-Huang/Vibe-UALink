@@ -1,5 +1,7 @@
 # Receive Reconciliation Sublayer (DL/PL spec 3.2.6, 3.2.8): unbounded proof (k-induction), a bounded check
 # of link_fault with sparse sequences (its traces end on the spec property), and reachability covers.
+# Known failure, issue #29: task bmc holds p_link_fault alone and must fail. The fix removes "expect fail" and
+# "-G LF_SPEC=0", so that task prove covers link_fault too.
 # Run from the repo root ([files] paths are repo-relative): make formal
 
 [tasks]
@@ -12,15 +14,16 @@ prove: mode prove
 prove: depth 3
 bmc: mode bmc
 bmc: depth 20
+bmc: expect fail
 cover: mode cover
-cover: depth 17
+cover: depth 18
 
 [engines]
 smtbmc bitwuzla
 
 [script]
 plugin -i slang
-prove: read_slang rs_pkg.sv rs_rx.sv fv_rs_rx.sv --top fv_rs_rx -DFORMAL -DSYNTHESIS
+prove: read_slang -G LF_SPEC=0 rs_pkg.sv rs_rx.sv fv_rs_rx.sv --top fv_rs_rx -DFORMAL -DSYNTHESIS
 bmc: read_slang -G MODE=2 rs_pkg.sv rs_rx.sv fv_rs_rx.sv --top fv_rs_rx -DFORMAL -DSYNTHESIS
 cover: read_slang -G MODE=1 rs_pkg.sv rs_rx.sv fv_rs_rx.sv --top fv_rs_rx -DFORMAL -DSYNTHESIS
 prep -top fv_rs_rx

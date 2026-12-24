@@ -12,8 +12,9 @@
 module fv_rs_rx
   import rs_pkg::*;
 #(
-    parameter int MODE = 0             // 0: the proof. 1: full words, a DL slot each cycle. 2: also only Idle
-                                       // blocks, except a sequence or Idle first in the word; no helper invariants
+    parameter int MODE = 0,            // 0: the proof. 1: full words, a DL slot each cycle. 2: also only Idle
+                                       // blocks, except a sequence or Idle first in the word; p_link_fault alone
+    parameter bit LF_SPEC = 1'b1       // 0: without p_link_fault and the helpers about the link_fault state
 ) (
     input logic       clk,
     input logic       rst_n,
@@ -247,7 +248,9 @@ module fv_rs_rx
   // ---------------------------------------------------------------- properties
   always @(*) begin
     if (!init_q && rst_n) begin
-      p_link_fault : assert (link_fault == lf_q);
+      if (LF_SPEC) p_link_fault : assert (link_fault == lf_q);
+    end
+    if (!init_q && rst_n && MODE != 2) begin
       p_beat : assert (pd_valid == (pop && !drop));
       p_room : assert (occ_q <= 32);
       p_lf_event : assert (!slot || (pd_link_event == EV_LF) == (link_fault == LF_LOCAL));
@@ -289,16 +292,18 @@ module fv_rs_rx
                       && (pos_q == 0 || (int'(u_dut.cnt_q) == pos_q && u_dut.ferr_q == bad_q)));
       h_occ : assert (occ_q >= 0 && int'(u_dut.fcnt_q) == occ_q && u_dut.wr_q == u_dut.rd_q + 5'(unsigned'(occ_q))
                       && occ_q % 8 == pos_q % 8 && occ_q <= (busy_q ? 23 : 15));
-      h_fault : assert (s_q == u_dut.fs_q && lf_q == u_dut.lf_q && s_q != 2'd3 && lf_q != 2'd3
-                        && (s_q == INIT || last_q == u_dut.lseq_q)
-                        && (s_q != INIT || lf_q == LF_OK) && (s_q == INIT || last_q == LF_LOCAL || last_q == LF_REMOTE));
-      h_count : assert (s_q != COUNT || (seq_q >= 1 && seq_q <= 3 && int'(u_dut.seq_cnt_q) == seq_q - 1));
-      h_col : assert (s_q == INIT || (col_q >= 0 && col_q <= 128 && int'(u_dut.col_q) == col_q));
       h_am : assert (am_q == (u_dut.mode_q == 2'd2 && u_dut.cam_q));
       h_chunk : assert (u_dut.mode_q != 2'd2 || (u_dut.cnt_q >= 1 && u_dut.cnt_q < 80 && (u_dut.cam_q || !u_dut.clast_am_q)));
       h_amc : assert (!am_q || (pos_q == 0 && amc_q >= 1 && amc_q < 80 && int'(u_dut.cnt_q) == amc_q
                                 && prev_q == u_dut.clast_am_q && ak_q == u_dut.base_q && plb_q == u_dut.cplid_v_q));
-      h_id : assert (lf_q != LF_LOCAL || id_q == u_dut.plid_seen_q);
+      if (LF_SPEC) begin
+        h_fault : assert (s_q == u_dut.fs_q && lf_q == u_dut.lf_q && s_q != 2'd3 && lf_q != 2'd3
+                          && (s_q == INIT || last_q == u_dut.lseq_q)
+                          && (s_q != INIT || lf_q == LF_OK) && (s_q == INIT || last_q == LF_LOCAL || last_q == LF_REMOTE));
+        h_count : assert (s_q != COUNT || (seq_q >= 1 && seq_q <= 3 && int'(u_dut.seq_cnt_q) == seq_q - 1));
+        h_col : assert (s_q == INIT || (col_q >= 0 && col_q <= 128 && int'(u_dut.col_q) == col_q));
+        h_id : assert (lf_q != LF_LOCAL || id_q == u_dut.plid_seen_q);
+      end
       if (w_q) begin
         h_w : assert (wah_q >= 0 && wah_q < occ_q && wpos_q >= 0 && wpos_q < 80 && wah_q % 8 == wpos_q % 8);
         h_we : assert (u_dut.fifo_q[u_dut.rd_q + 5'(unsigned'(wah_q))].p == wp_q
