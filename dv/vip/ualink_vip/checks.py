@@ -64,6 +64,7 @@ RULES = {
     "DL-SEQ-1": ("DL 2.6.6.1", "flit sequence numbers and Ack/ReplayReq sequence numbers are in 1..511 (never 0)"),
     "DL-PACE-1": ("DL 2.4.2.2, 2.5", "a port admits TL flits at the peer's TL rate, normalised to the port's width, not faster"),
     "DL-RESIL-1": ("DL 2.7.1", "Link Resiliency sub state machine transitions and the replay logic reset they cause"),
+    "DL-RESIL-2": ("DL 2.6.6.11", "after an unfold, flits created at the folded width are replayed at the folded rate"),
     "DLPL-1": ("DL App. B", "DL-PL interface: a flit starts only between flits and is 10 beats long"),
     # TL: every TL flit unpacked from a transmitted DL flit (ualink.tl model)
     "TL-FLIT-1": ("5.1-5.9, 8.5", "every TL flit obeys half-flit sequencing, field layout, cache, rate, FC-OR and auth rules"),
