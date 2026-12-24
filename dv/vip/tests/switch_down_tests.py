@@ -28,6 +28,7 @@ from ualink_vip.sys.station import regions
 from ualink_vip.sys.switch import PERM
 
 OUTAGE = 4000                       # cycles of Local Fault at the switch's receiver; the DL Up fault delay is 800
+FOREVER = 1 << 40
 WATCHDOG = 40000
 FAULT = os.environ.get("NO_FAULT", "0") == "0"          # NO_FAULT=1: control run, the link stays up
 OWN = 8                             # the group of accelerators 2 and 3
@@ -55,10 +56,18 @@ class DownTest(SwitchTest):
         """Both ends of the link of accelerator 0 are up."""
         return self.ctl.sig("a0", "link_up") & self.ctl.sig(f"s{PERM[0]}", "link_up") & 1
 
-    async def link_down(self):
-        self.ctl.link.cfg.lf.append((f"s{PERM[0]}", 0, self.ctl.cyc + 20, OUTAGE))
+    async def link_down(self, slots=OUTAGE):
+        self.fault = (f"s{PERM[0]}", 0, self.ctl.cyc + 20, slots)
+        self.ctl.link.cfg.lf.append(self.fault)
         await self.until(lambda: not (self.ctl.sig("a0", "link_up") | self.ctl.sig(f"s{PERM[0]}", "link_up")) & 1,
                          OUTAGE, "the link did not go down")
+
+    async def end_fault(self):
+        """End a Local Fault that has no end of its own."""
+        side, port, t0, _ = self.fault
+        lf = self.ctl.link.cfg.lf
+        lf[lf.index(self.fault)] = (side, port, t0, self.ctl.cyc - t0)
+        await self.until(self.port0, 20000, "the link did not come back")
 
     def drv(self, k):
         return self.env.agent(f"a{k}_o").driver
@@ -166,6 +175,11 @@ class CollDownTest(DownTest):
         key = (self.sc.ids[k], 0)
         return all(c["addr"] in self.env.world.st_seen[key] for c in self.env.world.checks[key])
 
+    def sent_to_0(self):
+        """The engine hands a Request for accelerator 0 to the crossbar."""
+        eng = cocotb.top.u_sw.u_bc if self.BC_ON else cocotb.top.u_sw.u_inc
+        return int(eng.rq_out_valid.value) and int(eng.rq_out_ready.value) and int(eng.rq_out_dst.value) == PERM[0]
+
     async def run_phase(self):
         self.raise_objection()
         try:
@@ -174,8 +188,16 @@ class CollDownTest(DownTest):
             sw.inc_groups = self.restore
         dut = cocotb.top
         if FAULT:
-            await self.link_down()
+            await self.link_down(FOREVER)
         cocotb.start_soon(self.coll_seq(1, 5, 4, SEED * 7).start(self.seqr(1)))
+        if FAULT:                                       # the outage lasts until a Request of the engine is lost in it
+            await self.until(self.sent_to_0, 20000, "the engine sent nothing to accelerator 0")
+            assert not self.port0(), "the link is up"
+            self.logger.info(f"first Request of the engine to accelerator 0 at cycle {self.ctl.cyc}, link down")
+            await ClockCycles(dut.clk, 500)
+            await FallingEdge(dut.clk)
+            await self.end_fault()
+            self.logger.info(f"link up again at cycle {self.ctl.cyc}")
         await ClockCycles(dut.clk, 1500)
         await FallingEdge(dut.clk)
         assert not FAULT or self.open(1) or not self.done(1), "accelerator 1 got its Responses: nothing was lost"
