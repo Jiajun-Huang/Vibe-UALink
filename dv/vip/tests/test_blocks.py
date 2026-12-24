@@ -390,7 +390,7 @@ def test_upli_in_chan_unsupported_vcs(num_vc, row, ok):
 
 @pytest.mark.parametrize("top", ["ualink_station", "ualink_station_rs", "ualink_station_phy", "ualink_accel"])
 def test_upli_bufs_reach_every_channel(top):
-    """Each table goes through every top to its own channel: at the limit it elaborates, one credit less does not."""
+    """Each table goes through every top to its own channel: at the limit it elaborates, below it does not."""
     from srcs import accel_src
     srcs = [s for s in accel_src() if "/tb/" not in str(s)]
     full = {ch: [[n, n, n, n, 0]] * 4 for ch, n in NEED.items()}
@@ -399,9 +399,13 @@ def test_upli_bufs_reach_every_channel(top):
     want = []
     for i, (ch, n) in enumerate(NEED.items()):                 # a different port and VC per channel
         cap = [list(x) for x in full[ch]]
-        cap[i][3 - i] = n - 1
+        if n > 1:
+            cap[i][3 - i] = n - 1
+            want.append(f"port {i} has fewer than MIN_BEATS credits for VC {3 - i}")
+        else:                                                  # one VC without credits would be legal (2.6)
+            cap[i] = [0] * 5
+            want.append(f"port {i} has no credits")
         par[f"UPLI_{ch.upper()}_BUFS"] = sv_bufs(cap)
-        want.append(f"port {i} has fewer than MIN_BEATS credits for VC {3 - i}")
     err = elab_errors(top, srcs, NUM_PORTS=4, **par)
     assert len(err) == 4 and all(any(w in e for e in err) for w in want), err
 
