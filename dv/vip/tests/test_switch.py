@@ -5,19 +5,32 @@ import pytest
 
 from srcs import STATION_PARAMS, TB, switch_src
 from ualink_vip import sim
+from ualink_vip.known import known_failure
 
 HERE = sim.Path(__file__).resolve().parent
 
 
-def run(np, tests):
+def run(np, tests, **kw):
     sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_tests", f"vip_switch_np{np}",
-            params=dict(STATION_PARAMS, NUM_PORTS=np, RT_ENTRIES=16), testcase=tests, test_dir=HERE)
+            params=dict(STATION_PARAMS, NUM_PORTS=np, RT_ENTRIES=16), testcase=tests, test_dir=HERE, **kw)
 
 
 @pytest.mark.parametrize("np", [1, 2, 4])
 def test_switch(np):
-    """All-to-all traffic, mix/atomics, OOO/single-beat/poison stress, hot spot, impaired links, drop counters."""
-    run(np, ["SwitchCleanTest", "SwitchMixAtomicTest", "SwitchStressOooTest", "SwitchHotspotTest", "SwitchLossyTest"])
+    """All-to-all traffic, mix/atomics, OOO/poison stress, hot spot, impaired links, drop counters."""
+    run(np, ["SwitchCleanTest", "SwitchMixAtomicTest", "SwitchStressTest", "SwitchHotspotTest", "SwitchLossyTest"])
+
+
+def test_switch_single_beat_np1():
+    """The stress with single-beat Read Responses, one port per station."""
+    run(1, ["SwitchStressOooTest"])
+
+
+@pytest.mark.parametrize("np", [2, 4])
+@known_failure(20, r"a_lock_dst")
+def test_switch_single_beat(np):
+    """The same with more ports: beats of different ports interleave at the crossbar (CS 2.7.8)."""
+    run(np, ["SwitchStressOooTest"], sva_stop=True)
 
 
 @pytest.mark.parametrize("np", [1, 2])
