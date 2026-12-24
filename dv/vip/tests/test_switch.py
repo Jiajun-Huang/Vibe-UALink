@@ -5,7 +5,6 @@ import pytest
 
 from srcs import STATION_PARAMS, TB, switch_src
 from ualink_vip import sim
-from ualink_vip.known import known_failure
 
 HERE = sim.Path(__file__).resolve().parent
 
@@ -27,7 +26,6 @@ def test_switch_stress_single_beat_np1():
 
 
 @pytest.mark.parametrize("np", [2, 4])
-@known_failure(20, r"a_lock_dst")
 def test_switch_stress_single_beat(np):
     """The same with more ports."""
     run(np, ["SwitchStressOooTest"], sva_stop=True)

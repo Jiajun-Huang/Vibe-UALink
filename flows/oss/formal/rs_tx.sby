@@ -1,6 +1,4 @@
 # Transmit Reconciliation Sublayer (DL/PL spec 3.2 - 3.3.7): unbounded proof (k-induction)
-# Known failure, issue #30: task group must fail, by p_group: group_h proves the only other property in it.
-# The fix removes "expect fail".
 # Run from the repo root ([files] paths are repo-relative): make formal
 
 [tasks]
@@ -13,7 +11,6 @@ group_h pdr
 prove: mode prove
 prove: depth 12
 pdr: mode prove
-group: expect fail
 
 [engines]
 pdr: abc pdr

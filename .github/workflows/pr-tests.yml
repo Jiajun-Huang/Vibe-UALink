@@ -1,5 +1,5 @@
 # Runs on every PR to main: lint, model tests and all block tests, which include the test of every
-# fixed bug. The station, accelerator, PHY, switch and formal runs are too long for this and stay local.
+# fixed bug. The station, accelerator, PHY, switch and formal runs are too long for this: see nightly.yml.
 # Branch protection requires only the job "pr-tests".
 name: PR tests
 on:

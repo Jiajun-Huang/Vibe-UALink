@@ -240,7 +240,7 @@ registers:
       - {name: ras_drop, lsb: 0, width: 4, access: ro, src: "ras_stat.drop", desc: "TL Drop Mode per port"}
       - {name: ras_link_down, lsb: 4, width: 4, access: ro, src: "ras_stat.link_down", desc: "Link Down error per port"}
       - {name: ras_iso_sent, lsb: 8, width: 4, access: ro, src: "ras_stat.iso_sent", desc: "ISOLATE delivered per port"}
-      - {name: ras_ctl_err, lsb: 12, width: 1, access: ro, src: "ras_stat.ctl_err", desc: "UPLI Control Error"}
+      - {name: ras_ctl_err, lsb: 12, width: 1, access: ro, src: "ras_stat.ctl_err", desc: "UPLI Control Error or TL Rx error"}
       - {name: ras_poison, lsb: 13, width: 1, access: ro, src: "ras_stat.poison", desc: "UPLI Data Error (poisoned)"}
       - {name: ras_first_vld, lsb: 16, width: 1, access: ro, src: "ras_stat.first_vld"}
       - {name: ras_first_type, lsb: 17, width: 1, access: ro, src: "ras_stat.first_type", desc: "0 Link Down, 1 Control Error"}

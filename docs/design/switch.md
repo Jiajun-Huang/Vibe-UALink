@@ -18,8 +18,8 @@ ualink_switch #(NUM_STATIONS, NUM_PORTS, RT_ENTRIES, TL_*, DL_*)       rtl/switc
 
 The switch core talks to each port's TL through valid/ready channels, the "suitable vendor-defined
 interface" of 9.1. The UPLI behaviours it must keep are kept: a write's data beats follow its request
-contiguously on the egress, the beats of a read response stay contiguous, and PortID is regenerated per port
-(2.4).
+contiguously on the egress, the beats of a multi-beat read response stay contiguous, and PortID is regenerated
+per port (2.4). A single-beat-mode beat (NumBeats = 0, 2.7.8) is a packet of its own.
 
 ## 2. Requirements and how they are met
 
