@@ -140,6 +140,12 @@ class SwitchStressOooTest(SwitchTest):
 
 
 @pyuvm.test()
+class SwitchStressTest(SwitchStressOooTest):
+    """SwitchStressOooTest with multi-beat Read Responses only."""
+    SC = {**SwitchStressOooTest.SC, "comp_kw": {**SwitchStressOooTest.SC["comp_kw"], "rd_single_beat": 0.0}}
+
+
+@pyuvm.test()
 class SwitchHotspotTest(SwitchTest):
     """Every accelerator sends only to accelerator 2: one egress per plane takes all the requests (arbitration
     fairness, packet locking, TL credit back-pressure through the switch), all responses leave it."""
