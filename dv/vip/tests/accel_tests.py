@@ -257,17 +257,30 @@ class AccelSecTest(AccelTest):
     INIT = {s: sec_init(s) for s in "ab"}
     DEV_IDS = IDS
     SC = dict(sec=False, start_at=1000)
+    SWAP_AT = 4000 * NP
+    # A swap waits for the KeyDerive flow that is open and then needs one of its own. A flow took up to about 3600
+    # cycles on this link (three Request / Response round trips with symbol errors): two flows, times two as margin.
+    SWAP_MAX = 2 * 2 * 3600
 
     def link_cfg(self):
         return RsPlCfg(p_sym=0.1, latency=2)
 
     def scenario(self):
-        self.ctl.hooks.append(Swap(self, 4000 * NP))
+        self.ctl.hooks.append(Swap(self, self.SWAP_AT))
+
+    async def swap_end(self, s):
+        """Firmware polls SEC_STATUS until no port of station s has a swap in progress: the traffic can end first."""
+        while active := field((await self.fw[s].rd("SEC_STATUS"))[0], "sec_swap_active"):
+            if self.ctl.cyc > self.SWAP_AT + self.SWAP_MAX:
+                self.chk.fail("SYS-SEC-1", f"{s}: key swap stuck: still active (ports {active:#b}) {self.SWAP_MAX} "
+                                           "cycles after the request")
+                return
 
     async def finish(self):
         for s in "ab":
             fw = self.fw[s]
             exp = lambda c, m: c or self.chk.fail("SYS-SEC-1", f"{s}: {m}")  # noqa: E731
+            await self.swap_end(s)
             v, _ = await fw.rd("SEC_STATUS")
             exp(field(v, "sec_ready") == ALL and field(v, "sec_failed") == 0 and field(v, "sec_err") == 0,
                 f"SEC_STATUS {v:#x}")
