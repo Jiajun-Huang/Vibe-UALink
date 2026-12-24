@@ -29,10 +29,10 @@ def _pack_fc_pool(req_cmd=0, rsp_cmd=0, req_data=0, rsp_data=0) -> int:
 
 
 def _pack_fc_add_all(req_cmd=8, rsp_cmd=8, req_data=16, rsp_data=16) -> int:
-    # tl_fc_add_t: [4 classes][5 keys][6 bits]; key 0 = pool
+    # tl_fc_add_t: [4 classes][5 keys][5 bits]; key 0 = pool
     v = 0
     for c, n in enumerate((req_cmd, rsp_cmd, req_data, rsp_data)):
-        v |= (n & 0x3F) << ((c * 5 + 0) * 6)
+        v |= (n & 0x1F) << ((c * 5 + 0) * 5)
     return v
 
 

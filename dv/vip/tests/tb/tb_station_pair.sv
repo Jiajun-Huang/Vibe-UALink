@@ -9,6 +9,7 @@ module tb_station_pair
     parameter int UPLI_RD_POOL   = 4,
     parameter int UPLI_WR_POOL   = 2,
     parameter int UPLI_VC        = 1,
+    parameter int UPLI_NUM_VC    = 4,
     parameter int TL_REQ_Q       = 4,
     parameter int TL_RSP_Q       = 4,
     parameter int TL_REQ_DATA    = 8,
@@ -45,7 +46,7 @@ module tb_station_pair
   sec_cfg_pkg::sec_cfg_t P``_sec_cfg; \
   sec_cfg_pkg::sec_stat_t P``_sec_stat; \
   ualink_station #( \
-      .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(4), \
+      .NUM_PORTS(NUM_PORTS), .UPLI_NUM_VC(UPLI_NUM_VC), \
       .UPLI_REQ_POOL(UPLI_REQ_POOL), .UPLI_REQ_VC(UPLI_VC), .UPLI_ORIG_POOL(UPLI_ORIG_POOL), .UPLI_ORIG_VC(UPLI_VC), \
       .UPLI_RD_POOL(UPLI_RD_POOL), .UPLI_RD_VC(UPLI_VC), .UPLI_WR_POOL(UPLI_WR_POOL), .UPLI_WR_VC(UPLI_VC), \
       .TL_REQ_Q(TL_REQ_Q), .TL_RSP_Q(TL_RSP_Q), .TL_REQ_DATA(TL_REQ_DATA), .TL_RSP_DATA(TL_RSP_DATA), \
