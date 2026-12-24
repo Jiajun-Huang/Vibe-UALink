@@ -1,0 +1,369 @@
+# TL receive, flits to UPLI beats (CS 5.1, 5.5, 5.8, 5.9): unbounded proof (induction) and reachability covers.
+# Run from the repo root ([files] paths are repo-relative): make formal
+
+[tasks]
+err prv err plain
+dec prv dec plain
+seq prv seq plain
+size prv size plain
+sum prv sum plain
+rsp prv rsp plain
+seg0 prv seg0 plain
+seg1 prv seg1 plain
+seg2 prv seg2 plain
+seg3 prv seg3 plain
+num0 prv num0 plain
+num1 prv num1 plain
+num2 prv num2 plain
+num3 prv num3 plain
+bound0 prv bound0 plain
+bound1 prv bound1 plain
+bound2 prv bound2 plain
+bound3 prv bound3 plain
+walk prv walk plain
+walk0 prv walk0 plain
+walk1 prv walk1 plain
+walk2 prv walk2 plain
+walk3 prv walk3 plain
+walk4 prv walk4 plain
+walk5 prv walk5 plain
+walk6 prv walk6 plain
+walk7 prv walk7 plain
+none prv none plain
+head prv head plain
+ahead_l prv ahead_l plain
+ahead_u prv ahead_u plain
+hdr prv hdr plain
+item_s prv item_s plain
+item_o prv item_o plain
+item_b prv item_b plain
+data prv data plain
+queue0 prv queue0 plain
+queue1 prv queue1 plain
+queue2 prv queue2 plain
+queue3 prv queue3 plain
+rdq prv rdq plain
+out prv out plain
+credit prv credit plain
+fc prv fc plain
+link prv link plain
+err_auth prv err auth
+dec_auth prv dec auth
+seq_auth prv seq auth
+size_auth prv size auth
+sum_auth prv sum auth
+rsp_auth prv rsp auth
+seg0_auth prv seg0 auth
+seg1_auth prv seg1 auth
+seg2_auth prv seg2 auth
+seg3_auth prv seg3 auth
+num0_auth prv num0 auth
+num1_auth prv num1 auth
+num2_auth prv num2 auth
+num3_auth prv num3 auth
+bound0_auth prv bound0 auth
+bound1_auth prv bound1 auth
+bound2_auth prv bound2 auth
+bound3_auth prv bound3 auth
+walk_auth prv walk auth
+walk0_auth prv walk0 auth
+walk1_auth prv walk1 auth
+walk2_auth prv walk2 auth
+walk3_auth prv walk3 auth
+walk4_auth prv walk4 auth
+walk5_auth prv walk5 auth
+walk6_auth prv walk6 auth
+walk7_auth prv walk7 auth
+none_auth prv none auth
+head_auth prv head auth
+ahead_l_auth prv ahead_l auth
+ahead_u_auth prv ahead_u auth
+hdr_auth prv hdr auth
+item_s_auth prv item_s auth
+item_o_auth prv item_o auth
+item_b_auth prv item_b auth
+data_auth prv data auth
+queue0_auth prv queue0 auth
+queue1_auth prv queue1 auth
+queue2_auth prv queue2 auth
+queue3_auth prv queue3 auth
+rdq_auth prv rdq auth
+out_auth prv out auth
+credit_auth prv credit auth
+fc_auth prv fc auth
+link_auth prv link auth
+cover plain
+
+[options]
+prv: mode prove
+prv: depth 1
+cover: mode cover
+cover: depth 12
+cover: vcd off
+
+[engines]
+smtbmc bitwuzla
+
+[script]
+plugin -i slang
+plain: read_slang ualink_pkg.sv ualink_fifo.sv ualink_mfifo.sv tl_rx.sv fv_tl_rx.sv --top fv_tl_rx -DFORMAL -DSYNTHESIS
+auth: read_slang -G AUTH=1 -G CACHE_BY_SRC=1 ualink_pkg.sv ualink_fifo.sv ualink_mfifo.sv tl_rx.sv fv_tl_rx.sv --top fv_tl_rx -DFORMAL -DSYNTHESIS
+hierarchy -top fv_tl_rx
+proc
+flatten
+# temporaries of the decode loop that tl_rx assigns only on the paths that use them read as combinational loops:
+# leave their old values free (more behaviours, so a proof still holds)
+cutpoint w:u_dut.$*.li w:u_dut.$*.key w:u_dut.$*.cnt w:u_dut.$*.raw w:u_dut.$*.cmd w:u_dut.$*.nb w:u_dut.$*.row w:u_dut.$*.hit w:u_dut.$*.hi w:u_dut.$*.kind w:u_dut.$*.u w:u_dut.$*.fc w:u_dut.$*.rs w:u_dut.$*.cr w:u_dut.$*.ur
+# The other groups need only what group dec proves about the two decoders: cut them there, their outputs are then free
+# except for that
+seq: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+size: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+sum: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+rsp: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+seg0: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+seg1: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+seg2: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+seg3: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+num0: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+num1: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+num2: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+num3: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+bound0: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+bound1: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+bound2: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+bound3: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk0: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk1: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk2: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk3: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk4: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk5: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk6: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+walk7: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+none: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+head: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+ahead_l: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+ahead_u: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+hdr: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+item_s: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+item_o: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+item_b: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+data: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+queue0: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+queue1: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+queue2: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+queue3: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+rdq: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+out: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+credit: cutpoint w:it w:iv w:ihit w:legal w:u_dut.q_req_v w:u_dut.q_req w:u_dut.q_rsp_v w:u_dut.q_rsp w:u_dut.q_seg_v w:u_dut.q_seg w:u_dut.d_hfs w:u_dut.d_nreq w:u_dut.d_nrsp
+prep -top fv_tl_rx -run begin:check
+# The assertions are one invariant, proven in groups with a strict order (the order of the tasks). Each task proves
+# its group in a cycle, assuming the earlier groups it needs in the same cycle (now), and itself and the later groups
+# it needs only in the cycle before (dep). Together the tasks are one induction step for all of them.
+prv: select -set all t:$check r:FLAVOR=assert %i
+prv: select -set err c:p_err c:*.p_err c:p_poison c:*.p_poison
+prv: select -set dec c:h_dec_v c:*.h_dec_v c:h_dec_seg c:*.h_dec_seg c:h_dec_req c:*.h_dec_req c:h_dec_rsp c:*.h_dec_rsp c:h_dec_n c:*.h_dec_n c:h_it c:*.h_it c:h_it_req c:*.h_it_req c:h_it_rsp c:*.h_it_rsp c:h_cache c:*.h_cache
+prv: select -set seq c:h_flit c:*.h_flit c:h_flit_d c:*.h_flit_d c:h_pend c:*.h_pend c:h_cnt c:*.h_cnt c:h_max c:*.h_max c:h_ptr c:*.h_ptr
+prv: select -set size c:h_max_s c:*.h_max_s
+prv: select -set sum c:h_sum c:*.h_sum c:h_sum_m c:*.h_sum_m c:h_first c:*.h_first
+prv: select -set rsp c:h_rsp_link c:*.h_rsp_link c:h_rsp c:*.h_rsp
+prv: select -set seg0 c:g_se?0?.h_seg c:g_se?1?.h_seg c:g_se?2?.h_seg c:g_se?3?.h_seg c:g_se?0?.h_seg_[hor] c:g_se?1?.h_seg_[hor] c:g_se?2?.h_seg_[hor] c:g_se?3?.h_seg_[hor]
+prv: select -set seg1 c:g_se?4?.h_seg c:g_se?5?.h_seg c:g_se?6?.h_seg c:g_se?7?.h_seg c:g_se?4?.h_seg_[hor] c:g_se?5?.h_seg_[hor] c:g_se?6?.h_seg_[hor] c:g_se?7?.h_seg_[hor]
+prv: select -set seg2 c:g_se?8?.h_seg c:g_se?9?.h_seg c:g_se?10?.h_seg c:g_se?11?.h_seg c:g_se?8?.h_seg_[hor] c:g_se?9?.h_seg_[hor] c:g_se?10?.h_seg_[hor] c:g_se?11?.h_seg_[hor]
+prv: select -set seg3 c:g_se?12?.h_seg c:g_se?13?.h_seg c:g_se?14?.h_seg c:g_se?15?.h_seg c:g_se?12?.h_seg_[hor] c:g_se?13?.h_seg_[hor] c:g_se?14?.h_seg_[hor] c:g_se?15?.h_seg_[hor]
+prv: select -set num0 c:g_se?0?.h_seg_n c:g_se?1?.h_seg_n c:g_se?2?.h_seg_n c:g_se?3?.h_seg_n
+prv: select -set num1 c:g_se?4?.h_seg_n c:g_se?5?.h_seg_n c:g_se?6?.h_seg_n c:g_se?7?.h_seg_n
+prv: select -set num2 c:g_se?8?.h_seg_n c:g_se?9?.h_seg_n c:g_se?10?.h_seg_n c:g_se?11?.h_seg_n
+prv: select -set num3 c:g_se?12?.h_seg_n c:g_se?13?.h_seg_n c:g_se?14?.h_seg_n c:g_se?15?.h_seg_n
+prv: select -set bound0 c:g_se?0?.h_seg_b c:g_se?1?.h_seg_b c:g_se?2?.h_seg_b c:g_se?3?.h_seg_b
+prv: select -set bound1 c:g_se?4?.h_seg_b c:g_se?5?.h_seg_b c:g_se?6?.h_seg_b c:g_se?7?.h_seg_b
+prv: select -set bound2 c:g_se?8?.h_seg_b c:g_se?9?.h_seg_b c:g_se?10?.h_seg_b c:g_se?11?.h_seg_b
+prv: select -set bound3 c:g_se?12?.h_seg_b c:g_se?13?.h_seg_b c:g_se?14?.h_seg_b c:g_se?15?.h_seg_b
+prv: select -set walk c:h_walk c:*.h_walk
+prv: select -set walk0 c:g_wk?0?.h_wk* c:g_wk?1?.h_wk*
+prv: select -set walk1 c:g_wk?2?.h_wk* c:g_wk?3?.h_wk*
+prv: select -set walk2 c:g_wk?4?.h_wk* c:g_wk?5?.h_wk*
+prv: select -set walk3 c:g_wk?6?.h_wk* c:g_wk?7?.h_wk*
+prv: select -set walk4 c:g_wk?8?.h_wk* c:g_wk?9?.h_wk*
+prv: select -set walk5 c:g_wk?10?.h_wk* c:g_wk?11?.h_wk*
+prv: select -set walk6 c:g_wk?12?.h_wk* c:g_wk?13?.h_wk*
+prv: select -set walk7 c:g_wk?14?.h_wk* c:g_wk?15?.h_wk*
+prv: select -set none c:h_walk_none c:*.h_walk_none
+prv: select -set head c:h_head c:*.h_head
+prv: select -set ahead_l c:h_w_ahead_l c:*.h_w_ahead_l
+prv: select -set ahead_u c:h_w_ahead_u c:*.h_w_ahead_u
+prv: select -set hdr c:h_w c:*.h_w c:h_w_rsp c:*.h_w_rsp c:h_w_req c:*.h_w_req c:h_w_hdr c:*.h_w_hdr
+prv: select -set item_s c:h_w_seg c:*.h_w_seg c:h_w_seg_d c:*.h_w_seg_d
+prv: select -set item_o c:h_w_out c:*.h_w_out
+prv: select -set item_b c:h_w_pushed c:*.h_w_pushed c:h_w_bdone c:*.h_w_bdone
+prv: select -set data c:h_w_wait c:*.h_w_wait c:h_w_dq c:*.h_w_dq c:h_w_walked c:*.h_w_walked c:h_w_order c:*.h_w_order c:h_w_stage c:*.h_w_stage
+prv: select -set queue0 c:g_oe?0?.h_oe* c:g_oe?1?.h_oe*
+prv: select -set queue1 c:g_oe?2?.h_oe* c:g_oe?3?.h_oe*
+prv: select -set queue2 c:g_oe?4?.h_oe* c:g_oe?5?.h_oe*
+prv: select -set queue3 c:g_oe?6?.h_oe* c:g_oe?7?.h_oe*
+prv: select -set rdq c:h_re c:*.h_re
+prv: select -set out c:p_req c:*.p_req c:p_wrrsp c:*.p_wrrsp c:p_wrrsp_f c:*.p_wrrsp_f c:p_rdrsp c:*.p_rdrsp c:p_rdrsp_f c:*.p_rdrsp_f c:p_rdrsp_pos c:*.p_rdrsp_pos c:p_orig c:*.p_orig c:p_data_wr c:*.p_data_wr c:p_data_rd c:*.p_data_rd c:p_none c:*.p_none
+prv: select -set credit c:p_cr_num c:*.p_cr_num c:p_cr_key c:*.p_cr_key
+prv: select -set fc c:p_msg c:*.p_msg c:p_fc c:*.p_fc
+prv: select -set link c:h_rate c:*.h_rate c:h_cval c:*.h_cval
+prv: select -set dv c:h_dec_v c:*.h_dec_v c:h_dec_seg c:*.h_dec_seg c:h_dec_n c:*.h_dec_n c:h_it c:*.h_it
+prv: select -set ls c:h_seg c:*.h_seg
+prv: select -set lb c:h_seg_n c:*.h_seg_n c:h_seg_b c:*.h_seg_b
+prv: select -set lh c:h_seg_h c:*.h_seg_h
+prv: select -set lo c:h_seg_o c:*.h_seg_o
+prv: select -set lr c:h_seg_r c:*.h_seg_r
+prv: select -set none_yet c:no_such_cell
+# every assertion is in a group
+prv: select -assert-none @all @err %d @dec %d @seq %d @size %d @sum %d @rsp %d @seg0 %d @seg1 %d @seg2 %d @seg3 %d @num0 %d @num1 %d @num2 %d @num3 %d @bound0 %d @bound1 %d @bound2 %d @bound3 %d @walk %d @walk0 %d @walk1 %d @walk2 %d @walk3 %d @walk4 %d @walk5 %d @walk6 %d @walk7 %d @none %d @head %d @ahead_l %d @ahead_u %d @hdr %d @item_s %d @item_o %d @item_b %d @data %d @queue0 %d @queue1 %d @queue2 %d @queue3 %d @rdq %d @out %d @credit %d @fc %d @link %d
+err: select -set grp @err
+err: select -set now @none_yet
+err: select -set dep @hdr @item_s @item_o @item_b @data @link @dec @seq @size @seg0 @seg1 @seg2 @seg3 @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+dec: select -set grp @dec
+dec: select -set now @err
+dec: select -set dep @seq
+seq: select -set grp @seq
+seq: select -set now @err @dec
+seq: select -set dep @rsp @seg0 @seg1 @seg2 @seg3 @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @size
+size: select -set grp @size
+size: select -set now @err @dv @seq
+size: select -set dep @sum @ls @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @head
+sum: select -set grp @sum
+sum: select -set now @err @dec @seq
+sum: select -set dep @none_yet
+rsp: select -set grp @rsp
+rsp: select -set now @err @dec @seq
+rsp: select -set dep @none_yet
+seg0: select -set grp @seg0
+seg0: select -set now @err @dv @seq @size @sum
+seg0: select -set dep @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+seg1: select -set grp @seg1
+seg1: select -set now @err @dv @seq @size @sum
+seg1: select -set dep @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+seg2: select -set grp @seg2
+seg2: select -set now @err @dv @seq @size @sum
+seg2: select -set dep @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+seg3: select -set grp @seg3
+seg3: select -set now @err @dv @seq @size @sum
+seg3: select -set dep @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+num0: select -set grp @num0
+num0: select -set now @err @dv @seq @size @sum @ls @lo @lr
+num0: select -set dep @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @none @ahead_u @ahead_l
+num1: select -set grp @num1
+num1: select -set now @err @dv @seq @size @sum @ls @lo @lr
+num1: select -set dep @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @none @ahead_u @ahead_l
+num2: select -set grp @num2
+num2: select -set now @err @dv @seq @size @sum @ls @lo @lr
+num2: select -set dep @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @none @ahead_u @ahead_l
+num3: select -set grp @num3
+num3: select -set now @err @dv @seq @size @sum @ls @lo @lr
+num3: select -set dep @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @none @ahead_u @ahead_l
+bound0: select -set grp @bound0
+bound0: select -set now @err @dv @seq @size @sum @ls @lo @lr
+bound0: select -set dep @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @none @ahead_u @ahead_l
+bound1: select -set grp @bound1
+bound1: select -set now @err @dv @seq @size @sum @ls @lo @lr
+bound1: select -set dep @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @none @ahead_u @ahead_l
+bound2: select -set grp @bound2
+bound2: select -set now @err @dv @seq @size @sum @ls @lo @lr
+bound2: select -set dep @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @none @ahead_u @ahead_l
+bound3: select -set grp @bound3
+bound3: select -set now @err @dv @seq @size @sum @ls @lo @lr
+bound3: select -set dep @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @none @ahead_u @ahead_l
+walk: select -set grp @walk
+walk: select -set now @err @dec @seq @size @seg0 @seg1 @seg2 @seg3
+walk: select -set dep @none_yet
+walk0: select -set grp @walk0
+walk0: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk
+walk0: select -set dep @none @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+walk1: select -set grp @walk1
+walk1: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk @walk0
+walk1: select -set dep @none @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+walk2: select -set grp @walk2
+walk2: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk @walk0 @walk1
+walk2: select -set dep @none @walk3 @walk4 @walk5 @walk6 @walk7
+walk3: select -set grp @walk3
+walk3: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk @walk0 @walk1 @walk2
+walk3: select -set dep @none @walk4 @walk5 @walk6 @walk7
+walk4: select -set grp @walk4
+walk4: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk @walk0 @walk1 @walk2 @walk3
+walk4: select -set dep @none @walk5 @walk6 @walk7
+walk5: select -set grp @walk5
+walk5: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk @walk0 @walk1 @walk2 @walk3 @walk4
+walk5: select -set dep @none @walk6 @walk7
+walk6: select -set grp @walk6
+walk6: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk @walk0 @walk1 @walk2 @walk3 @walk4 @walk5
+walk6: select -set dep @none @walk7
+walk7: select -set grp @walk7
+walk7: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6
+walk7: select -set dep @none
+none: select -set grp @none
+none: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @walk @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+none: select -set dep @none_yet
+head: select -set grp @head
+head: select -set now @err @dv @seq @size @sum @ls @lo @lr @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+head: select -set dep @none_yet
+ahead_l: select -set grp @ahead_l
+ahead_l: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7
+ahead_l: select -set dep @hdr @item_s @item_o @item_b @ahead_u
+ahead_u: select -set grp @ahead_u
+ahead_u: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @ahead_l
+ahead_u: select -set dep @hdr @item_s @item_o @item_b
+hdr: select -set grp @hdr
+hdr: select -set now @err @dec @seq @rsp
+hdr: select -set dep @out
+item_s: select -set grp @item_s
+item_s: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr
+item_s: select -set dep @item_o @item_b
+item_o: select -set grp @item_o
+item_o: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s
+item_o: select -set dep @item_b
+item_b: select -set grp @item_b
+item_b: select -set now @err @dv @seq @size @sum @ls @lh @lo @lr @lb @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s @item_o
+item_b: select -set dep @none_yet
+data: select -set grp @data
+data: select -set now @err @dec @seq @size @seg0 @seg1 @seg2 @seg3 @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s @item_o @item_b
+data: select -set dep @none_yet
+queue0: select -set grp @queue0
+queue0: select -set now @err @seq @ls @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s @item_o @item_b @ahead_l @ahead_u @data
+queue0: select -set dep @none_yet
+queue1: select -set grp @queue1
+queue1: select -set now @err @seq @ls @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s @item_o @item_b @ahead_l @ahead_u @data
+queue1: select -set dep @none_yet
+queue2: select -set grp @queue2
+queue2: select -set now @err @seq @ls @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s @item_o @item_b @ahead_l @ahead_u @data
+queue2: select -set dep @none_yet
+queue3: select -set grp @queue3
+queue3: select -set now @err @seq @ls @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s @item_o @item_b @ahead_l @ahead_u @data
+queue3: select -set dep @none_yet
+rdq: select -set grp @rdq
+rdq: select -set now @err @seq @ls @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s @item_o @item_b @ahead_l @ahead_u @data
+rdq: select -set dep @none_yet
+out: select -set grp @out
+out: select -set now @err @dec @seq @rsp @walk @none @walk0 @walk1 @walk2 @walk3 @walk4 @walk5 @walk6 @walk7 @hdr @item_s @item_o @item_b @data @queue0 @queue1 @queue2 @queue3 @rdq
+out: select -set dep @none_yet
+credit: select -set grp @credit
+credit: select -set now @err @dec @seq @rsp @hdr @item_s @item_o @item_b @queue0 @queue1 @queue2 @queue3 @out
+credit: select -set dep @none_yet
+fc: select -set grp @fc
+fc: select -set now @err @dec @seq
+fc: select -set dep @none_yet
+link: select -set grp @link
+link: select -set now @err @dec @seq
+link: select -set dep @none_yet
+prv: select -assert-min 1 @grp
+prv: chformal -assert -remove @all @grp %d @dep %d @now %d
+prv: chformal -assert -delay 1 @dep
+# SBY moves assumptions to the earliest cycle it can (chformal -early), which would undo the delay and let two groups
+# assume each other in the same cycle. It only does so past registers that start at 0: leave the start value free.
+prv: setattr -unset init w:$auto$chformal*
+prv: chformal -assert2assume @dep @now
+# large case statements become ROMs, whose contents are unconstrained in the induction step: map them to logic
+memory_map -rom-only
+
+[files]
+rtl/common/ualink_pkg.sv
+rtl/common/ualink_fifo.sv
+rtl/common/ualink_mfifo.sv
+rtl/tl/tl_rx.sv
+flows/oss/formal/fv_tl_rx.sv

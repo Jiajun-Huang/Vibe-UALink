@@ -35,6 +35,10 @@ Rules for a new proof:
 | 2.7.8 | No Write / Atomic during another one's data; Reads may | `p_wr_first`, `p_progress` | proven |
 | 2.7.8 | Multi-beat RdRsp contiguous, ascending, Last on the final beat | `upli_out_rsp`: `p_start`, `p_contig`, `p_last` | proven, given a well-formed TL stream |
 | 2.7.8 | WrRsp and RdRsp beats are not blocked | `p_wr_exact`, `p_rd_progress` | proven for the send side: no blocking of one by the other |
+| 5.1, 5.9 | Every request and response leaves the TL once, in order, with the fields of Tables 5-29 to 5-39 | `tl_rx`: `p_req`, `p_wrrsp`, `p_rdrsp`, `p_none` | proven for legal TL traffic, with and without AUTH |
+| 5.1.1, 5.3 | Every data beat goes to its own request or response, with its byte enables and poison | `p_orig`, `p_data_*`, `p_rdrsp_pos` | proven for legal TL traffic |
+| 5.8 | Each item and beat taken returns one credit, with its class, VC and Pool | `p_cr_num`, `p_cr_key` | proven for each VC, class and the pool |
+| 5.8 | FC fields and messages reach the Tx side; legal traffic raises no error | `p_fc`, `p_msg`, `p_err` | proven |
 | 5.8 | An item uses credits of its own VC, or of the pool as its POOL bit says, and never more than granted | `tl_tx_credit`: `p_spend`, `p_spend_sh` | proven for each VC, class and the pool |
 | 5.8 | Freed credits go back once, in at most one FC field per class and VC; none is lost | `p_return`, `p_no_lost` | proven for each VC, class and the pool |
 | 5.8, 9.5 | A freed credit is returned, whatever else is sent | `p_fair`, within 5 control Half-Flits | proven for each VC, class and the pool; the spec gives no number |
@@ -54,8 +58,10 @@ Rules for a new proof:
 | DL 3.2.8 | Data flits reach the DL whole, in order, unchanged; `rx_pd_data_err` exactly on bad ones | `rs_rx`: `p_beat`, `p_err` | proven |
 | DL 3.2.6, 802.3 81.3.4 | `link_fault` state diagram | `rs_rx`: `p_link_fault` | proven |
 
-"A well-formed TL stream" means offsets, Last and NumBeats are consistent at the input of the block. That is an
-obligation of `tl_rx`, checked in simulation, not proven.
+"A well-formed TL stream" means offsets, Last and NumBeats are consistent at the input of the block. `tl_rx` proves
+that its outputs are such a stream (`p_orig`, `p_rdrsp_pos`). "Legal TL traffic" is what a correct TL transmitter
+sends within the credits it was given; the harness header lists it. What `tl_rx` does after an Rx error, and a `tl_rx`
+that advertises Shared Data Buffer mode, are outside this proof (tested in `test_blocks.py`).
 
 ## UPLI credits: which VC configurations are proven
 
@@ -90,12 +96,16 @@ Not covered: `upli_in_chan` with a FIFO larger than 16; liveness of the whole lo
 ## Not proven
 
 - DL Link Resiliency (`dl_resil`): the rules between the two sub state machines. PCS state machines.
-- TL packing and unpacking (beyond the credits of `tl_tx`), UALinkSec control, the INC engines: simulation against the reference model.
+- TL packing (beyond the credits of `tl_tx`), UALinkSec control, the INC engines: simulation against the reference model.
 - AES-GCM, FEC and floating-point arithmetic: reference model and known answers; poor targets for SMT solvers.
 - 2.7.9 ordering end to end, and request-to-response deadlock freedom (2.7.8): need more than one block.
 
 ## Notes
 
+- `tl_rx` is proven in groups, one task each. A group may assume earlier groups in the same cycle, but itself and later
+  groups only one cycle before. SBY runs `chformal -assume -early`, which can undo such a delay, and then groups assume
+  each other in the same cycle and pass whatever the RTL does. `tl_rx.sby` prevents this; keep that line, and check
+  every change to the groups with an injected bug.
 - `tl_tx_credit`: the request and response queues are cut and replaced by what `p_ent_*` proves at their inputs; that
   they keep order and contents is `ualink_mfifo`'s proof. The proof has no AUTH mode, and does not check
   that Requests wait for Initial Credit Release Complete (`test_tl_init_order` does).

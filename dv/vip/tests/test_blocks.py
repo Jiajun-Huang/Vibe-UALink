@@ -304,6 +304,19 @@ def test_sec_port():
     run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_port", "blk_sec_port", {"NPEER": 2})
 
 
+def test_sec_swap_new_key():
+    """CS 8.5.7.1.1: two master key swaps, with a new key written in between."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_new", {"NPEER": 2},
+        testcase=["SwapToNewKeyTest"])
+
+
+@known_failure(65, r"SEC-STALE-1")
+def test_sec_swap_stale_key():
+    """CS 8.5.7.1.1: a second swap without a new key must not make the stale key active again."""
+    run("sec_port", SEC_CORE_SRC + [R / "rtl/sec/sec_port.sv"], "blk_sec_stale", "blk_sec_swap_stale", {"NPEER": 2},
+        testcase=["SwapToStaleKeyTest"])
+
+
 def test_inc_alu():
     run("tb_inc_alu", INC_SRC + [TB / "tb_inc_alu.sv"], "blk_inc_alu", "blk_inc_alu")
 
@@ -531,6 +544,14 @@ def test_switch_devtype_drop_spec():
                         TL_REQ_DATA=8, TL_RSP_DATA=8, DL_REPLAY=16, DL_R2V=3,
                         DL_FAULT_DELAY=128, DL_LF_HOLD=64),
             testcase=["SwitchDevTypeAndDropTest"], test_dir=BLOCKS)
+
+
+@known_failure(62, r"SYS-LINK-3.*only a reset the link")
+def test_one_side_fault():
+    """DL 2.7.1.4: both sides reset the link when a fault ends just before one side's fault delay."""
+    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "one_side_tests", "blk_one_side_fault",
+            params=dict(STATION_PARAMS, NUM_PORTS=1), env=dict(TB="rs", NUM_PORTS=1), testcase=["OneSideFaultTest"],
+            test_dir=BLOCKS.parent)
 
 
 def link_down_recovery(test):

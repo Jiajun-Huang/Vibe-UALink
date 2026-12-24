@@ -169,6 +169,7 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | SYS-LINK-2 | 3.1.4.3 | traffic runs again after a Link Down, without a reset of the station |
 | SYS-LINK-4 | 3.1.4.3 | after a Link Down a switch port stays in Drop Mode: no later request passes a lost one |
 | SYS-LINK-5 | 3.1.4.3 | a Link Down does not stop the Collectives of accelerators that do not use the link |
+| SYS-LINK-3 | DL 2.7.1 | a link reset happens on both sides, and what the old session still sends is no LLR error |
 | SYS-SEC-1 | - | UALinkSec: every port ready, no failure, no authentication failure, keys rolled |
 
 Every UPLI rule except UPLI-CONN-1..3, CR-1, CR-3 and ORD-1 has an injected violation in the self-test
