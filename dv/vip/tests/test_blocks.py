@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import pytest
 
-from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
+from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC, rtl, station_src,
+                  switch_src)
 from ualink_vip import sim
 from ualink_vip.known import known_failure
 
@@ -362,6 +363,14 @@ def test_sw_bc_early_response():
 def test_sw_bc_vendor_ctype():
     run("sw_bc", INC_SRC + [R / "rtl/switch/sw_bc.sv"], "blk_switch_spec", "blk_sw_bc_vendor_ctype",
         dict(N=5, GT_ENTRIES=16, CBQ=8, LANES=4), testcase=["SwBcVendorCtypeTest"])
+
+
+@known_failure(20, r"a_lock_dst")
+def test_switch_single_beat():
+    """CS 2.7.8: single-beat Read Responses to different accelerators interleave on a port (whole switch, reads only)."""
+    sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_tests", "blk_switch_single_beat",
+            params=dict(STATION_PARAMS, NUM_PORTS=1, RT_ENTRIES=16), testcase=["SwitchSingleBeatTest"],
+            test_dir=BLOCKS.parent, sva_stop=True)
 
 
 def test_switch_devtype_drop_spec():
