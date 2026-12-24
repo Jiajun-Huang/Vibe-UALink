@@ -32,8 +32,8 @@ def tables(shape, seed):
     return {f"UPLI_{ch.upper()}_BUFS": sv_bufs(port_capacity(rand_port_bufs(rng, shape, n))) for ch, n in NEED.items()}
 
 
-def legal(row, need):
-    """CS 2.6: VC credits exist for the VCs "supported by the Receive side VC buffers", pool credits serve any VC. A
-    port may leave a VC out; a VC it supports needs credits for its largest transfer, and one VC must work."""
-    supported = [v for v in range(4) if row[v] or row[4]]
+def legal(row, need, num_vc=4):
+    """CS 2.6: VC credits exist for the VCs "supported by the Receive side VC buffers", pool credits serve any VC in
+    use (0..num_vc-1). A port may leave a VC out; a VC it supports needs credits for its largest transfer, and one VC must work."""
+    supported = [v for v in range(4) if row[v] or (row[4] and v < num_vc)]
     return bool(supported) and all(row[v] + row[4] >= need for v in supported)

@@ -6,7 +6,7 @@ import pytest
 
 from ualink.upli.credit import port_capacity, sv_bufs
 
-from port_bufs import tables
+from port_bufs import NEED, tables
 from srcs import STATION_PARAMS, TB, accel_src, phy_src, station_rs_src, station_src
 from ualink_vip import sim
 
@@ -65,6 +65,18 @@ def test_station_random_credits(bufs, np):
         sim.run("tb_station_pair", station_src() + [TB / "tb_station_pair.sv"], "station_tests",
                 f"vip_station_cr_{bufs}", params=p, env=dict(TB="pair", SEED=seed),
                 testcase=["StationRandCreditTest"], test_dir=HERE)
+
+
+VC_SETS = [(0,), (0, 3), (1, 2), (0, 1, 2, 3)]          # VCs carried by ports 0 to 3
+
+
+@pytest.mark.parametrize("extra", [0, 2])
+def test_station_vc_subsets(extra):
+    """Ports that leave VCs without credits, at the fewest legal credits per VC and with some more."""
+    bufs = {f"UPLI_{ch.upper()}_BUFS": sv_bufs([[n + extra if v in s else 0 for v in range(4)] + [0] for s in VC_SETS])
+            for ch, n in NEED.items()}
+    run("tb_station_pair", station_src(), "station_tests", f"vip_station_vcs{extra}", "pair",
+        ["StationVcSubsetTest"], NUM_PORTS=4, **bufs)
 
 
 def test_station_sec():

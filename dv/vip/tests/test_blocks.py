@@ -399,10 +399,15 @@ def test_upli_in_chan_limit_all_vcs():
     (4, [4, 0, 0, 4, 0], True),         # VC0 and VC3
     (1, [4, 0, 0, 2, 0], False),        # VC3 gets 2 credits: a 256-byte write on it can never start
     (2, [4, 4, 1, 0, 0], False),
+    (4, [2, 2, 0, 0, 2], False),        # VC2 can take pool credits, but only 2
+    (2, [2, 2, 0, 0, 2], True),         # VC2 and VC3 are not in use
+    (2, [0, 0, 0, 4, 1], False),        # neither VC0 nor VC1 reaches 4
+    (4, [0, 0, 0, 0, 4], True),         # pool only
+    (4, [0, 0, 0, 0, 0], False),        # nothing at all
 ])
 def test_upli_in_chan_unsupported_vcs(num_vc, row, ok):
     """CS 2.6: a port may leave VCs without buffers; a VC that gets credits needs enough for its largest transfer."""
-    assert legal(row, 4) == ok
+    assert legal(row, 4, num_vc) == ok
     cap = [row, [4] * 4 + [0], [0] * 4 + [4], [4] * 4 + [0]]
     err = elab_errors("upli_in_chan", UPLI_IN, NUM_PORTS=4, NUM_VC=num_vc, MIN_BEATS=4, BUFS=sv_bufs(cap))
     assert (not err) == ok, f"port 0 {row} is {'legal' if ok else 'illegal'}, elaboration says {err or 'ok'}"
