@@ -9,8 +9,12 @@ LinkResetPortCreditTest  four ports with different credits per port and VC, the 
                      up, traffic runs again on every port and every credit comes home per port and VC (UPLI-CR-4)
 LinkResetSwitchTest  the link of accelerator 0 to the switch fails: accelerators 2 and 3 lose nothing and see no
                      error while 0 and 1 keep sending through the same crossbars; then 0 comes back
+LinkResetSwitchSecTest  the same port with INC security (CS 8.6) and a second link next to it in the same switch station:
+                     while the first is down its sec_port has no keys, then gets new ones; the neighbour port keeps
+                     running, Collectives included. After a restart with new keys everything runs again
 """
 import os
+import random
 
 import cocotb
 import pyuvm
@@ -20,9 +24,10 @@ from cocotb.triggers import ClockCycles, FallingEdge
 import ualink_vip.sys.station as st_mod
 from ualink_vip.env.ordering import OrderTracker, UpliOrderChecker, domain, same, signature
 from ualink_vip.pl import PlCfg, RsPlCfg
+from ualink_vip.coll import IncSeq
 from ualink_vip.seq_lib import UpliRandRwSeq
 from ualink_vip.sys.station import regions, sec_cfg, sec_stat
-from ualink_vip.sys.switch import NA, PERM
+from ualink_vip.sys.switch import NA, PERM, SW_DEV_ID
 
 if os.environ.get("TB") == "switch":
     from switch_tests import BASIC, NP, SEED, SwitchTest as Base
@@ -240,4 +245,159 @@ else:
             assert not int(dut.sw_tl_err.value), f"switch tl_err {int(dut.sw_tl_err.value):#x}"
             assert not any(env.ctl.sig(f"a{k}", "tl_err") or env.ctl.sig(f"a{k}", "upli_err") for k in every)
             env.ctl.checked = True
+            self.drop_objection()
+
+    class NoRefused(random.Random):
+        """IncSeq without the Requests a switch has to refuse."""
+        def choices(self, population, weights=None, **kw):
+            if "bad" in population:
+                weights = [0 if x == "bad" else w for x, w in zip(population, weights)]
+            return super().choices(population, weights, **kw)
+
+    class OnlyReduce(random.Random):
+        def choices(self, population, weights=None, **kw):
+            return ["rr"] if "rr" in population else super().choices(population, weights, **kw)
+
+    @pyuvm.test()
+    class LinkResetSwitchSecTest(Base):
+        """Two links per accelerator. Link 0 of accelerator 0 fails with bursts on their way to it. While its switch
+        port has no keys, accelerator 1 sends one ReadReduce to a group with 0: the replica for 0 must not block the
+        INC engine. That Collective gets no Response and keeps one of the two INC slots (#69), so it is the only one
+        that needs the dead port."""
+        N_INC, SC = 1, dict(orig_kw=dict(watchdog=30000))
+        MK = [bytes(range(7, 39)), bytes(range(90, 122))]
+        INC_MK = [bytes(range(60, 92)), bytes(range(150, 182))]
+
+        def connect_phase(self):
+            super().connect_phase()
+            self.env.order.skip = lambda it: True           # lost requests; LinkResetSwitchTest checks the order
+
+        def rw(self, tag, k, p, dst, n, region):
+            ids = self.sc.ids
+            return cocotb.start_soon(UpliRandRwSeq(
+                f"{tag}{k}{p}", n=n, dst_ids=tuple(ids[d] for d in dst), base=regions(ids[k])[region], lines=32,
+                seed=SEED * 1013 + 97 * k + p + 11 * region, port=p, cmds=BASIC).start(self.env.originator(f"a{k}_o").seqr))
+
+        def inc(self, tag, k, p, n, seed):
+            q = IncSeq(f"{tag}{k}{p}", self.env.world, self.sc.ids[k], p, n, SEED * 77 + seed + 8 * p + k)
+            q.rng = NoRefused(SEED * 77 + seed + 8 * p + k)
+            return cocotb.start_soon(q.start(self.env.originator(f"a{k}_o").seqr))
+
+        def lost_reduce(self):
+            q = IncSeq("lost_rr", self.env.world, self.sc.ids[1], 0, 1, SEED * 77)
+            q.rng, gen = OnlyReduce(SEED * 77), q.gen
+            q.gen = lambda mine, others, singles: gen([5], others, singles)
+            return cocotb.start_soon(q.start(self.env.originator("a1_o").seqr))
+
+        def open(self, k, p):
+            d = self.env.agent(f"a{k}_o").driver
+            return len(d.q[p]) + len(d.tags[p])
+
+        async def until(self, cond, n, what):
+            for _ in range(n):
+                if cond():
+                    return
+                await FallingEdge(cocotb.top.clk)
+            raise AssertionError(f"{what}; open {[[self.open(k, p) for p in range(NP)] for k in range(NA)]}")
+
+        async def wait(self, tasks, ports, what):
+            await self.until(lambda: all(t.done() for t in tasks) and not any(self.open(k, p) for k in range(NA)
+                                                                              for p in ports), 60000, what)
+
+        def port_cfg(self, en, start):
+            """Port 0 of the switch station at accelerator 0, on its own."""
+            sel, cfg = getattr(cocotb.top, f"{self.st}_sec_sel"), getattr(cocotb.top, f"{self.st}_sec_cfg1")
+            cfg.value = st_mod.sec_cfg(en, start, SW_DEV_ID, [], pcrc=1, inc=(self.sc.ids[0], 0), inc_mk=self.INC_MK)
+            sel.value = 1
+
+        def neighbours_ok(self, when):
+            for s in self.env.ctl.sides:
+                st = sec_stat(cocotb.top, s)
+                for p in range(NP):
+                    if s == self.st and p == 0:
+                        continue
+                    assert st["ready"][p] and not st["auth_fail"][p] and not st["failed"][p] and not st["inc_failed"][p], \
+                        f"{when}: {s} port {p}: {st}"
+
+        async def run_phase(self):
+            self.raise_objection()
+            dut, env, ctl, every = cocotb.top, self.env, self.env.ctl, range(NA)
+            self.st = f"s{PERM[0]}"
+            cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
+            await ClockCycles(dut.clk, 5)
+            dut.rst_n.value = 1
+            await self.until(lambda: ctl.configured and ctl.links_up(), 40000, "no link-up")
+            await self.wait([self.inc("i", k, p, 6, 0) for k in every for p in range(NP)]
+                            + [self.rw("u", k, p, every, 20, 0) for k in every for p in range(NP)], range(NP),
+                            "traffic before the fault")
+            self.neighbours_ok("before the fault")
+
+            # port 0 sends to accelerator 0 all the time, port 1 has unicast traffic and Collectives
+            lost = [self.rw("x", k, 0, (0,), 300, 1) for k in (1, 2, 3)]
+            live = [self.rw("l", k, 1, every, 80, 2) for k in every] + [self.inc("j", k, 1, 12, 100) for k in every]
+            await ClockCycles(dut.clk, 600)
+            t0, lf = ctl.cyc // NP + 10, ctl.link.cfg.lf
+            lf.append((self.st, 0, t0, 10 ** 6))            # until the neighbour port is done
+            up = lambda: ctl.sig("a0", "link_up") & ctl.sig(self.st, "link_up") & 1  # noqa: E731
+            await self.until(lambda: not (ctl.sig("a0", "link_up") | ctl.sig(self.st, "link_up")) & 1, 8000, "no Link Down")
+            busy = sum(self.open(k, 1) for k in every)
+            assert busy, "the neighbour port is idle: nothing to disturb"
+            self.port_cfg(0, 0)
+            await ClockCycles(dut.clk, 50)
+            self.port_cfg(1, 0)                             # on, no keys yet: it takes nothing
+            await self.lost_reduce()
+            n0, c0 = int(dut.inc_coll_cnt.value), ctl.cyc
+            await self.wait(live, (1,), "the neighbour port stopped while port 0 was down without keys")
+            iso = [k for k in every if env.agent(f"a{k}_o").driver.iso]
+            self.logger.info(f"neighbour port done: {int(dut.inc_coll_cnt.value) - n0} Collectives in {ctl.cyc - c0} "
+                             f"cycles without keys on port 0, timed out {iso}")
+            assert not iso, f"the neighbour port stopped while port 0 was down without keys: {iso} timed out"
+            self.port_cfg(1, 1)
+            await FallingEdge(dut.clk)
+            self.port_cfg(1, 0)
+            await self.until(lambda: sec_stat(dut, self.st)["ready"][0], 3000, "port 0 has no keys")
+            self.neighbours_ok("port 0 down and restarted")
+            await self.wait(lost, (0,), "the lost requests did not time out")
+            lf[-1] = (self.st, 0, t0, ctl.cyc // NP - t0)
+            await self.until(up, 20000, "the link did not come back")
+
+            # everything is quiet: new keys everywhere (the accelerators' resources towards 0 lost traffic, S17)
+            old, st_mod.SEC_MK, new = st_mod.SEC_MK, self.MK, self.INC_MK
+            defaults = st_mod.sec_cfg.__defaults__
+            st_mod.sec_cfg.__defaults__ = defaults[:-1] + (new,)
+            try:
+                for s in ctl.sides:
+                    getattr(dut, f"{s}_sec_cfg").value = 0
+                self.port_cfg(0, 0)
+                await ClockCycles(dut.clk, 20)
+                getattr(dut, f"{self.st}_sec_sel").value = 0
+                for start in (0, 1, 0):
+                    ctl.drive_sec(start=start)
+                    await FallingEdge(dut.clk)
+            finally:
+                st_mod.SEC_MK, st_mod.sec_cfg.__defaults__ = old, defaults
+            await self.until(ctl.sec_ready, 5000, "no keys after the restart")
+            for k in every:
+                reopen(env.agent(f"a{k}_o"))
+            await self.wait([self.inc("k", k, p, 6, 200) for k in every for p in range(NP)]
+                            + [self.rw("r", k, p, every, 30, 3) for k in every for p in range(NP)], range(NP),
+                            "traffic after the restart")
+            await ClockCycles(dut.clk, 1000)                # the last credits come home
+            await FallingEdge(dut.clk)
+            iso = {k: env.agent(f"a{k}_o").driver.iso for k in every}
+            assert not any(iso.values()), f"after the recovery: {iso}"
+            for s in ctl.sides:
+                st = sec_stat(dut, s)
+                self.logger.info(f"{s}: UALinkSec {st}")
+                assert not any(st["auth_fail"][:NP] + st["failed"][:NP] + st["inc_failed"][:NP]), f"{s}: {st}"
+            assert not int(dut.sw_tl_err.value), f"switch tl_err {int(dut.sw_tl_err.value):#x}"
+            assert not any(ctl.sig(f"a{k}", "tl_err") or ctl.sig(f"a{k}", "upli_err") for k in every)
+            w = env.world                                   # the ReadReduce that needed the dead port
+            pend, rep = {k: len(q) for k, q in w.pending.items() if q}, {k: len(q) for k, q in w.replicas.items() if q}
+            self.logger.info(f"Collectives without Response {pend}, replicas that did not arrive {rep}")
+            assert sum(pend.values()) == 1 and sum(rep.values()) == 1, f"no Response to {pend}, replicas missing {rep}"
+            for q in (*w.pending.values(), *w.replicas.values()):
+                q.clear()
+            env.coll.final()
+            ctl.checked = True
             self.drop_objection()

@@ -48,3 +48,10 @@ def test_link_reset_switch():
     sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "link_reset_tests", "vip_link_reset_switch",
             params=dict(STATION_PARAMS, NUM_PORTS=1, RT_ENTRIES=16), env=dict(TB="switch"),
             testcase=["LinkResetSwitchTest"], test_dir=HERE)
+
+
+def test_link_reset_switch_sec():
+    """INC security (CS 8.6) of one switch port over a Link Down: the port next to it is not disturbed."""
+    sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "link_reset_tests", "vip_link_reset_switch_sec",
+            params=dict(STATION_PARAMS, NUM_PORTS=2, RT_ENTRIES=16, SEC=1), env=dict(TB="switch", NUM_PORTS=2, SEC=1),
+            testcase=["LinkResetSwitchSecTest"], test_dir=HERE)
