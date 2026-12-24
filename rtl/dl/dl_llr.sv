@@ -9,6 +9,10 @@
 //
 // The replay buffer itself (flit beats) lives in dl_tx; this block keeps its pointers: entry i
 // (0 = oldest, sequence Rx_last_ack + 1 + i) is at index head + i.
+//
+// Link Folding (2.6.6.11, dl_notes D28): an entry created while the link was folded is marked. While `paced`
+// is set, a NOP follows every replay of a marked entry, so these go out at half the full-width rate. The NOP
+// repeats the number of the flit replayed last, so it is in sequence at the receiver.
 module dl_llr
   import ualink_pkg::*;
 #(
@@ -30,6 +34,8 @@ module dl_llr
     input  logic          tx_dec,         // a Tx flit starts now
     input  logic          tx_new_group,   // ... and it starts a code-word group
     input  logic          stage_valid,    // a built payload flit is waiting
+    input  logic          folded,         // the link is not at its full width (0 without Link Resiliency)
+    input  logic          paced,          // flits decided now may go out at full width
     output logic [1:0]    dec_src,        // 0 NOP, 1 built flit (new entry), 2 replay entry
     output logic [AW-1:0] dec_idx,        // replay-buffer index read (2) or written (1)
     output logic [23:0]   dec_hdr,
@@ -58,6 +64,9 @@ module dl_llr
   logic [23:0] ack_ctr_q;
   logic [AW-1:0] head_q;
   logic [AW:0]   cnt_q, next_q;     // entries; next entry to replay (0..cnt)
+  logic [DEPTH-1:0] fold_q;         // entry was created at a folded width
+  logic        stg_fold_q;          // the waiting built flit may have been packed at a folded width
+  logic        gap_q;               // the next Tx flit is a NOP (2.6.6.11)
 
   function automatic logic [8:0] seq_add(logic [8:0] a, int n);   // a + n on the 1..511 ring
     int t;
@@ -83,7 +92,7 @@ module dl_llr
   logic [AW-1:0] n_head;
   logic [AW:0]   n_cnt, n_next;
   logic [8:0]  seq;
-  logic        pl, expl, rsvd, drop, rpy_src;
+  logic        pl, expl, rsvd, drop, rpy_src, pend, n_gap;
   logic [2:0]  op;
   logic [8:0]  a, calc;
   logic [3:0]  d;
@@ -93,13 +102,14 @@ module dl_llr
   assign proc   = rx_evt && !tx_dec;
   assign bad    = rx_bad;
   assign hdr    = rx_hdr;
+  assign pend   = tx_replay_q && next_q < cnt_q;
 
   always_comb begin
     n_last = rx_last_seq_calc_q;  n_ack = rx_last_ack_q;   n_reqseq = req_seq_q;  n_txlast = tx_last_seq_q;
     n_bad  = bad_q;               n_ecnt = ecnt_q;         n_unexp = unexp_q;     n_ign = ign_q;
     n_reqcnt = req_cnt_q;         n_amb = amb_q;           n_rxrep = rx_replay_q; n_txrep = tx_replay_q;
     n_first = first_q;            n_grp = grp_used_q;      n_to = to_q;           n_ackctr = ack_ctr_q;
-    n_head = head_q;              n_cnt = cnt_q;           n_next = next_q;
+    n_head = head_q;              n_cnt = cnt_q;           n_next = next_q;      n_gap = gap_q;
     rx_enq = 1'b0;  dec_src = 2'(SRC_NOP);  dec_idx = '0;  dec_hdr = '0;
     ev_replay = 1'b0;  ev_req = 1'b0;  ev_err = 1'b0;
     seq = '0;  pl = 1'b0;  expl = 1'b0;  rsvd = 1'b0;  drop = 1'b0;  rpy_src = 1'b0;
@@ -198,11 +208,17 @@ module dl_llr
     end else if (tx_dec) begin
       if (tx_new_group) n_grp = 1'b0;
       // ---------------- 2.6.6.6 Tx Source Flit Rules
-      if (tx_replay_q && next_q < cnt_q) begin
+      n_gap = 1'b0;
+      if (gap_q) begin
+        // 2.6.6.11: a NOP after a replayed flit of a folded width; what is left of the replay goes on after it
+        n_txrep = pend;
+        seq     = pend ? seq_add(rx_last_ack_q, int'(next_q)) : tx_last_seq_q;
+      end else if (pend) begin
         dec_src = 2'(SRC_RPY);
         dec_idx = head_q + AW'(next_q);
         seq     = seq_add(rx_last_ack_q, int'(next_q) + 1);
         rpy_src = 1'b1;
+        n_gap   = paced && fold_q[dec_idx];
         n_next  = next_q + 1'b1;
         if (n_next >= cnt_q) n_txrep = 1'b0;
       end else begin
@@ -252,11 +268,16 @@ module dl_llr
       bad_q <= '0;  ecnt_q <= 3'd7;  unexp_q <= '0;  ign_q <= '0;  req_cnt_q <= '0;
       amb_q <= 1'b0;  rx_replay_q <= 1'b0;  tx_replay_q <= 1'b0;  first_q <= 1'b0;  grp_used_q <= 1'b0;
       to_q <= 1'b0;  ack_ctr_q <= '0;  head_q <= '0;  cnt_q <= '0;  next_q <= '0;
+      fold_q <= '0;  stg_fold_q <= 1'b0;  gap_q <= 1'b0;
     end else begin
       rx_last_seq_calc_q <= n_last;  rx_last_ack_q <= n_ack;  req_seq_q <= n_reqseq;  tx_last_seq_q <= n_txlast;
       bad_q <= n_bad;  ecnt_q <= n_ecnt;  unexp_q <= n_unexp;  ign_q <= n_ign;  req_cnt_q <= n_reqcnt;
       amb_q <= n_amb;  rx_replay_q <= n_rxrep;  tx_replay_q <= n_txrep;  first_q <= n_first;  grp_used_q <= n_grp;
       to_q <= n_to;  ack_ctr_q <= n_ackctr;  head_q <= n_head;  cnt_q <= n_cnt;  next_q <= n_next;
+      gap_q <= n_gap;
+      if (tx_dec && dec_src == 2'(SRC_NEW)) fold_q[dec_idx] <= folded || stg_fold_q;
+      if (folded) stg_fold_q <= 1'b1;
+      else if (tx_dec && dec_src == 2'(SRC_NEW)) stg_fold_q <= 1'b0;
     end
   end
 

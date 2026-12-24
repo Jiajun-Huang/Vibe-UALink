@@ -236,7 +236,6 @@ def test_dl_resil_takeover():
         dict(R2V=3, FAULT_DELAY=800, FLIT_TIME=20, LF_HOLD=30), testcase=["ResilTakeoverTest"])
 
 
-@known_failure(32, r"DL-RESIL-2.*without a NOP")
 def test_dl_resil_replay_rate():
     """DL 2.6.6.11: flits created at a folded width are replayed at half rate at full width (two stations, RS)."""
     sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "station_tests", "blk_dl_resil_replay_rate",
