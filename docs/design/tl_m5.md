@@ -20,7 +20,7 @@ ualink_tl                      one TL instance
 
 At each control slot, in this order:
 
-1. **Init message.** After reset the credit-return counters hold the Rx capacities, and they leave as FC fields. The first control slot after the initial credits carries the Initial-Credit-Release-Complete message, even if more credits were freed meanwhile; no request or response leaves before it (CS 5.8). The message is (payload bit 0 = 0: no Shared Data Buffer mode).
+1. **Init message.** After reset the credit-return counters hold the Rx capacities, and they leave as FC fields. The first control slot after the initial credits carries the Initial-Credit-Release-Complete message, even if more credits were freed meanwhile; no request or response leaves before it (CS 5.8). Its payload bit 0 is 1 only in Shared Data Buffer mode.
 2. **Requests**, in order, at ascending sectors. Stop at the first request that cannot be placed. A request can't be placed when:
    - the rate limit is reached (4 outstanding);
    - the cap is reached (2 uncompressed / 4 compressed);
