@@ -56,8 +56,8 @@ Rules for a new proof:
 
 "A well-formed TL stream" means offsets, Last and NumBeats are consistent at the input of the block. `tl_rx` proves
 that its outputs are such a stream (`p_orig`, `p_rdrsp_pos`). "Legal TL traffic" is what a correct TL transmitter
-sends within the credits it was given; the harness header lists it. Illegal traffic (#15) and Shared Data Buffer mode
-(#26) are outside this proof.
+sends within the credits it was given; the harness header lists it. What `tl_rx` does after an Rx error, and a `tl_rx`
+that advertises Shared Data Buffer mode, are outside this proof (tested in `test_blocks.py`).
 
 ## UPLI credits: which VC configurations are proven
 

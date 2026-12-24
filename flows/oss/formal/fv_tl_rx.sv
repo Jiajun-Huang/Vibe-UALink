@@ -6,7 +6,8 @@
 //   Control Half-Flits hold well-formed fields (Table 5-2) with legal ReqCmd / RspTypeInfo values; no Data-Poisoned
 //   message in a control slot, a poisoned beat has both halves poisoned, byte enables are never poisoned (5.1.2)
 //   never more items or data beats outstanding than the queues hold: the credits granted at reset (5.8)
-//   a compressed request uses a loaded address cache entry (Table 5-32)
+//   a compressed request uses a loaded address cache entry (5.5); one FC field per class and VC or pool (5.8)
+//   the source rate limit: 4 requests and 8 responses outstanding, one of each retired per flit (5.7)
 //   AUTH: at most four items, none next to a swapped data Half-Flit; unused AuthTags are zero (5.1.1)
 //
 // Proven by k-induction. Requests, responses and data beats are numbered in the order of 5.1.1 (sector order, flit
@@ -21,7 +22,7 @@
 //   p_none       nothing leaves that was not received
 //   p_cr_*       5.8: each header and beat taken returns one credit, of its class, with the item's Pool / VC
 //   p_fc, p_msg  credits granted and messages are passed on
-//   p_err        legal traffic raises no error, in particular no queue overflows
+//   p_err, p_poison   legal traffic raises no error (which would stop the receiver), in particular no overflow
 module fv_tl_rx
   import ualink_pkg::*;
 #(
@@ -129,12 +130,17 @@ module fv_tl_rx
   logic            c_v, rc_v_q;          // the watched cache entry
   logic [36:0]     c_hi, rc_hi_q;
   logic [4:0]      fc_sum;               // credits granted to the watched class and key
+  logic            fc_ok;                // 5.8: at most one FC field has a count for a class and key
+  logic [1:0][3:0] cv, cv_q;             // address cache entries loaded
+  logic            cv_ok;                // 5.5: compressed requests use loaded entries
   always_comb begin
     int nxt, n, na;
     logic [383:0] x;
     logic [127:0] f;
     logic [31:0]  w;
-    logic [7:0]   cr, nop;
+    logic [7:0]   cr, nop, ce;
+    logic [3:0][4:0] fc_s;
+    logic [2:0]   ck;
     x      = {128'b0, lo};
     it     = '0;
     iv     = '0;
@@ -142,6 +148,12 @@ module fv_tl_rx
     ihit   = '1;
     legal  = 1'b1;
     fc_sum = '0;
+    fc_ok  = 1'b1;
+    fc_s   = '0;
+    ce     = '0;
+    ck     = '0;
+    cv     = cv_q;
+    cv_ok  = 1'b1;
     c_v    = rc_v_q;
     c_hi   = rc_hi_q;
     f      = '0;
@@ -177,6 +189,19 @@ module fv_tl_rx
           default: cr = f[7:0];
         endcase
         if (fc_k == (cr[7] ? 3'd1 + {1'b0, cr[6:5]} : 3'd0)) fc_sum = fc_sum + cr[4:0];
+        for (int c = 0; c < 4; c++) begin
+          case (c)
+            0:       ce = {f[27:25], 2'b0, f[24:22]};
+            1:       ce = {f[21:19], 2'b0, f[18:16]};
+            2:       ce = f[15:8];
+            default: ce = f[7:0];
+          endcase
+          ck = ce[7] ? 3'd1 + {1'b0, ce[6:5]} : 3'd0;
+          if (ce[4:0] != '0) begin
+            if (fc_s[c][ck]) fc_ok = 1'b0;
+            fc_s[c][ck] = 1'b1;
+          end
+        end
       end
       if (iv[q]) begin
         if (AUTH && na < 4) it[q].atag = up[64*na +: 64];      // 5.1.1: in sector order
@@ -197,6 +222,7 @@ module fv_tl_rx
             it[q].r.dst_phys_acc_id = f[14:5];
             it[q].r.num_beats       = f[1:0];
             if (!legal_cmd(f[123:118])) legal = 1'b0;
+            if (f[4]) cv[CACHE_BY_SRC ? f[15] : f[5]][f[3:2]] = 1'b1;
             if (f[4] && cc_way == f[3:2] && cc_row == (CACHE_BY_SRC ? f[15] : f[5])) begin
               c_v  = 1'b1;
               c_hi = f[79:43];
@@ -216,6 +242,7 @@ module fv_tl_rx
             it[q].r.dst_phys_acc_id = f[11:2];
             it[q].r.attr            = f[59:57] < 3'd3 ? 8'hFF : 8'h00;       // Table 5-32
             it[q].r.num_beats       = f[59:57] < 3'd3 ? 2'd0 : f[40:39];
+            if (!cv[CACHE_BY_SRC ? f[12] : f[2]][f[1:0]]) cv_ok = 1'b0;
             ihit[q] = c_v && cc_way == f[1:0] && cc_row == (CACHE_BY_SRC ? f[12] : f[2]);
           end
           4'h2: begin                    // Table 5-30
@@ -320,14 +347,43 @@ module fv_tl_rx
     always @(*) if (!init_q && rst_n && fields) h_sum : assert (n_dat[q] <= n_bts[q] && n_bts[q] <= num_t'(4 * (q + 1)));
   end
 
+  // 5.7: at most 4 requests and 8 responses outstanding, one of each retired per flit, before the flit's own
+  // (tl_notes 14)
+  logic [3:0] lq_q, lp_q, lq, lp;
+  assign lq = lq_q == '0 ? '0 : lq_q - 4'd1;
+  assign lp = lp_q == '0 ? '0 : lp_q - 4'd1;
+  always @(posedge clk) begin
+    if (!rst_n) begin
+      lq_q <= '0;
+      lp_q <= '0;
+      cv_q <= '0;
+    end else if (v) begin
+      lq_q <= lq + (fields ? 4'(qn[8] - qa_q) : 4'd0);
+      lp_q <= lp + (fields ? 4'(pn[8] - pa_q) : 4'd0);
+      if (fields) cv_q <= cv;
+    end
+  end
+  always @(*) begin
+    if (!init_q && rst_n) begin
+      h_rate : assert (lq_q == u_dut.req_out_q && lp_q == u_dut.rsp_out_q && lq_q <= 4'd4 && lp_q <= 4'd8);
+      h_cval : assert (cv_q == u_dut.val_q);
+    end
+  end
+
+  // err[6], poison: of the first beat that raises it. That beat can be the watched one, so it is enough to show that
+  // the watched beat does not raise it, with no such error before
+  logic wk_q, wk;                        // the watched beat was walked in the cycle before
+
   // the link partner
   always @(*) begin
     if (fields) begin
-      assume (legal);
+      assume (legal && cv_ok && fc_ok);
+      assume (qn[8] - qa_q <= num_t'(4'd4 - lq) && pn[8] - pa_q <= num_t'(4'd8 - lp));
       assume (qn[8] - qo_q <= num_t'(REQ_Q) && pn[8] - po_q <= num_t'(RSP_Q));
       assume (on[8] - oo_q <= num_t'(REQ_DATA) && rn[8] - ro_q <= num_t'(RSP_DATA));
       if (AUTH) assume (!items || (pend == 0 && qn[8] - qa_q + pn[8] - pa_q <= num_t'(4) && !m1 && tags_ok));
     end
+    if (rst_n && !init_q) assume (!err[6] || wk_q);
     if (ctrl) assume (!poi0);
     if (ctrl && pend == 1) assume (!m1 || poi1);
     if (ctrl && !tags && !d1) assume (!poi1 && (m1 || up == '0));            // MANDATORY NOP
@@ -509,10 +565,10 @@ module fv_tl_rx
           && (!rdrsp_valid || ro_q != ra_q) && (!(rdrsp_valid || wrrsp_valid) || po_q != pa_q));
       p_msg : assert (msg_valid == {v && m1 && !poi1, v && m0 && !poi0} && (!msg_valid[0] || msg_hf[0] == lo)
                       && (!msg_valid[1] || msg_hf[1] == up));
-      // cache, poison, rate (5.7) and FC-field errors depend on rules the assumptions leave free
-      p_err : assert (!err[0] && !err[1] && !err[3] && !err[4] && !err[7] && !err[8]);
+      p_err : assert ((err & ~10'h040) == '0);
+      p_poison : assert (!wk_q || !err[6]);
     end
-    if (!init_q) p_fc : assert (fc_k > 3'd4 || fc_add[fc_c][fc_k] == fc_exp_q);
+    if (!init_q && rst_n) p_fc : assert (fc_k > 3'd4 || fc_add[fc_c][fc_k] == fc_exp_q);
   end
 
   // ---------------------------------------------------------------- helper invariants: queue contents by number
@@ -654,6 +710,8 @@ module fv_tl_rx
   assign w_left = w_b + num_t'(w_it.nb) - (w_it.isreq ? oo_q : ro_q);
   logic w_head;                          // its data is being walked
   assign w_head = !sdone_q && w_si == 0;
+  assign wk = w_q && w_it.data && w_head && u_dut.w_go && u_dut.wb_q == {1'b0, w_k};
+  always @(posedge clk) wk_q <= rst_n && wk;
   num_t wb;
   assign wb = num_t'(u_dut.wb_q);
   // each Half-Flit of the watched beat: still to come, or in the data queue until the walker takes it
