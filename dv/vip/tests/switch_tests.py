@@ -76,7 +76,7 @@ class SwitchTest(uvm_test):
         cocotb.start_soon(Clock(dut.clk, 2, unit="ns").start())
         await ClockCycles(dut.clk, 5)
         dut.rst_n.value = 1
-        while not env.ctl.configured:
+        while not (env.ctl.configured and env.ctl.links_up()):       # the switch drops Requests to a down link (3.1.3)
             await FallingEdge(dut.clk)
         ids = sc.ids
         dst = [ids[self.HOT]] if self.HOT is not None else list(ids) * 4 + sc.dead
@@ -137,6 +137,21 @@ class SwitchStressOooTest(SwitchTest):
         poison_ok=True,
         comp_kw=dict(rsp_latency=(0, 60), rsp_in_order=False, rsp_err=0.04, rd_data_err=0.03, rd_single_beat=0.25),
     )
+
+
+@pyuvm.test()
+class SwitchSingleBeatTest(SwitchTest):
+    """Reads only, every Read Response in single-beat mode (CS 2.7.8), out of order: beats of Responses to different
+    accelerators interleave on one port."""
+    N = 10
+    CMDS = ((ReqCmd.READ, 1),)
+    SC = dict(comp_kw=dict(rsp_latency=(0, 60), rsp_in_order=False, rd_single_beat=1.0))
+
+
+@pyuvm.test()
+class SwitchStressTest(SwitchStressOooTest):
+    """SwitchStressOooTest with multi-beat Read Responses only."""
+    SC = {**SwitchStressOooTest.SC, "comp_kw": {**SwitchStressOooTest.SC["comp_kw"], "rd_single_beat": 0.0}}
 
 
 @pyuvm.test()
