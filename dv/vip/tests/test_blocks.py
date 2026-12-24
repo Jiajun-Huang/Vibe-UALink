@@ -95,7 +95,6 @@ def test_tl_auth_multi_slot_pack():
 
 
 @pytest.mark.parametrize("freed", [0, 3])
-@known_failure(34, r"TL-INIT-1.*before Initial Credit Release Complete")
 def test_tl_init_order(freed):
     """CS 5.8: initial credits, Initial Credit Release Complete, then Requests; also while later credits are freed."""
     run("tl_tx", [R / "rtl/tl/tl_tx.sv"], "blk_tl_init", f"blk_tl_init_{freed}",
