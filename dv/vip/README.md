@@ -167,6 +167,8 @@ timing or error responses: subclass `UpliCompleterDriver`, override `make_respon
 | CSR-IRQ-1 | docs/csr.md | every new error event sets its IRQ_STATUS bit, also after firmware cleared it |
 | SYS-LINK-1 | - | no link goes down unless the test expects it |
 | SYS-LINK-2 | 3.1.4.3 | traffic runs again after a Link Down, without a reset of the station |
+| SYS-LINK-4 | 3.1.4.3 | after a Link Down a switch port stays in Drop Mode: no later request passes a lost one |
+| SYS-LINK-5 | 3.1.4.3 | a Link Down does not stop the Collectives of accelerators that do not use the link |
 | SYS-SEC-1 | - | UALinkSec: every port ready, no failure, no authentication failure, keys rolled |
 
 Every UPLI rule except UPLI-CONN-1..3, CR-1, CR-3 and ORD-1 has an injected violation in the self-test

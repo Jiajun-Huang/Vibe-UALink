@@ -12,6 +12,7 @@ from port_bufs import NEED, legal, rand_port_bufs
 from srcs import COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, TB, TL_SRC, rtl, station_src, switch_src
 from srcs import (COMMON, DL_SRC, INC_SRC, PCS_SRC, RS_SRC, SEC_CORE_SRC, STATION_PARAMS, TB, TL_SRC,
                   phy_src, rtl, station_rs_src, station_src, switch_src)
+from test_station import PORT_BUFS
 from ualink_vip import sim
 from ualink_vip.known import known_failure
 
@@ -549,19 +550,11 @@ def test_link_down_recovery_idle():
     link_down_recovery("RecoverIdleTest")
 
 
-def recovery_rs(test, resil=0, module="recovery_tests", **env):
-    """Two stations with RS, one DL each (two PLs with resil)."""
-    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], module, f"blk_recovery_rs{resil}",
-            params=dict(STATION_PARAMS, NUM_PORTS=1, DL_RESIL=resil),
-            env=dict(TB="resil" if resil else "rs", NUM_PORTS=1, **env), testcase=[test], test_dir=BLOCKS.parent)
-
-
-@pytest.mark.parametrize("side,at,traffic", [("b", 3000, "mix"), ("b", 3300, "rd"), ("b", 3700, "wr"), ("a", 3600, "mix"),
-                                             ("a", 4200, "rd"), ("b", 5000, "mix")])
-@known_failure(48, r"SYS-LINK-2.*without a response")
-def test_link_down_points(side, at, traffic):
-    """CS 3.1.4.3: the link fails at different points of a burst, at either receiver; then new traffic completes."""
-    recovery_rs("RecoverBusyTest", FAULT_SIDE=side, FAULT_AT=at, TRAFFIC=traffic)
+def recovery_rs(test, resil=0, np=1, **params):
+    """Two stations with RS, one DL per port (two PLs each with resil)."""
+    sim.run("tb_station_rs", station_rs_src() + [TB / "tb_station_rs.sv"], "recovery_tests",
+            f"blk_recovery_rs{resil}_np{np}", params=dict(STATION_PARAMS, NUM_PORTS=np, DL_RESIL=resil, **params),
+            env=dict(TB="resil" if resil else "rs", NUM_PORTS=np), testcase=[test], test_dir=BLOCKS.parent)
 
 
 @known_failure(48, r"SYS-LINK-2.*without a response")
@@ -578,4 +571,41 @@ def test_link_down_resil():
 
 def test_one_pl_down_resil():
     """Link Resiliency: one PL fails, the DL stays up (DL 2.7.1). The TL must keep its state: nothing is lost."""
-    recovery_rs("ResilPlFaultTest", resil=1, module="station_tests")
+    recovery_rs("OnePlDownTest", resil=1)
+
+
+@pytest.mark.parametrize("np", [2, 4])
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_ports(np):
+    """Two links down at once, credits different per port and VC (CS 2.6)."""
+    recovery_rs("RecoverPortsTest", np=np, **{f"UPLI_{ch}_BUFS": sv_bufs(port_capacity(b, 4, np))
+                                              for ch, b in PORT_BUFS.items()})
+
+
+@known_failure(48, r"SYS-LINK-2.*without a response")
+def test_link_down_again():
+    """Repeated outages, the last one before firmware has cleared Drop Mode."""
+    recovery_rs("RecoverAgainTest")
+
+
+@pytest.mark.parametrize("np", [1, 2])
+def test_late_first_link_up(np):
+    """CS 3.1.3: a link that has not come up yet is no Link Down; requests wait for it."""
+    recovery_rs("LateLinkTest", np=np)
+
+
+def switch_down(test):
+    sim.run("tb_switch_sys", switch_src() + [TB / "tb_switch_sys.sv"], "switch_down_tests", "blk_switch_down",
+            params=dict(STATION_PARAMS, NUM_PORTS=1, RT_ENTRIES=16), testcase=[test], test_dir=BLOCKS.parent)
+
+
+@known_failure(63, r"SYS-LINK-4")
+def test_switch_drop_mode():
+    """CS 3.1.4.3: after a Link Down no later request may reach the accelerator past a lost one."""
+    switch_down("SwitchDropModeTest")
+
+
+@known_failure(69, r"SYS-LINK-5")
+def test_switch_inc_link_down():
+    """CS 3.1.4.3: Collective Primitives of accelerators that do not use the dead link complete."""
+    switch_down("SwitchIncDownTest")
